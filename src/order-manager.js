@@ -1,4 +1,5 @@
 // @ts-check
+const { randomUUID } = require('crypto');
 const { getAdapter } = require('./adapters');
 const { createContextLogger } = require('./logger');
 const { getFibonacciSellPrice, getFibonacciSellQuantity } = require('./fibonacci-utils');
@@ -353,11 +354,36 @@ const placementFailure = (label, result) => {
  * @param {{exchange: string, pair?: string}|null|undefined} scope - Fund scope
  * @param {string} action - What is being placed, e.g. 'dca_buy'
  * @param {'buy'|'sell'} side - Order side
- * @param {{price?: number, size?: number, sizeUsdc?: number}} [details] - Requested order parameters
+ * @param {{price?: number, size?: number, sizeUsdc?: number, clientOrderId?: string, dcaSellCoverage?: import('./types').DcaSellCoverage}} [details] - Requested order parameters
  * @returns {Object|null} Intent descriptor, or null when unscoped
  */
 const fundIntent = (scope, action, side, details = {}) =>
   scope?.exchange ? { exchange: scope.exchange, pair: scope.pair, action, side, ...details } : null;
+
+/**
+ * Save the same client id the adapter sends, so a crash before the response
+ * arrives still leaves an exchange lookup key. Use each adapter's native format.
+ * @param {ExchangeAdapter} adapter
+ * @param {string} productId
+ * @param {number} size
+ * @param {number} price
+ * @param {{exchange: string, pair?: string}|null} scope
+ * @param {string} action
+ * @param {import('./types').DcaSellCoverage} dcaSellCoverage
+ * @param {((placement: {orderId: string, clientOrderId?: string|null}) => void|Promise<void>)|null} [onAccepted]
+ */
+const placeDcaLimitSell = (adapter, productId, size, price, scope, action, dcaSellCoverage, onAccepted = null) => {
+  const uuid = scope?.exchange ? randomUUID() : undefined;
+  const clientOrderId = scope?.exchange === 'coinbase' ? uuid : uuid?.replace(/-/g, '');
+  return placeWithUnknownReconcile(
+    adapter,
+    productId,
+    () => clientOrderId
+      ? adapter.placeLimitSell(productId, size, price, { clientOrderId })
+      : adapter.placeLimitSell(productId, size, price),
+    { intent: fundIntent(scope, action, 'sell', { price, size, clientOrderId, dcaSellCoverage }), onAccepted },
+  );
+};
 
 /**
  * Execute a daily buy order
@@ -456,11 +482,8 @@ const placeSellOrder = async (config, buyDetails, adapter = null, scope = null) 
   // have reached the exchange) is reconciled by client_order_id, mirroring
   // the buy-side fix (issue #226) — otherwise this sell would be treated as
   // a clean failure while a real order may be resting live and untracked.
-  const sellResult = await placeWithUnknownReconcile(
-    adapter,
-    config.productId,
-    () => adapter.placeLimitSell(config.productId, sellQuantity, sellPrice),
-    { intent: fundIntent(scope, 'dca_sell', 'sell', { price: sellPrice, size: sellQuantity }) }
+  const sellResult = await placeDcaLimitSell(
+    adapter, config.productId, sellQuantity, sellPrice, scope, 'dca_sell', { buyOrderIds: [buyDetails.orderId] },
   );
 
   if (!sellResult.success) {
@@ -623,16 +646,9 @@ const placeSellOrderWithRetry = async (config, buyDetails, adapter = null, maxRe
     // sell-side follow-up) instead of letting it fall through to the
     // clean-failure retry below, which could re-place against an order that
     // actually reached the exchange.
-    const sellResult = await placeWithUnknownReconcile(
-      adapter,
-      config.productId,
-      () => adapter.placeLimitSell(config.productId, sellQuantity, sellPrice),
-      {
-        intent: fundIntent(scope, 'dca_sell_retry', 'sell', { price: sellPrice, size: sellQuantity }),
-        onAccepted: typeof onAccepted === 'function'
-          ? (accepted) => onAccepted(withRequestedSellShape(accepted, sellQuantity, sellPrice))
-          : null,
-      }
+    const sellResult = await placeDcaLimitSell(
+      adapter, config.productId, sellQuantity, sellPrice, scope, 'dca_sell_retry', { buyOrderIds: [buyDetails.orderId] },
+      onAccepted ? (accepted) => onAccepted(withRequestedSellShape(accepted, sellQuantity, sellPrice)) : null,
     );
 
     // A pending (unresolved) outcome — including an accepted sell whose
@@ -856,16 +872,9 @@ const restoreCancelledSellOrders = async (productId, cancelledOrders, adapter, l
     const oldOrderId = order.orderId;
     let restoreResult;
     try {
-      restoreResult = await placeWithUnknownReconcile(
-        adapter,
-        productId,
-        () => adapter.placeLimitSell(productId, order.sellQuantity, order.sellPrice),
-        {
-          intent: fundIntent(scope, 'dca_consolidate', 'sell', { price: order.sellPrice, size: order.sellQuantity }),
-          onAccepted: onRestoreAccepted
-            ? (accepted) => onRestoreAccepted({ oldOrderId, newOrderId: accepted.orderId })
-            : null,
-        }
+      restoreResult = await placeDcaLimitSell(
+        adapter, productId, order.sellQuantity, order.sellPrice, scope, 'dca_consolidate', { buyOrderIds: [order.buyOrderId] },
+        onRestoreAccepted ? (accepted) => onRestoreAccepted({ oldOrderId, newOrderId: accepted.orderId }) : null,
       );
     } catch (err) {
       // A definitive (non-ambiguous) restore failure — do not let it abort the
@@ -1066,21 +1075,15 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
   let sellResult;
   let placeError = null;
   try {
-    sellResult = await placeWithUnknownReconcile(
-      adapter,
-      config.productId,
-      () => adapter.placeLimitSell(config.productId, totalAsset, consolidatedPrice),
-      {
-        intent: fundIntent(scope, 'dca_consolidate', 'sell', { price: consolidatedPrice, size: totalAsset }),
-        onAccepted: onConsolidatedAccepted
-          ? (accepted) => onConsolidatedAccepted({
-            newOrderId: accepted.orderId,
-            consolidatedPrice,
-            consolidatedAsset: totalAsset,
-            cancelledOrderIds,
-          })
-          : null,
-      }
+    sellResult = await placeDcaLimitSell(
+      adapter, config.productId, totalAsset, consolidatedPrice, scope, 'dca_consolidate',
+      { buyOrderIds: cancelledOrders.map(order => order.buyOrderId) },
+      onConsolidatedAccepted ? (accepted) => onConsolidatedAccepted({
+        newOrderId: accepted.orderId,
+        consolidatedPrice,
+        consolidatedAsset: totalAsset,
+        cancelledOrderIds,
+      }) : null,
     );
   } catch (err) {
     // A definitive (non-ambiguous) placement failure, e.g. a hard HTTP error.
@@ -1354,21 +1357,14 @@ const placeFibonacciSellOrder = async (config, cumulativeAsset, avgCostBasis, pr
   // Reconcile an ambiguous 'unknown' outcome by client_order_id (issue #226
   // sell-side follow-up) instead of treating it as a clean failure — a real
   // consolidated sell may have reached the exchange despite the network error.
-  const sellResult = await placeWithUnknownReconcile(
-    adapter,
-    config.productId,
-    () => adapter.placeLimitSell(config.productId, sellQuantity, adjustedPrice),
-    {
-      intent: fundIntent(scope, 'fibonacci_sell', 'sell', { price: adjustedPrice, size: sellQuantity }),
-      onAccepted: onAccepted
-        ? (accepted) => onAccepted({
-          sellOrder: withRequestedSellShape(accepted, sellQuantity, adjustedPrice),
-          sellQuantity,
-          holdbackAsset,
-          prevFill,
-        })
-        : null,
-    }
+  const sellResult = await placeDcaLimitSell(
+    adapter, config.productId, sellQuantity, adjustedPrice, scope, 'fibonacci_sell', { fibonacciCycle: true },
+    onAccepted ? (accepted) => onAccepted({
+      sellOrder: withRequestedSellShape(accepted, sellQuantity, adjustedPrice),
+      sellQuantity,
+      holdbackAsset,
+      prevFill,
+    }) : null,
   );
 
   if (!sellResult.success) {

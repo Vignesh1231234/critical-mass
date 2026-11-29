@@ -222,7 +222,13 @@ describe('retryFailedSell (issue #1035)', () => {
           stub.placedBuys += 1;
           return { success: true, orderId: `buy-${stub.placedBuys}`, clientOrderId: `buy-coid-${stub.placedBuys}` };
         },
-        getOrder: async (orderId) => ({ orderId, status: 'FILLED', filledSize: 0.002, filledValue: 100, averageFilledPrice: PRICE }),
+        getOrder: async (orderId) => {
+          if (orderId === 'sell-live') {
+            if (stub.lookup === 'throw') throw new Error('lookup 503');
+            return stub.lookup;
+          }
+          return { orderId, status: 'FILLED', filledSize: 0.002, filledValue: 100, averageFilledPrice: PRICE };
+        },
         getOrderFillSummary: async () => ({ totalFees: 0.5, totalRebates: 0, netFees: 0.5, fills: [] }),
         placeLimitSell: async (_productId, size, price) => {
           stub.sellAttempts.push({ size, price });
@@ -574,16 +580,23 @@ describe('retryFailedSell (issue #1035)', () => {
     };
 
     /**
-     * Restore one crash snapshot as a restarted process would find it, run
-     * restart recovery, and require that the buy is never sold twice.
+     * Restore one crash snapshot as a restarted process would find it.
+     * @param {{stateRaw: string, intents: Object[]}} crash - Crash snapshot
+     */
+    const restoreCrashPoint = (crash) => {
+      fs.writeFileSync(stateFile(), crash.stateRaw);
+      placementIntents.savePlacementIntents(crash.intents.map(i => ({ ...i, instanceId: 'a-process-that-died' })), EXCHANGE, PAIR);
+      restartEngine();
+    };
+
+    /**
+     * Run restart recovery and require that the buy is never sold twice.
      * @param {{stateRaw: string, intents: Object[]}} crash - Crash snapshot
      * @param {string} buyOrderId - Buy whose sell was accepted
      * @param {string} sellOrderId - The accepted sell
      */
     const assertOwnedAfterRestart = async (crash, buyOrderId, sellOrderId) => {
-      fs.writeFileSync(stateFile(), crash.stateRaw);
-      placementIntents.savePlacementIntents(crash.intents.map(i => ({ ...i, instanceId: 'a-process-that-died' })), EXCHANGE, PAIR);
-      restartEngine();
+      restoreCrashPoint(crash);
 
       const state = dcaState.loadState(fundConfig, EXCHANGE, PAIR);
       const row = state.orders.find(o => o.buyOrderId === buyOrderId);
@@ -607,6 +620,65 @@ describe('retryFailedSell (issue #1035)', () => {
       assert.equal(row.orderId, 'sell-1');
       assert.ok(crashes.length >= 2);
       for (const crash of crashes) await assertOwnedAfterRestart(crash, row.buyOrderId, 'sell-1');
+    });
+
+    it('fixed cover: adopts a sell after a crash before its response was recorded', async () => {
+      ex.sellMode = 'accept';
+      const place = ex.adapter.placeLimitSell;
+      let crash;
+      ex.adapter.placeLimitSell = async (productId, size, price, { clientOrderId }) => {
+        const accepted = await place(productId, size, price);
+        crash = { stateRaw: fs.readFileSync(stateFile(), 'utf8'), intents: readIntents() };
+        assert.equal(crash.intents[0].clientOrderId, clientOrderId);
+        assert.ok(clientOrderId);
+        assert.equal(crash.intents[0].orderId, undefined);
+        return accepted;
+      };
+      assert.equal((await engine.runIntervalCycle(EXCHANGE, PAIR)).status, 'success');
+      ex.adapter.placeLimitSell = place;
+      restoreCrashPoint(crash);
+
+      const [intent] = readIntents();
+      assert.deepEqual(intent.dcaSellCoverage, { buyOrderIds: ['buy-1'] });
+      ex.lookup = { orderId: 'sell-live', status: 'OPEN', filledSize: 0 };
+      const saveFault = () => { throw new Error('ENOSPC'); };
+      dcaState.saveState = saveFault;
+      const failed = await engine.reconcilePlacementIntent(EXCHANGE, PAIR, intent.id, 'adopt');
+      assert.equal(failed.success, false);
+      assert.match(failed.error, /ENOSPC/);
+      assert.equal(readIntents()[0].id, intent.id, 'a failed recovery save keeps the intent');
+      dcaState.saveState = realSaveState;
+      assert.equal((await engine.reconcilePlacementIntent(EXCHANGE, PAIR, intent.id, 'adopt')).success, true);
+      assert.deepEqual(readIntents(), []);
+
+      const state = readState();
+      assert.equal(state.orders[0].status, 'awaiting_sell');
+      assert.equal(state.orders[0].sellPlacementUnresolved.orderId, 'sell-live');
+      const recover = () => engine.reconcileAwaitingSells(state, fundConfig, ex.adapter, EXCHANGE, PAIR);
+      assert.deepEqual(await recover(), { recovered: 0, failed: 0 });
+      assert.equal(ex.sellAttempts.length, 1);
+      ex.lookup = { orderId: 'sell-live', status: 'CANCELLED', filledSize: 0 };
+      assert.deepEqual(await recover(), { recovered: 1, failed: 0 });
+      assert.equal(readState().orders[0].sellPlacementUnresolved, undefined);
+    });
+
+    it('fixed cover: discards a crashed placement confirmed absent by client id', async () => {
+      const place = ex.adapter.placeLimitSell;
+      let crash;
+      ex.adapter.placeLimitSell = async (...args) => {
+        crash ??= { stateRaw: fs.readFileSync(stateFile(), 'utf8'), intents: readIntents() };
+        return place(...args);
+      };
+      await buyWithFailedSell();
+      restoreCrashPoint(crash);
+      ex.adapter.placeLimitSell = place;
+      ex.sellMode = 'accept';
+      ex.lookup = null;
+      const [intent] = readIntents();
+      assert.equal((await engine.reconcilePlacementIntent(EXCHANGE, PAIR, intent.id, 'discard')).success, true);
+      const state = readState();
+      assert.equal(state.orders[0].sellPlacementUnresolved.clientOrderId, intent.clientOrderId);
+      assert.deepEqual(await engine.reconcileAwaitingSells(state, fundConfig, ex.adapter, EXCHANGE, PAIR), { recovered: 1, failed: 0 });
     });
 
     it('awaiting-sell recovery path: no crash point after acceptance loses the sell owner', async () => {
@@ -690,7 +762,7 @@ describe('retryFailedSell (issue #1035)', () => {
       const [row] = stored.orders;
       assert.equal(row.status, 'sell_failed');
       assert.equal(row.orderId, null);
-      assert.deepEqual(row.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: null, orderId: 'sell-1' });
+      assert.deepEqual(row.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: intent.clientOrderId, orderId: 'sell-1' });
       assert.equal(stored.outstandingOrdersAsset, 0, 'outstanding exposure is not credited for an unowned sell');
       assert.equal(stored.outstandingOrdersUSDC, 0);
 
@@ -797,6 +869,37 @@ describe('retryFailedSell (issue #1035)', () => {
         assertNeverOrphaned(crashes, (saved) => saved.fibActiveSellOrderId === 'sell-1');
       });
 
+      it('Fibonacci: adopting a replacement after a crash guards the cycle after the old sell settles', async () => {
+        useFibonacci();
+        ex.sellMode = 'accept';
+        assert.equal((await engine.runIntervalCycle(EXCHANGE, PAIR)).status, 'success');
+        writeState({ ...readState(), lastRunId: 'an-earlier-interval' });
+        const [crash] = await crashPointsAfterAcceptance(async () => {
+          assert.equal((await engine.runIntervalCycle(EXCHANGE, PAIR)).status, 'success');
+        });
+        restoreCrashPoint(crash);
+        assert.equal(readState().fibActiveSellOrderId, 'sell-1');
+        const [intent] = readIntents();
+        assert.equal(intent.status, 'dispatching');
+        assert.equal(intent.orderId, 'sell-2', 'the exchange id survives a crash inside handoff');
+        assert.deepEqual(intent.dcaSellCoverage, { fibonacciCycle: true });
+        assert.equal((await engine.reconcilePlacementIntent(EXCHANGE, PAIR, intent.id, 'adopt')).success, true);
+        assert.deepEqual(readIntents(), []);
+        writeState({ ...readState(), lastRunId: 'an-earlier-interval' });
+
+        const held = await engine.runIntervalCycle(EXCHANGE, PAIR);
+        assert.equal(held.status, 'placement_unresolved', JSON.stringify(held));
+        assert.equal(ex.sellAttempts.length, 2);
+        assert.equal(ex.placedBuys, 2);
+        assert.equal(readState().fibActiveSellOrderId, null);
+        assert.equal(readState().fibSellPlacementUnresolved.orderId, 'sell-2');
+
+        cancelled.add('sell-2');
+        assert.equal((await engine.runIntervalCycle(EXCHANGE, PAIR)).status, 'success');
+        assert.equal(ex.sellAttempts.length, 3);
+        assert.equal(readState().fibSellPlacementUnresolved, undefined);
+      });
+
       it('Fibonacci: a failed handoff save keeps a blocking intent with the accepted id and applies nothing', async () => {
         useFibonacci();
         ex.sellMode = 'accept';
@@ -859,6 +962,43 @@ describe('retryFailedSell (issue #1035)', () => {
         assert.deepEqual(readIntents(), []);
       });
 
+      for (const restoring of [false, true]) {
+        it(`${restoring ? 'restore' : 'consolidation'}: adopting after a crash keeps the covered rows guarded through cancel sync`, async () => {
+          seedRestingSells();
+          ex.sellMode = 'accept';
+          if (restoring) rejectConsolidatedPlace();
+          const [crash] = await crashPointsAfterAcceptance(() => engine.executeConsolidation(EXCHANGE, PAIR));
+          restoreCrashPoint(crash);
+          const [intent] = readIntents();
+          const covered = restoring ? ['buy-a'] : ['buy-a', 'buy-b'];
+          assert.deepEqual(intent.dcaSellCoverage, { buyOrderIds: covered });
+          assert.equal(intent.orderId, 'sell-1');
+          assert.equal((await engine.reconcilePlacementIntent(EXCHANGE, PAIR, intent.id, 'adopt')).success, true);
+          assert.deepEqual(readIntents(), []);
+
+          // The saved originals still name the exchange orders that were
+          // cancelled. Observe those cancellations through the normal sync.
+          orderManager.checkFilledOrders = originals.checkFilledOrders;
+          await engine.syncFundOrders(EXCHANGE, PAIR);
+          const attempts = ex.sellAttempts.length;
+          for (const row of readState().orders) {
+            assert.equal(row.status, 'sell_failed');
+            if (covered.includes(row.buyOrderId)) {
+              assert.equal(row.sellPlacementUnresolved.orderId, 'sell-1');
+              const retry = await engine.retryFailedSell(EXCHANGE, PAIR, row.buyOrderId);
+              assert.equal(retry.code, 'placement_unresolved', JSON.stringify(retry));
+            } else {
+              assert.equal(row.sellPlacementUnresolved, undefined);
+            }
+          }
+          assert.equal(ex.sellAttempts.length, attempts);
+
+          cancelled.add('sell-1');
+          assert.equal((await engine.retryFailedSell(EXCHANGE, PAIR, 'buy-a')).success, true);
+          assert.equal(ex.sellAttempts.length, attempts + 1);
+        });
+      }
+
       /** Retry stays refused through intent resolution while `orderId`'s sell is live. */
       const assertNoDuplicateAfterOperator = async (buyOrderId, intentId, action) => {
         ex.sellMode = 'accept';
@@ -887,7 +1027,7 @@ describe('retryFailedSell (issue #1035)', () => {
         for (const row of after.orders) {
           assert.equal(row.status, 'sell_failed');
           assert.equal(row.consolidatedInto, undefined);
-          assert.deepEqual(row.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: null, orderId: 'sell-1' });
+          assert.deepEqual(row.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: intent.clientOrderId, orderId: 'sell-1' });
         }
         assert.ok(Math.abs(after.outstandingOrdersAsset) < 1e-12, `${seeded.outstandingOrdersAsset} removed once`);
         assert.equal(ex.sellAttempts.length, 1, 'no restore over an accepted consolidated sell');
@@ -908,7 +1048,7 @@ describe('retryFailedSell (issue #1035)', () => {
         assert.deepEqual(result.unresolvedRestoreOrderIds, ['a', 'b']);
         const [a, b] = readState().orders;
         assert.deepEqual([a.orderId, a.status, a.restoredFrom], ['a', 'sell_failed', undefined]);
-        assert.deepEqual(a.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: null, orderId: 'sell-1' });
+        assert.deepEqual(a.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: intent.clientOrderId, orderId: 'sell-1' });
         assert.equal(b.status, 'sell_failed');
         assert.equal(b.sellPlacementUnresolved, undefined, 'b was never dispatched');
         assert.match(b.sellFailedReason, new RegExp(`never attempted.*${intent.id}`));

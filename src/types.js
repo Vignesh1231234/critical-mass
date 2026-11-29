@@ -109,7 +109,7 @@
  * @property {number} [executedSellNetFees] - Net fees on that executed portion
  * @property {string[]} [partialSellOrderIds] - Sells whose executed portion was booked before they left the book
  * @property {string} [sellFailedAt] - ISO timestamp when sell placement failed
- * @property {{intentId: string, clientOrderId: string|null, orderId?: string}} [sellPlacementUnresolved] - Unknown-outcome sell placement that blocks a retry (issue #1035); `orderId` names a sell the exchange accepted but whose ownership could not be saved (issue #1886)
+ * @property {UnresolvedDcaSell} [sellPlacementUnresolved] - Earlier sell whose outcome must be checked before re-covering this buy
  * @property {number} [sellRetryCount] - Operator retries of a failed sell placement
  * @property {string|null} [lastSellFailedReason] - Failure reason before the latest retry
  * @property {string} [consolidatedInto] - Order ID of the consolidated order (for original orders)
@@ -117,6 +117,10 @@
  * @property {boolean} [isConsolidated] - Whether this order is a consolidated order
  * @property {string[]} [sourceOrderIds] - Original order IDs that were consolidated (for consolidated orders)
  */
+
+/** @typedef {{intentId: string, clientOrderId: string|null, orderId?: string, placedAt?: number}} UnresolvedDcaSell */
+
+/** @typedef {{buyOrderIds: string[]} | {fibonacciCycle: true}} DcaSellCoverage */
 
 /**
  * @typedef {Object} BotState
@@ -140,6 +144,7 @@
  * @property {number} [fibCumulativeCost] - Total cost basis for current Fibonacci cycle
  * @property {number} [fibCumulativeAsset] - Total BTC accumulated in current Fibonacci cycle
  * @property {string|null} [fibActiveSellOrderId] - Active consolidated sell order ID for Fibonacci cycle
+ * @property {UnresolvedDcaSell} [fibSellPlacementUnresolved] - Earlier placement for the fund's single active Fibonacci cycle
  * @property {number} [fibCycleSoldAsset] - Asset the current Fibonacci cycle already sold through partially-executed sells (issue #1887)
  * @property {string[]} [fibCreditedSellOrderIds] - Partially-executed sells already credited to the current Fibonacci cycle (issue #1887)
  * @property {number} [fibSellOrderCoveredPosition] - Fibonacci position the active sell covers, snapshotted when it was placed (issue #200)
@@ -863,7 +868,7 @@
  * @property {(productId: string) => Promise<{bid: number, ask: number}>} getBidAsk - Get current bid/ask
  * @property {(productId: string) => Promise<ProductDetails>} getProductDetails - Get product details
  * @property {(productId: string, quoteAmount: number) => Promise<MarketBuyResult>} placeMarketBuy - Place market buy
- * @property {(productId: string, baseAmount: number, price: number, options?: {postOnly?: boolean}) => Promise<LimitSellResult>} placeLimitSell - Place limit sell
+ * @property {(productId: string, baseAmount: number, price: number, options?: {postOnly?: boolean, clientOrderId?: string}) => Promise<LimitSellResult>} placeLimitSell - Place limit sell
  * @property {(orderId: string) => Promise<OrderDetails>} getOrder - Get order details
  * @property {(clientOrderId: string, productId?: string|null, options?: {placedAt?: number}) => Promise<OrderDetails|null>} [findOrderByClientOrderId] - Resolve an ambiguous placement by the client order id we sent (placedAt: dispatch time in ms, lets history-scanning adapters bound the search); null only when the exchange positively has no such order
  * @property {(productId: string) => Promise<OpenOrder[]>} getOpenOrders - Get open orders

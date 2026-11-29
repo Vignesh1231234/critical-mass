@@ -114,7 +114,7 @@ const withPlacementIntentsLock = (file, fn) => {
  * THROWS if the write fails, and the caller must let that propagate without
  * submitting: an order dispatched with no durable record is precisely the case
  * (crash between dispatch and response) this guards against.
- * @param {{exchange?: string, pair?: string, productId?: string, action?: string, side?: string, price?: number, size?: number, sizeUsdc?: number}} descriptor - What we are about to place
+ * @param {{exchange?: string, pair?: string, productId?: string, action?: string, side?: string, price?: number, size?: number, sizeUsdc?: number, clientOrderId?: string, dcaSellCoverage?: import('./types').DcaSellCoverage}} descriptor - What we are about to place
  * @returns {Object} The persisted intent (carries the generated `id`)
  */
 const recordPlacementIntent = (descriptor) => {
