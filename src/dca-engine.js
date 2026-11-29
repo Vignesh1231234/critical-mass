@@ -847,6 +847,8 @@ const runIntervalCycle = async (exchange = 'coinbase', pair, { pendingBuyOrderId
 
     if (isFibonacci) {
       const cycleInfo = dcaState.getFibonacciCycleInfo(state);
+      // The cycle the sell in sellOrder covers: the booked cycle, or the carried cycle after an alreadyFilled settle.
+      let sellCycleInfo = cycleInfo;
       logger.logFibBuy(buyResult, state, cycleInfo, exchange, pair);
 
       try {
@@ -869,15 +871,21 @@ const runIntervalCycle = async (exchange = 'coinbase', pair, { pendingBuyOrderId
             // fibActiveSellOrderId intact so next cycle's check resolves it
             throw new Error(`fill details unavailable for filled fib sell ${state.fibActiveSellOrderId}`);
           }
-          // The sell filled after this interval’s buy was already booked; carry that buy forward.
+          // The sell filled after this interval’s buy was already booked. The
+          // covered position is what the filled sell sold; read it before settle resets it.
+          const soldCyclePosition = state.fibSellOrderCoveredPosition || 0;
+          // Carry every uncovered buy (this interval's plus any whose sell placement failed earlier) forward.
           dcaState.settleFibSellAndCarryUncoveredBuys(state, fibFill);
           dcaState.saveState(state, exchange, pair);
-          logger.logFibSellFilled(fibFill, state, cycleInfo.position, exchange, pair);
-          // Now place new sell order for this buy
+          logger.logFibSellFilled(fibFill, state, soldCyclePosition, exchange, pair);
+          // Size the replacement from the carried cycle, not just this buy: the
+          // carried cumulative and its average cost basis cover every uncovered buy.
+          const carriedCycleInfo = dcaState.getFibonacciCycleInfo(state);
+          sellCycleInfo = carriedCycleInfo;
           const newFibSellResult = await orderManager.placeFibonacciSellOrder(
             config,
-            buyResult.assetAmount,
-            buyResult.price + (buyResult.netFees || 0) / buyResult.assetAmount,
+            carriedCycleInfo.cumulativeAsset,
+            carriedCycleInfo.avgCostBasis,
             null,
             adapter,
             { exchange, pair }
@@ -903,7 +911,7 @@ const runIntervalCycle = async (exchange = 'coinbase', pair, { pendingBuyOrderId
         return sellPlacementFailed(err);
       }
 
-      logger.logFibSellOrder(sellOrder, state, cycleInfo, exchange, pair);
+      logger.logFibSellOrder(sellOrder, state, sellCycleInfo, exchange, pair);
       tradeEvents.sellPlaced(exchange, sellOrder.orderId, sellOrder.baseSize, sellOrder.limitPrice);
     } else {
       holdbackAsset = buyResult.assetAmount * (config.holdbackPercent / 100);
