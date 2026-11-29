@@ -9,7 +9,7 @@ Critical Mass. The production image and CI use Node.js 26.
 
 ---
 
-## Hourly Snapshots Carry Placement Intents (Unreleased)
+## Hourly Snapshots Carry Placement Intents (v2.29.0)
 
 Hourly fund-state snapshots now include each fund's `placement-intents.json`, so a
 restored fund still refuses new placements until normal reconciliation resolves
@@ -28,7 +28,7 @@ orders on the fund before restarting it.
 
 ---
 
-## Restores Reproduce Missing Fund Accounting State (Unreleased)
+## Restores Reproduce Missing Fund Accounting State (v2.28.0)
 
 Hourly fund snapshots and full archives now reproduce the presence or absence of
 the accounting files listed below for each included fund. If a snapshot predates
@@ -87,7 +87,7 @@ recovery on an isolated copy before using it on a live fund
 
 ---
 
-## Rollback Over Newer Trading Data Is Not Supported (Unreleased)
+## Rollback Over Newer Trading Data Is Not Supported (v2.28.0)
 
 Running an older Critical Mass build over trading data written by a newer one is
 **unsupported**. Some fields change meaning between releases (for example the fill
@@ -109,7 +109,7 @@ check the marker, so the guard only protects rollbacks from this release onward.
 
 ---
 
-## Base Defaults Stay Pinned Across Upgrades (Unreleased)
+## Base Defaults Stay Pinned Across Upgrades (v2.28.0)
 
 Gateway and engine startup now record the full parsed base configuration in
 `data/config-base.snapshot.json`. Before loading fund settings, a later startup
@@ -156,7 +156,7 @@ and protect it as carefully as `data/config.json`.
 
 ---
 
-## Dry-Run State Moves Into the Data Directory (Unreleased)
+## Dry-Run State Moves Into the Data Directory (v2.25.0)
 
 **Affects dry-run funds only. No operator action required.**
 
@@ -197,7 +197,7 @@ resume. See `src/dry-run-state.js` and `src/regime-state-persistence.js`.
 
 ---
 
-## Multi-Pair Funds (Unreleased)
+## Multi-Pair Funds (v2.19.3)
 
 **Affects everyone.** This release reorganizes on-disk state into per-fund subdirectories so a single exchange can host multiple trading funds (e.g. BTC-USDC and ETH-USDC on Coinbase). The migration runs automatically the first time an engine starts after the upgrade. Stop the Critical Mass processes in the order below before pulling the new version.
 
