@@ -756,9 +756,11 @@ describe('consolidatePendingOrders — unresolved-write failure keeps the sells 
 
     const orders = [order('a', 0.1, 2400), order('b', 0.2, 2500)];
     const placeCalls = [];
+    const cancelled = new Set();
     const adapter = {
-      getOrder: async () => ({ completionPercentage: 0 }),
-      cancelOrder: async (orderId) => ({ success: true, orderId }),
+      // Each sell rests live until cancelled, then reports a terminal cancel.
+      getOrder: async (orderId) => ({ status: cancelled.has(orderId) ? 'CANCELLED' : 'OPEN', completionPercentage: 0, filledSize: 0 }),
+      cancelOrder: async (orderId) => { cancelled.add(orderId); return { success: true, orderId }; },
       placeLimitSell: async (productId, qty) => {
         placeCalls.push(qty);
         throw Object.assign(new Error('socket hang up'), { status: 'unknown', unknownOutcome: true, clientOrderId: 'coid-consolidated' });
