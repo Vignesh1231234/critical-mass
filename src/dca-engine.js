@@ -1700,6 +1700,9 @@ module.exports = {
   loadConfig,
   executeConsolidation: (exchange = 'coinbase', pair, orderIds = null) =>
     runFundWrite('dca-consolidation', exchange, pair, (fund) => executeConsolidation(exchange, fund, orderIds)),
+  // For a state.json writer outside this module: the engine-side DCA-to-Regime
+  // import, which the gateway proxies under this lock (issue #2100).
+  runFundWrite,
   DcaBusyError,
   isDcaBusy,
   MAX_FUND_OPERATIONS,

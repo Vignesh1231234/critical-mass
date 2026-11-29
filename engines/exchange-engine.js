@@ -213,7 +213,13 @@ const createEngineCallbacks = (exchange, pair) => ({
 // directly against these production callbacks. Ledger ownership transfers
 // exclusively between the engine and the standalone service (issue #1008).
 let backupRecovery;
-const { autoResumeFund, getStartStatus, cancelStarts, settleStarts } = registerEngineLifecycleHandlers(ipcServer, {
+// Funds whose files a DCA-to-Regime import (regime:convert-dca) owns right
+// now, keyed by fundKey. A start refuses while its fund is listed, and an
+// import refuses while a start is in flight, so neither the engine nor a
+// restored standalone consumer can load a ledger the import is replacing
+// (issue #2100).
+const convertingFunds = new Set();
+const { autoResumeFund, getStartStatus, isStartInFlight, cancelStarts, settleStarts } = registerEngineLifecycleHandlers(ipcServer, {
   regimeEngines,
   beforeStop: (key) => backupRecovery?.cancelFund(key),
   beforeCancelAll: () => backupRecovery?.cancelAll(),
@@ -233,6 +239,7 @@ const { autoResumeFund, getStartStatus, cancelStarts, settleStarts } = registerE
   invalidateStandaloneLedger,
   saveRegimeRunningFlag,
   recoverPendingImport: recoverDcaImport,
+  isConverting: (exchange, pair) => convertingFunds.has(fundKey(exchange, pair)),
   drainFundWrites: (exchange, pair) => drainPendingWrites(30_000,
     entry => entry.label.startsWith('engine-') && entry.label.endsWith(`:${fundLabel(exchange, pair)}`)),
 });
@@ -333,6 +340,8 @@ registerRegimeIpcHandlers(ipcServer, {
   loadRegimeStateSafe, loadFundRegimeState, saveFundRegimeState, closeDrainedEmptyPosition,
   LIFECYCLE, saveRegimeRunningFlag, readBooleanFlag, parseFillsQuery,
   lookupStoppedFundTpOrder, createManualTradeImporter,
+  fenceMarketDataService, startMarketDataService, wireMarketDataCallbacks,
+  isStartInFlight, convertingFunds,
 });
 
 // ============ Startup ============
