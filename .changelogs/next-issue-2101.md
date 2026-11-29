@@ -1,0 +1,2 @@
+- Converting or merging DCA orders into Regime now excludes what a cancelled or expired sell had already executed: the preview and the new position hold only the unsold remainder, and the executed part is recorded as a partial sale in realized P&L instead of being offered for sale again.
+- Converted consolidated DCA orders no longer count their buy fees twice in cost basis, and completed orders that sold across several sell orders record the value actually received.
