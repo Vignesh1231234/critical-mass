@@ -82,7 +82,7 @@ function DcaPlacementRecovery({ intents = [], exchange, pair, onResolved }) {
                     variant="caution" size="md" touchTarget="always">
                     Discard
                   </Button>
-                  {!intent.clientOrderId && !intent.orderId && <span className="text-gray-300">No order id was recorded; check the placement time, side and amount on the exchange.</span>}
+                  {!intent.clientOrderId && !intent.orderId && <span className="text-gray-300">No client order id was recorded; check the placement time, side and amount on the exchange.</span>}
                 </div>}
               </div>
             )
