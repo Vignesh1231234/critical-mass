@@ -1,0 +1,1 @@
+- Fixed DCA recovery after a crash during sell placement. Resolving the placement now preserves which buys or Fibonacci cycle it covered, so recovery places another sell only after confirming the earlier one is absent or ended without fills.

@@ -24,6 +24,7 @@ const { hasPendingDcaImport } = require('./dca-conversion-transaction');
  * @typedef {import('./types').FilledSellOrder} FilledSellOrder
  * @typedef {import('./types').ConsolidationResult} ConsolidationResult
  * @typedef {import('./types').TrackedOrder} TrackedOrder
+ * @typedef {import('./types').UnresolvedDcaSell} UnresolvedDcaSell
  */
 
 // Fee constants for dry-run simulation
@@ -442,6 +443,13 @@ const reconcileAwaitingSells = async (state, config, adapter, exchange, pair) =>
   let failed = 0;
 
   for (const order of awaiting) {
+    if (order.sellPlacementUnresolved) {
+      const refusal = await priorSellRefusal(order.sellPlacementUnresolved, config, adapter, exchange, pair);
+      if (refusal) {
+        cycleLogger.warn(`Awaiting sell for buy ${order.buyOrderId} held: ${refusal.error}`, { intentId: refusal.intentId });
+        continue;
+      }
+    }
     const buyDetails = sellDetailsForRow(order);
 
     let sellOrder;
@@ -810,6 +818,16 @@ const runIntervalCycle = async (exchange = 'coinbase', pair, { pendingBuyOrderId
       intentId: oldest.id,
       message: `Unresolved placement intent ${oldest.id} — reconcile it before this fund places another order`,
     };
+  }
+
+  if (isFibonacci && state.fibSellPlacementUnresolved) {
+    const refusal = await priorSellRefusal(state.fibSellPlacementUnresolved, config, adapter, exchange, pair);
+    if (refusal) {
+      cycleLogger.warn(`Fibonacci cycle held: ${refusal.error}`, { intentId: refusal.intentId });
+      return { status: 'placement_unresolved', exchange, ...refusal, message: refusal.error };
+    }
+    delete state.fibSellPlacementUnresolved;
+    dcaState.saveState(state, exchange, pair);
   }
 
   const currentRunId = getRunIdentifier(config.intervalType);
@@ -1362,22 +1380,69 @@ const checkStatus = async (exchange = 'coinbase', pair) => {
 };
 
 /**
- * Operator reconcile of one unresolved DCA placement intent.
- *
- * `adopt` re-runs the authoritative client-order-id lookup and clears the
- * intent only on a positive find, naming the exchange order so the operator can
- * bring it into the ledger through the existing manual-trade import (the DCA
- * cycle books a buy from its confirmed fill, so there is no in-memory order map
- * to graft it onto). `discard` clears an intent the operator has confirmed
- * never became a live order.
- *
- * Nothing auto-clears on a timer or on an empty lookup: "we did not find it" is
- * not "it is not there".
- * @param {string} exchange - Exchange name
- * @param {string} [pair] - Fund pair (default: the exchange's default fund)
- * @param {string} intentId - Intent id to reconcile
- * @param {'adopt'|'discard'} action - Operator decision
- * @returns {Promise<{success: boolean, message?: string, error?: string, orderId?: string}>} Result
+ * Find a prior placement by its exchange order id when available, or by the
+ * client order id sent at dispatch. Only a positive not-found may return null.
+ * @param {Object} identity
+ * @param {ExchangeConfig} config
+ * @param {Object} adapter
+ */
+const lookupDcaPlacement = async ({ orderId, clientOrderId, placedAt }, config, adapter) => {
+  if (orderId) return adapter.getOrder(orderId);
+  if (typeof adapter.findOrderByClientOrderId !== 'function') {
+    throw new Error(`This exchange cannot look up client order id ${clientOrderId}`);
+  }
+  return adapter.findOrderByClientOrderId(clientOrderId, config.productId, { placedAt });
+};
+
+/**
+ * Persist the guard before releasing the intent, even when the operator
+ * discards it. Until then the fund is blocked; afterward only the covered
+ * buys (or the active Fibonacci cycle) remain guarded. Older intents can
+ * refresh existing row markers but lack the coverage needed to infer new ones.
+ * @param {Object} intent
+ * @param {string|undefined} orderId
+ * @param {ExchangeConfig} config
+ * @param {string} exchange
+ * @param {string|undefined} pair
+ * @returns {boolean} Whether the sell's coverage is accounted for in state
+ */
+const persistSellPlacementGuard = (intent, orderId, config, exchange, pair) => {
+  const state = dcaState.loadState(config, exchange, pair);
+  if (orderId && (state.fibActiveSellOrderId === orderId || state.orders.some(row => row.orderId === orderId))) {
+    // A crash after the handoff save can leave the intent file behind.
+    return true;
+  }
+
+  const identity = {
+    intentId: intent.id,
+    clientOrderId: intent.clientOrderId ?? null,
+    ...(orderId ? { orderId } : {}),
+    ...(intent.createdAt ? { placedAt: intent.createdAt } : {}),
+  };
+  if (intent.dcaSellCoverage?.fibonacciCycle || intent.action === 'fibonacci_sell') {
+    state.fibSellPlacementUnresolved = identity;
+  } else {
+    const covered = new Set(intent.dcaSellCoverage?.buyOrderIds ?? []);
+    const rows = state.orders.filter(row =>
+      ['awaiting_sell', 'sell_failed', 'pending'].includes(row.status) &&
+      (covered.has(row.buyOrderId) || row.sellPlacementUnresolved?.intentId === intent.id));
+    if (rows.length === 0) return false;
+    for (const row of rows) row.sellPlacementUnresolved = { ...row.sellPlacementUnresolved, ...identity };
+  }
+  dcaState.saveState(state, exchange, pair);
+  return true;
+};
+
+/**
+ * Operator reconcile of one unresolved DCA placement intent under the fund lock.
+ * Adoption requires a positive exchange match. Discard is the operator's
+ * confirmation that the placement is safe to release; if it has a lookup
+ * identity, any future sell covering the same assets still checks it first.
+ * @param {string} exchange
+ * @param {string|undefined} pair
+ * @param {string} intentId
+ * @param {'adopt'|'discard'} action
+ * @returns {Promise<{success: boolean, message?: string, error?: string, orderId?: string}>}
  */
 const reconcilePlacementIntent = async (exchange, pair, intentId, action) => {
   if (action !== 'adopt' && action !== 'discard') {
@@ -1386,67 +1451,78 @@ const reconcilePlacementIntent = async (exchange, pair, intentId, action) => {
   const intent = placementIntents.describePlacementIntents(exchange, pair).find(i => i.id === intentId && placementIntents.isBlockingPlacementIntent(i));
   if (!intent) return { success: false, error: `No unresolved placement intent ${intentId} on this fund (an in-flight dispatch is not reconcilable)` };
 
-  const cycleLogger = dcaLogger(exchange, pair);
+  const isSell = intent.side === 'sell';
+  if (isSell && hasPendingDcaImport(exchange, pair)) {
+    return { success: false, error: 'DCA import recovery is pending for this fund — retry after it completes' };
+  }
+  const config = isSell || action === 'adopt' ? loadConfig(exchange, pair) : null;
+  let found = null;
+  let orderId = isSell ? intent.orderId : undefined;
+  if (action === 'adopt') {
+    if (!orderId && !intent.clientOrderId) {
+      return { success: false, error: 'This intent carries no exchange or client order id. Check the exchange manually, cancel any duplicate, then discard it.' };
+    }
 
-  if (action === 'discard') {
-    const removed = placementIntents.resolvePlacementIntent(exchange, pair, intentId);
-    if (!removed) return { success: false, error: `Placement intent ${intentId} was already resolved` };
-    cycleLogger.warn(`🧹 [${exchange}] Operator discarded placement intent ${intentId} (${intent.action ?? 'order'}) — interval cycles resume`, {
-      intentId,
-      action: intent.action ?? null,
-      clientOrderId: intent.clientOrderId ?? null,
-    });
-    return { success: true, message: `Discarded ${intent.action ?? 'placement'} intent — interval cycles resume for this fund` };
+    try {
+      found = await lookupDcaPlacement({ orderId, clientOrderId: intent.clientOrderId, placedAt: intent.createdAt }, config, getAdapter(exchange));
+    } catch (err) {
+      return { success: false, error: `Lookup failed (${err.message}) — the intent stays pending` };
+    }
+    if (!found?.orderId) {
+      return { success: false, error: 'The exchange returned no matching order. If you have confirmed it is absent, discard the intent.' };
+    }
+    orderId = found.orderId;
   }
 
-  if (!intent.clientOrderId) {
-    return { success: false, error: 'This intent carries no client order id (the process died before the response), so it cannot be looked up. Check the exchange manually, cancel any duplicate, then discard it.' };
-  }
-
-  const adapter = getAdapter(exchange);
-  if (typeof adapter.findOrderByClientOrderId !== 'function') {
-    return { success: false, error: `${exchange} cannot look up an order by client id; check the exchange manually, then discard the intent` };
-  }
-
-  const config = loadConfig(exchange, pair);
-  const found = await adapter.findOrderByClientOrderId(intent.clientOrderId, config.productId, { placedAt: intent.createdAt }).catch((err) => ({ __lookupError: err }));
-  if (found?.__lookupError) {
-    return { success: false, error: `Lookup failed (${found.__lookupError.message}) — the intent stays pending; we must not assume the order is absent` };
-  }
-  if (!found) {
-    return { success: false, error: `The exchange reports no order for client id ${intent.clientOrderId}. If you have confirmed that, discard the intent instead — an empty lookup is never auto-cleared.` };
+  if (isSell) {
+    try {
+      const guarded = persistSellPlacementGuard(intent, orderId, config, exchange, pair);
+      if (!guarded && isAdoptableOrder(found)) {
+        return { success: false, error: 'The sell could not be linked to its covered buys. Check the exchange, resolve any live order or fills, then discard the intent.' };
+      }
+    } catch (err) {
+      return { success: false, error: `Could not save placement recovery to fund state (${err.message}) — the intent stays pending` };
+    }
   }
 
   const removed = placementIntents.resolvePlacementIntent(exchange, pair, intentId);
   if (!removed) return { success: false, error: `Placement intent ${intentId} was already resolved` };
-  cycleLogger.info(`ℹ️ ✅ [${exchange}] Operator matched placement intent ${intentId} to exchange order ${found.orderId} (status ${found.status})`, {
+
+  const cycleLogger = dcaLogger(exchange, pair);
+  if (action === 'discard') {
+    cycleLogger.warn(`🧹 [${exchange}] Operator discarded placement intent ${intentId} (${intent.action ?? 'order'})`, {
+      intentId,
+      action: intent.action ?? null,
+      clientOrderId: intent.clientOrderId ?? null,
+      orderId,
+    });
+    return { success: true, message: `Discarded ${intent.action ?? 'placement'} intent` };
+  }
+
+  cycleLogger.info(`ℹ️ ✅ [${exchange}] Operator matched placement intent ${intentId} to exchange order ${orderId} (status ${found.status})`, {
     intentId,
-    orderId: found.orderId,
+    orderId,
     clientOrderId: intent.clientOrderId,
     status: found.status,
   });
   return {
     success: true,
-    orderId: found.orderId,
-    message: `Exchange order ${found.orderId} (status ${found.status}) matched this intent. Intent cleared; import the fill through Transactions → Import so the ledger books it.`,
+    orderId,
+    message: isSell
+      ? `Matched exchange sell ${orderId} (status ${found.status}). Re-covering the same assets requires confirmation that the sell is absent or ended without fills.`
+      : `Exchange order ${orderId} (status ${found.status}) matched this intent. Intent cleared; import the fill through Transactions → Import so the ledger books it.`,
   };
 };
 
 /**
- * Prove an earlier unknown-outcome sell for this buy is not live before a
- * retry places another (issue #1035). Returns a refusal, or null when safe.
- *
- * While its intent row exists the fund is blocked anyway. Once an operator
- * resolved it, the intent may have been discarded (confirmed absent) or
- * adopted (found on the exchange); only a client-order-id lookup tells those
- * apart — absent, or terminal with nothing executed, is safe. An intent
- * without a client id can only have been discarded — adoption requires the id.
- * @param {{intentId: string, clientOrderId: string|null}} prior - Recorded unknown-outcome placement
+ * Prevent another sell while a prior intent remains or the exchange cannot
+ * prove that the earlier sell is absent or terminal with nothing executed.
+ * @param {UnresolvedDcaSell} prior - Recorded unknown-outcome placement
  * @param {ExchangeConfig} config - Fund configuration
  * @param {Object} adapter - Exchange adapter
  * @param {string} exchange - Exchange name
  * @param {string|undefined} pair - Fund pair
- * @returns {Promise<Object|null>} Refusal result, or null when no earlier sell is live
+ * @returns {Promise<Object|null>} Refusal result, or null when safe to re-cover
  */
 const priorSellRefusal = async (prior, config, adapter, exchange, pair) => {
   const refuse = (error, extra = {}) => ({
@@ -1458,42 +1534,27 @@ const priorSellRefusal = async (prior, config, adapter, exchange, pair) => {
     ...extra,
   });
 
-  if (placementIntents.loadPlacementIntents(exchange, pair).some(i => i?.id === prior.intentId)) {
+  if (placementIntents.getBlockingPlacementIntents(exchange, pair).some(i => i.id === prior.intentId)) {
     return refuse(`The earlier sell attempt (intent ${prior.intentId}) is still unresolved — reconcile it before retrying`);
   }
-  if (!prior.clientOrderId && prior.orderId) {
-    // An accepted sell whose ownership could not be saved (issue #1886): its
-    // exchange id is known even without a client id, so check it directly.
-    const status = await Promise.resolve()
-      .then(() => adapter.getOrder(prior.orderId))
-      .catch((err) => ({ __lookupError: err }));
-    if (status?.__lookupError) {
-      return refuse(`Could not check the exchange for the earlier accepted sell ${prior.orderId} (${status.__lookupError.message}) — not placing another sell`);
-    }
-    if (isAdoptableOrder(status)) {
+  // A legacy intent without either identity can only have been discarded
+  // after the operator checked the exchange.
+  if (!prior.orderId && !prior.clientOrderId) return null;
+
+  try {
+    const found = await lookupDcaPlacement(prior, config, adapter);
+    if (found === null || (found?.filledSize === 0 && !isAdoptableOrder(found))) return null;
+    if (found) {
+      const orderId = found.orderId || prior.orderId;
       return refuse(
-        `The earlier sell attempt exists on the exchange as order ${prior.orderId} (status ${status.status}) — not placing a second sell for this buy`,
-        { orderId: prior.orderId, orderStatus: status.status ?? null },
+        `The earlier sell attempt exists on the exchange as order ${orderId} (status ${found.status}) — not placing a second sell`,
+        { orderId, orderStatus: found.status ?? null },
       );
     }
-    return null;
+    return refuse('The exchange returned no status for the earlier sell — not placing another sell');
+  } catch (err) {
+    return refuse(`Could not check the exchange for the earlier sell attempt (${err.message}) — not placing another sell`);
   }
-  if (!prior.clientOrderId) return null;
-
-  if (typeof adapter.findOrderByClientOrderId !== 'function') {
-    return refuse(`${exchange} cannot look up client order id ${prior.clientOrderId}, so the earlier sell attempt cannot be ruled out — check the exchange manually`);
-  }
-  const found = await adapter.findOrderByClientOrderId(prior.clientOrderId, config.productId).catch((err) => ({ __lookupError: err }));
-  if (found?.__lookupError) {
-    return refuse(`Could not check the exchange for the earlier sell attempt (${found.__lookupError.message}) — not placing another sell`);
-  }
-  if (isAdoptableOrder(found)) {
-    return refuse(
-      `The earlier sell attempt exists on the exchange as order ${found.orderId} (status ${found.status}) — not placing a second sell for this buy`,
-      { orderId: found.orderId, orderStatus: found.status ?? null },
-    );
-  }
-  return null;
 };
 
 /**
@@ -1703,7 +1764,7 @@ const runFundWrite = (label, exchange, pair, run) => {
 // by the outer cycle's registration, lock and fund.
 module.exports = {
   reconcilePlacementIntent: (exchange = 'coinbase', pair, intentId, action) =>
-    reconcilePlacementIntent(exchange, resolveFundPairOrUndefined(exchange, pair), intentId, action),
+    runFundWrite('dca-placement-reconcile', exchange, pair, (fund) => reconcilePlacementIntent(exchange, fund, intentId, action)),
   runIntervalCycle: (exchange = 'coinbase', pair) =>
     runFundWrite('dca-cycle', exchange, pair, (fund) => runIntervalCycle(exchange, fund)),
   resumePendingBuy: (exchange = 'coinbase', pair, orderId) =>

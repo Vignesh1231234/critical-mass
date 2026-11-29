@@ -261,6 +261,7 @@ const attachSellOrder = (state, buyOrderId, sellOrder) => {
   order.orderId = sellOrder.orderId;
   order.sellPrice = sellOrder.limitPrice;
   order.status = 'pending';
+  delete order.sellPlacementUnresolved;
   state.outstandingOrdersAsset += order.sellQuantity;
   state.outstandingOrdersUSDC += order.sellQuantity * sellOrder.limitPrice;
 
@@ -505,7 +506,6 @@ const settleCancelledSell = (state, fillDetails) => {
     ? `sell ${fillDetails.orderId} ended ${status} after executing ${executed} of ${restingQuantity}; the unsold ${remaining} needs a new sell`
     : `sell ${fillDetails.orderId} ended ${status} with nothing executed`;
   order.sellFailedAt = now;
-  delete order.sellPlacementUnresolved;
   return state;
 };
 

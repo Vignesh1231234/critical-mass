@@ -963,8 +963,9 @@ describe('consolidatePendingOrders — ownership handoff and unresolved identity
     const result = await consolidatePendingOrders(baseConfig(), [order('a', 1, 100), order('b', 2, 200)], adapter, SCOPE);
 
     const [intent] = intents();
+    assert.ok(intent.clientOrderId);
     assert.deepEqual(result.unresolvedRestores, [
-      { orderId: 'a', intentId: intent.id, clientOrderId: null },
+      { orderId: 'a', intentId: intent.id, clientOrderId: intent.clientOrderId },
       { orderId: 'b', blockedByIntentId: intent.id },
     ]);
   });
@@ -981,9 +982,10 @@ describe('consolidatePendingOrders — ownership handoff and unresolved identity
 
     const [intent] = intents();
     assert.equal(intent.orderId, 'accepted');
+    assert.ok(intent.clientOrderId);
     assert.equal(result.pending, true);
     assert.deepEqual(result.unresolvedRestores, ['a', 'b'].map((orderId) => (
-      { orderId, intentId: intent.id, clientOrderId: null, acceptedOrderId: 'accepted' }
+      { orderId, intentId: intent.id, clientOrderId: intent.clientOrderId, acceptedOrderId: 'accepted' }
     )));
   });
 });

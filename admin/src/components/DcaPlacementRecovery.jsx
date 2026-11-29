@@ -71,6 +71,7 @@ function DcaPlacementRecovery({ intents = [], exchange, pair, onResolved }) {
                   {intent.createdAt ? ` · Placed ${new Date(intent.createdAt).toLocaleString()}` : ''}
                 </div>
                 {intent.clientOrderId && <div className="font-mono break-all">Client order {intent.clientOrderId}</div>}
+                {intent.orderId && <div className="font-mono break-all">Exchange order {intent.orderId}</div>}
                 {intent.reason && <p className="text-amber-200 break-words">{intent.reason}</p>}
                 <p className="text-gray-300 break-words">
                   {unreadable ? intent.recoveryHint
@@ -81,7 +82,7 @@ function DcaPlacementRecovery({ intents = [], exchange, pair, onResolved }) {
                     variant="caution" size="md" touchTarget="always">
                     Discard
                   </Button>
-                  {!intent.clientOrderId && <span className="text-gray-300">No client order id was recorded; check the placement time, side and amount on the exchange.</span>}
+                  {!intent.clientOrderId && !intent.orderId && <span className="text-gray-300">No order id was recorded; check the placement time, side and amount on the exchange.</span>}
                 </div>}
               </div>
             )

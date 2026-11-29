@@ -25,7 +25,7 @@
   "src/config-utils.js": 14,
   "src/config-validator.js": 23,
   "src/dca-converter.js": 12,
-  "src/dca-engine.js": 39,
+  "src/dca-engine.js": 33,
   "src/dca-state.js": 21,
   "src/dry-run-executor.js": 5,
   "src/engine-lifecycle-handlers.js": 6,

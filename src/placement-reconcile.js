@@ -4,6 +4,7 @@ const { sleep } = require('./shared-utils');
 const {
   getBlockingPlacementIntents,
   recordPlacementIntent,
+  updatePlacementIntent,
   markPlacementIntentUnresolved,
   retainPlacementIntentInProcess,
   resolvePlacementIntent,
@@ -80,7 +81,7 @@ const isAdoptableOrder = (found) => !!found && (!NON_ADOPTABLE_STATUSES.has(foun
  * blocking (in this process immediately, and on disk as unresolved with the
  * accepted order id) and a PENDING result is returned — never an ordinary
  * failure, because the exchange did accept the order.
- * @param {number[]|{retryDelaysMs?: number[], intent?: {exchange: string, pair?: string, action: string, side?: string, price?: number, size?: number, sizeUsdc?: number}|null, onAccepted?: ((placement: {orderId: string, clientOrderId?: string|null}) => void|Promise<void>)|null}} [options] - Backoff array (legacy positional form), or `{retryDelaysMs, intent, onAccepted}`. `intent` names the fund and the order being placed and turns on durable intent tracking; omit it only where no fund owns the placement (unit tests).
+ * @param {number[]|{retryDelaysMs?: number[], intent?: Parameters<typeof recordPlacementIntent>[0]|null, onAccepted?: ((placement: {orderId: string, clientOrderId?: string|null}) => void|Promise<void>)|null}} [options] - Backoff array (legacy positional form), or `{retryDelaysMs, intent, onAccepted}`. `intent` names the fund and the order being placed and turns on durable intent tracking; omit it only where no fund owns the placement (unit tests).
  * @returns {Promise<BuyResult|SellOrder|{success: false, pending: true, intentId: string|null, errorMessage: string, handoffFailed?: boolean, orderId?: string}>} Placement result (possibly reconciled, possibly pending)
  */
 // Backoff between reconcile-lookup attempts when the first comes back empty —
@@ -212,6 +213,19 @@ const placeWithUnknownReconcile = async (adapter, productId, placeFn, options = 
    * @returns {Promise<Object>} The accepted placement, or a pending result
    */
   const handOffAccepted = async (accepted, context) => {
+    const clientOrderId = accepted.clientOrderId || intent?.clientOrderId || null;
+    if (intent?.dcaSellCoverage) {
+      try {
+        updatePlacementIntent(exchange, pair, intent.id, { orderId: accepted.orderId, clientOrderId });
+      } catch (err) {
+        // The pre-dispatch client id still survives. Let a successful owner
+        // save take over even if writing the accepted id failed.
+        logger.warn(`⚠️ Could not record accepted order ${accepted.orderId} on intent ${intent.id}: ${err.message}`, {
+          intentId: intent.id,
+          orderId: accepted.orderId,
+        });
+      }
+    }
     if (typeof onAccepted === 'function') {
       try {
         await onAccepted(accepted);
@@ -221,7 +235,7 @@ const placeWithUnknownReconcile = async (adapter, productId, placeFn, options = 
           retainPlacementIntentInProcess(intent.id);
           try {
             markPlacementIntentUnresolved(exchange, pair, intent.id, {
-              clientOrderId: accepted.clientOrderId ?? null,
+              clientOrderId,
               orderId: accepted.orderId,
               reason,
             });
@@ -235,7 +249,7 @@ const placeWithUnknownReconcile = async (adapter, productId, placeFn, options = 
         }
         logger.error(`❌ Accepted order ${accepted.orderId} could not be handed off (${handoffErr.message}) — holding its placement intent; no replacement will be submitted until an operator reconciles`, {
           orderId: accepted.orderId,
-          clientOrderId: accepted.clientOrderId ?? null,
+          clientOrderId,
           intentId: intent?.id ?? null,
           pending: true,
           error: handoffErr.message,
@@ -245,7 +259,7 @@ const placeWithUnknownReconcile = async (adapter, productId, placeFn, options = 
           pending: true,
           handoffFailed: true,
           orderId: accepted.orderId,
-          clientOrderId: accepted.clientOrderId ?? null,
+          clientOrderId,
           intentId: intent?.id ?? null,
           errorMessage: reason,
         };
@@ -283,7 +297,7 @@ const placeWithUnknownReconcile = async (adapter, productId, placeFn, options = 
   }
 
   const err = placement.__unknownError;
-  const clientOrderId = err.clientOrderId;
+  const clientOrderId = err.clientOrderId || intent?.clientOrderId;
 
   // Can't reconcile without the id or a lookup capability. This is the case
   // that used to return an ordinary failure — the shape callers read as "safe
