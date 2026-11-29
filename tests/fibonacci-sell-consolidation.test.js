@@ -941,3 +941,47 @@ describe('Fibonacci replacements across intervals (issue #1890)', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// issue #2098 — the accepted cycle sell is handed to its owner, with everything
+// needed to persist it, before the placement is reported to the caller.
+// ---------------------------------------------------------------------------
+describe('placeFibonacciSellOrder — accepted-sell handoff (issue #2098)', () => {
+  it('hands off a reconciled sell with its requested shape and the credited previous fill', async () => {
+    const calls = [];
+    const adapter = {
+      ...makeAdapter({
+        calls,
+        getOrder: () => ({ status: 'CANCELLED', filledSize: 0.1, filledValue: 200, averageFilledPrice: 2000 }),
+        cancelOrder: () => ({ success: true }),
+        getOrderFillSummary: noFees,
+      }),
+      placeLimitSell: async () => { throw Object.assign(new Error('socket hang up'), { unknownOutcome: true, clientOrderId: 'coid' }); },
+      findOrderByClientOrderId: async () => ({ orderId: 'adopted', status: 'OPEN', filledSize: 0 }),
+    };
+    const accepted = [];
+
+    const result = await placeFibonacciSellOrder(baseConfig(), 1, 1900, 'prev', adapter, null, {}, {
+      onAccepted: (handoff) => accepted.push(structuredClone(handoff)),
+    });
+
+    assert.equal(accepted.length, 1);
+    const [{ sellOrder, sellQuantity, holdbackAsset, prevFill }] = accepted;
+    assert.equal(sellOrder.orderId, 'adopted');
+    assert.equal(sellOrder.baseSize, sellQuantity);
+    assert.equal(sellOrder.limitPrice, 1900 * 1.05);
+    assert.ok(Math.abs(sellQuantity - 0.75) < 1e-9);
+    assert.ok(Math.abs(holdbackAsset - 0.15) < 1e-9);
+    assert.equal(prevFill.orderId, 'prev');
+    assert.equal(result.sellOrder.orderId, 'adopted');
+  });
+
+  it('reports a handoff failure with the accepted order id, never as a rejection', async () => {
+    const adapter = makeAdapter({ getOrder: () => null, cancelOrder: () => null, getOrderFillSummary: noFees });
+
+    await assert.rejects(
+      placeFibonacciSellOrder(baseConfig(), 1, 1900, null, adapter, null, {}, { onAccepted: () => { throw new Error('ENOSPC'); } }),
+      (err) => err.handoffFailed === true && /^new-sell-/.test(err.orderId),
+    );
+  });
+});

@@ -112,6 +112,52 @@ const sellDetailsForRow = (order) => ({
 });
 
 /**
+ * Apply an accepted sell's ownership to state and save it, all or nothing.
+ *
+ * Runs inside a placement's accepted-sell handoff. If the save fails, every
+ * mutation is undone — in place, because callers hold references to the order
+ * rows — and the error propagates, so the placement intent stays blocking with
+ * the accepted order id.
+ * @param {BotState} state - Fund state (mutated in place)
+ * @param {string} exchange - Exchange name
+ * @param {string|undefined} pair - Fund pair
+ * @param {() => void} apply - Mutations of top-level state fields and order rows
+ * @returns {void}
+ */
+const persistOrRollBack = (state, exchange, pair, apply) => {
+  const rows = [...state.orders];
+  const snapshots = [state, ...rows].map(target => ({ target, before: { ...target } }));
+  try {
+    apply();
+    dcaState.saveState(state, exchange, pair);
+  } catch (err) {
+    for (const { target, before } of snapshots) {
+      for (const key of Object.keys(target)) {
+        if (!(key in before)) delete target[key];
+      }
+      Object.assign(target, before);
+    }
+    state.orders.splice(0, state.orders.length, ...rows);
+    throw err;
+  }
+};
+
+/**
+ * Accepted-sell handoff for one Fibonacci cycle sell (issue #2098): credit the
+ * executed portion of the sell it replaced and re-point the cycle in one save.
+ * @param {BotState} state - Fund state (mutated in place)
+ * @param {string} exchange - Exchange name
+ * @param {string|undefined} pair - Fund pair
+ * @returns {{onAccepted: import('./types').FibonacciSellHandoff}} placeFibonacciSellOrder options
+ */
+const fibSellHandoff = (state, exchange, pair) => ({
+  onAccepted: ({ sellOrder, sellQuantity, holdbackAsset, prevFill }) => persistOrRollBack(state, exchange, pair, () => {
+    if (prevFill) dcaState.creditFibPartialSell(state, prevFill);
+    dcaState.updateAfterFibSellOrder(state, sellOrder, sellQuantity, holdbackAsset);
+  }),
+});
+
+/**
  * Accepted-sell handoff for one fixed-strategy buy row (issue #1886).
  *
  * placeSellOrderWithRetry runs it while the sell's dispatch intent is still on
@@ -137,24 +183,7 @@ const sellOwnerHandoff = (state, buyOrderId, exchange, pair) => ({
     if (!row) {
       throw new Error(`no awaiting_sell row for buy ${buyOrderId} to own sell ${sellOrder.orderId}`);
     }
-    const before = {
-      orderId: row.orderId,
-      sellPrice: row.sellPrice,
-      status: row.status,
-      outstandingOrdersAsset: state.outstandingOrdersAsset,
-      outstandingOrdersUSDC: state.outstandingOrdersUSDC,
-    };
-    dcaState.attachSellOrder(state, buyOrderId, sellOrder);
-    try {
-      dcaState.saveState(state, exchange, pair);
-    } catch (err) {
-      row.orderId = before.orderId;
-      row.sellPrice = before.sellPrice;
-      row.status = before.status;
-      state.outstandingOrdersAsset = before.outstandingOrdersAsset;
-      state.outstandingOrdersUSDC = before.outstandingOrdersUSDC;
-      throw err;
-    }
+    persistOrRollBack(state, exchange, pair, () => dcaState.attachSellOrder(state, buyOrderId, sellOrder));
   },
 });
 
@@ -279,7 +308,26 @@ const executeConsolidation = async (exchange = 'coinbase', pair, orderIds = null
 
   cycleLogger.info(`ℹ️ [${exchange}] Starting consolidation of ${pendingOrders.length} orders`);
 
-  const result = await consolidatePendingOrders(config, pendingOrders, adapter, { exchange, pair });
+  /** Track consolidation run for interval-based scheduling. */
+  const stampConsolidationRun = () => {
+    if (config.consolidateInterval && config.consolidateInterval !== 'never') {
+      state.lastConsolidationId = getConsolidationRunId(config.consolidateInterval);
+      state.lastConsolidationTimestamp = Date.now();
+    }
+  };
+
+  // Each accepted sell is saved before its placement intent is released (#2098).
+  const result = await consolidatePendingOrders(config, pendingOrders, adapter, { exchange, pair }, {
+    onConsolidatedAccepted: ({ newOrderId, consolidatedPrice, consolidatedAsset, cancelledOrderIds }) =>
+      persistOrRollBack(state, exchange, pair, () => {
+        // Only the orders actually consolidated (not skipped)
+        const consolidatedOrders = pendingOrders.filter(o => cancelledOrderIds.includes(o.orderId));
+        dcaState.updateAfterConsolidation(state, consolidatedOrders, newOrderId, consolidatedPrice, consolidatedAsset);
+        stampConsolidationRun();
+      }),
+    onRestoreAccepted: (restored) =>
+      persistOrRollBack(state, exchange, pair, () => dcaState.applyConsolidationRecovery(state, [restored])),
+  });
 
   if (result.success && result.newOrderId == null) {
     // Every eligible order filled during its cancel window (issue #150): no
@@ -288,39 +336,14 @@ const executeConsolidation = async (exchange = 'coinbase', pair, orderIds = null
     // detected and closed by the engine's normal fill reconciliation on the next
     // sync. Advance the consolidation schedule so we don't immediately retry, then
     // persist. Skip the ordersConsolidated event (nothing was consolidated).
-    if (config.consolidateInterval && config.consolidateInterval !== 'never') {
-      state.lastConsolidationId = getConsolidationRunId(config.consolidateInterval);
-      state.lastConsolidationTimestamp = Date.now();
-    }
+    stampConsolidationRun();
     dcaState.saveState(state, exchange, pair);
     cycleLogger.info(`ℹ️ [${exchange}] Consolidation placed no order — all eligible orders filled during cancel (${result.filledDuringCancelOrderIds?.length || 0} filled)`);
     return result;
   }
 
   if (result.success) {
-    // Get the orders that were actually consolidated (not skipped)
-    const consolidatedOrders = pendingOrders.filter(o =>
-      result.cancelledOrderIds.includes(o.orderId)
-    );
-
-    // Update state
-    dcaState.updateAfterConsolidation(
-      state,
-      consolidatedOrders,
-      result.newOrderId,
-      result.consolidatedPrice,
-      result.consolidatedAsset
-    );
-
-    // Track consolidation run for interval-based scheduling
-    if (config.consolidateInterval && config.consolidateInterval !== 'never') {
-      state.lastConsolidationId = getConsolidationRunId(config.consolidateInterval);
-      state.lastConsolidationTimestamp = Date.now();
-    }
-
-    // Save state
-    dcaState.saveState(state, exchange, pair);
-
+    // The accepted-sell handoff already applied and saved the consolidated row.
     // Log the transaction
     logger.logConsolidation(result, state, exchange, pair);
 
@@ -352,6 +375,7 @@ const executeConsolidation = async (exchange = 'coinbase', pair, orderIds = null
         dcaState.applyConsolidationRecovery(
           state, [], result.unresolvedRestoreOrderIds,
           'restore outcome unknown — this order may already be resting live on the exchange; do NOT manually re-place until an operator reconciles the fund\'s placement intent',
+          result.unresolvedRestores,
         );
       }
       dcaState.saveState(state, exchange, pair);
@@ -859,7 +883,8 @@ const runIntervalCycle = async (exchange = 'coinbase', pair, { pendingBuyOrderId
           state.fibActiveSellOrderId,
           adapter,
           { exchange, pair },
-          dcaState.getFibCycleSold(state)
+          dcaState.getFibCycleSold(state),
+          fibSellHandoff(state, exchange, pair)
         );
 
         if (fibSellResult.alreadyFilled) {
@@ -888,24 +913,23 @@ const runIntervalCycle = async (exchange = 'coinbase', pair, { pendingBuyOrderId
             carriedCycleInfo.avgCostBasis,
             null,
             adapter,
-            { exchange, pair }
+            { exchange, pair },
+            undefined,
+            fibSellHandoff(state, exchange, pair)
           );
           sellOrder = newFibSellResult.sellOrder;
           holdbackAsset = newFibSellResult.holdbackAsset;
-          dcaState.updateAfterFibSellOrder(state, sellOrder, newFibSellResult.sellQuantity, holdbackAsset);
         } else {
           // A partially-executed previous sell (cancelled here, or already
-          // cancelled/expired) was rolled into this consolidated order — book
-          // the already-executed proceeds before tracking the new sell (issues
-          // #200 Bug B, #1887). The cycle is NOT reset; holdback is realized
-          // only when the consolidated sell fully fills.
+          // cancelled/expired) was rolled into this consolidated order; the
+          // handoff booked the already-executed proceeds with the new sell
+          // (issues #200 Bug B, #1887). The cycle is NOT reset; holdback is
+          // realized only when the consolidated sell fully fills.
           if (fibSellResult.prevFill) {
-            dcaState.creditFibPartialSell(state, fibSellResult.prevFill);
             cycleLogger.info(`ℹ️ [${exchange}] Credited partially-filled prev fib sell ${fibSellResult.prevFill.orderId}: ${fibSellResult.prevFill.filledSize.toFixed(8)} ${getBaseCurrency(config.productId)} → net proceeds $${(fibSellResult.prevFill.netProceeds || 0).toFixed(2)}`);
           }
           sellOrder = fibSellResult.sellOrder;
           holdbackAsset = fibSellResult.holdbackAsset;
-          dcaState.updateAfterFibSellOrder(state, sellOrder, fibSellResult.sellQuantity, holdbackAsset);
         }
       } catch (err) {
         return sellPlacementFailed(err);

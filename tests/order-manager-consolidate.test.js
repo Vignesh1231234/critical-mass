@@ -280,7 +280,7 @@ describe('consolidatePendingOrders — terminal cancellation and executed size (
         error: `Failed to confirm cancellation of order b: status is still ${status}`,
         cancelledOrderIds: ['a'], skippedOrderIds: [], filledDuringCancelOrderIds: [],
         restoredOrders: [{ oldOrderId: 'a', newOrderId: 'placed-1' }],
-        failedRestoreOrderIds: [], unresolvedRestoreOrderIds: [],
+        failedRestoreOrderIds: [], unresolvedRestoreOrderIds: [], unresolvedRestores: [],
       });
       assert.deepEqual(calls.places, [1], 'only the confirmed sell is re-placed; no consolidated order');
       assert.deepEqual(calls.cancels, ['a', 'b'], 'never re-cancelled; later sells untouched');
@@ -385,6 +385,7 @@ describe('consolidatePendingOrders — ordered public contracts', () => {
       restoredOrders: [{ oldOrderId: 'a', newOrderId: 'restored-a' }],
       failedRestoreOrderIds: [],
       unresolvedRestoreOrderIds: [],
+      unresolvedRestores: [],
     });
     script.assertComplete();
   });
@@ -452,6 +453,7 @@ describe('consolidatePendingOrders — ordered public contracts', () => {
       restoredOrders: [{ oldOrderId: 'a', newOrderId: 'restored-a' }, { oldOrderId: 'c', newOrderId: 'restored-c' }],
       failedRestoreOrderIds: ['b'],
       unresolvedRestoreOrderIds: [],
+      unresolvedRestores: [],
     });
     script.assertComplete();
   });
@@ -472,6 +474,7 @@ describe('consolidatePendingOrders — ordered public contracts', () => {
         restoredOrders: [{ oldOrderId: 'a', newOrderId: 'restored-a' }],
         failedRestoreOrderIds: [],
         unresolvedRestoreOrderIds: [],
+        unresolvedRestores: [],
       });
       script.assertComplete();
     });
@@ -509,7 +512,7 @@ describe('consolidatePendingOrders — ordered public contracts', () => {
     const first = scriptedAdapter([getStep('a'), getStep('b'), { call: ['cancelOrder', 'a'], result: { success: false } }]);
     assert.deepEqual(await consolidatePendingOrders(baseConfig(), orders.slice(0, 2), first.adapter), {
       success: false, error: 'Failed to cancel order a', cancelledOrderIds: [], skippedOrderIds: [], filledDuringCancelOrderIds: [],
-      restoredOrders: [], failedRestoreOrderIds: [], unresolvedRestoreOrderIds: [],
+      restoredOrders: [], failedRestoreOrderIds: [], unresolvedRestoreOrderIds: [], unresolvedRestores: [],
     });
     first.assertComplete();
   });
@@ -551,6 +554,7 @@ describe('consolidatePendingOrders — placement-throw recovery (issue #676)', (
       ],
       failedRestoreOrderIds: ['b'],
       unresolvedRestoreOrderIds: [],
+      unresolvedRestores: [],
     });
     script.assertComplete();
   });
@@ -878,5 +882,108 @@ describe('consolidatePendingOrders — unresolved-write failure keeps the sells 
     assert.equal(placeCalls.length, 1, 'only the consolidated placement may be attempted; no restore sells');
     assert.equal(result.pending, true, 'an ambiguous consolidated sell must return the pending early-exit');
     assert.equal(result.success, false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// issue #2098 — accepted sells are handed to their owner before the dispatch
+// intent clears, and unresolved identity travels per affected order.
+// ---------------------------------------------------------------------------
+describe('consolidatePendingOrders — ownership handoff and unresolved identity (issue #2098)', () => {
+  const EXCHANGE = 'coinbase';
+  const PAIR = 'BTC-USD';
+  const SCOPE = { exchange: EXCHANGE, pair: PAIR };
+  let tmpRoot;
+
+  beforeEach(() => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'consolidate-2098-'));
+    mock.method(fundPaths, 'getExchangeDataDir', () => path.join(tmpRoot, EXCHANGE));
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const intents = () => placementIntents.loadPlacementIntents(EXCHANGE, PAIR);
+
+  it('runs the consolidated handoff while the intent is on disk, with the reconciled order id', async () => {
+    const seen = [];
+    const adapter = {
+      ...makeBook(),
+      placeLimitSell: async () => {
+        throw Object.assign(new Error('socket hang up'), { unknownOutcome: true, clientOrderId: 'coid' });
+      },
+      findOrderByClientOrderId: async () => ({ orderId: 'adopted', status: 'OPEN', filledSize: 0 }),
+    };
+
+    const result = await consolidatePendingOrders(baseConfig(), [order('a', 1, 100), order('b', 3, 200)], adapter, SCOPE, {
+      onConsolidatedAccepted: (accepted) => seen.push({ accepted, intents: intents().length }),
+    });
+
+    assert.equal(result.newOrderId, 'adopted');
+    assert.deepEqual(seen, [{
+      accepted: { newOrderId: 'adopted', consolidatedPrice: 175, consolidatedAsset: 4, cancelledOrderIds: ['a', 'b'] },
+      intents: 1,
+    }]);
+    assert.deepEqual(intents(), []);
+  });
+
+  it('keeps the old id when the restore handoff re-points the order object', async () => {
+    const orders = [order('a', 1, 100), order('b', 2, 200)];
+    const adapter = {
+      ...makeBook(),
+      placeLimitSell: async (_productId, qty) => (qty > 2
+        ? { success: false, errorMessage: 'rejected' }
+        : { success: true, orderId: `restored-${qty}` }),
+    };
+
+    const result = await consolidatePendingOrders(baseConfig(), orders, adapter, SCOPE, {
+      onRestoreAccepted: ({ oldOrderId, newOrderId }) => {
+        orders.find(o => o.orderId === oldOrderId).orderId = newOrderId;
+      },
+    });
+
+    assert.deepEqual(result.restoredOrders, [
+      { oldOrderId: 'a', newOrderId: 'restored-1' },
+      { oldOrderId: 'b', newOrderId: 'restored-2' },
+    ]);
+    assert.deepEqual(result.unresolvedRestores, []);
+  });
+
+  it('reports the dispatched intent for an unresolved restore and only the blocker for later orders', async () => {
+    const adapter = {
+      ...makeBook(),
+      placeLimitSell: async (_productId, qty) => {
+        if (qty > 2) return { success: false, errorMessage: 'rejected' };
+        throw Object.assign(new Error('socket hang up'), { unknownOutcome: true });
+      },
+    };
+
+    const result = await consolidatePendingOrders(baseConfig(), [order('a', 1, 100), order('b', 2, 200)], adapter, SCOPE);
+
+    const [intent] = intents();
+    assert.deepEqual(result.unresolvedRestores, [
+      { orderId: 'a', intentId: intent.id, clientOrderId: null },
+      { orderId: 'b', blockedByIntentId: intent.id },
+    ]);
+  });
+
+  it('names the accepted sell on every consolidated order when its handoff throws', async () => {
+    const adapter = {
+      ...makeBook(),
+      placeLimitSell: async () => ({ success: true, orderId: 'accepted' }),
+    };
+
+    const result = await consolidatePendingOrders(baseConfig(), [order('a', 1, 100), order('b', 2, 200)], adapter, SCOPE, {
+      onConsolidatedAccepted: () => { throw new Error('ENOSPC'); },
+    });
+
+    const [intent] = intents();
+    assert.equal(intent.orderId, 'accepted');
+    assert.equal(result.pending, true);
+    assert.deepEqual(result.unresolvedRestores, ['a', 'b'].map((orderId) => (
+      { orderId, intentId: intent.id, clientOrderId: null, acceptedOrderId: 'accepted' }
+    )));
   });
 });
