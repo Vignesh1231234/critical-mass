@@ -17,6 +17,7 @@ const {
 } = require('./route-utils');
 const { IPC_CHANNELS } = require('../ipc/ipc-protocol');
 const { LADDER_WAIT_MS, FILL_DRAIN_MS } = require('../engine-locks');
+const { runFundWrite } = require('../dca-engine');
 
 /**
  * IPC deadlines for commands whose engine-side work is a sequence of exchange
@@ -37,6 +38,17 @@ const { LADDER_WAIT_MS, FILL_DRAIN_MS } = require('../engine-locks');
  */
 const LADDER_SWEEP_TIMEOUT_MS = LADDER_WAIT_MS;
 const LIFECYCLE_TIMEOUT_MS = FILL_DRAIN_MS + 50_000;
+
+/**
+ * A DCA import (convert-dca, preview:false) first fences the stopped fund's
+ * standalone fill consumer — up to 30s — then rewrites state.json, the fill
+ * ledger and regime state in one synchronous step (issue #2100). The gateway
+ * holds its DCA fund lock only until this IPC deadline, so the engine is told
+ * a deadline the margin earlier and refuses to begin writing past it: a
+ * gateway DCA cycle released by a timeout can never overlap the rewrite.
+ */
+const CONVERT_DCA_TIMEOUT_MS = 50_000;
+const CONVERT_DCA_DEADLINE_MARGIN_MS = 10_000;
 
 /**
  * Context logger for the regime routes. Every endpoint here is fund-scoped, so
@@ -388,16 +400,35 @@ module.exports = (app, deps) => {
     },
   }));
 
-  app.post('/api/:exchange/regime/convert-dca', proxyRegime(IPC_CHANNELS.REGIME_CONVERT_DCA, {
-    payload: (req) => {
-      const body = req.body || {};
-      const previewFlag = readBooleanFlag(body, 'preview', true);
-      if (previewFlag.error) return rejectRequest(previewFlag.error);
-      const mergeFlag = readBooleanFlag(body, 'merge', false);
-      if (mergeFlag.error) return rejectRequest(mergeFlag.error);
-      return { preview: previewFlag.value, merge: mergeFlag.value };
-    },
-  }));
+  // A preview only reads. An import runs under the fund's DCA write lock so
+  // no scheduled or manual DCA cycle, sync, consolidation or sell retry is
+  // between its own load and save of state.json while the engine rewrites it.
+  app.post('/api/:exchange/regime/convert-dca', async (req, res) => {
+    const { exchange } = req.params;
+    const pair = getFundPair(req);
+    const body = req.body || {};
+    const previewFlag = readBooleanFlag(body, 'preview', true);
+    if (previewFlag.error) return res.status(400).json({ success: false, error: previewFlag.error });
+    const mergeFlag = readBooleanFlag(body, 'merge', false);
+    if (mergeFlag.error) return res.status(400).json({ success: false, error: mergeFlag.error });
+    const payload = { preview: previewFlag.value, merge: mergeFlag.value };
+    const ipc = getIPC(exchange);
+    let result;
+    if (payload.preview) {
+      result = await ipc.request(IPC_CHANNELS.REGIME_CONVERT_DCA, payload, exchange, pair).catch(engineError);
+    } else {
+      // Captured rather than returned: runFundWrite re-spreads its result,
+      // which would drop engineError's non-enumerable failure status. The
+      // deadline starts once the lock is held, when the request is sent.
+      await runFundWrite('dca-regime-import', exchange, pair, async () => {
+        const deadlineAt = Date.now() + CONVERT_DCA_TIMEOUT_MS - CONVERT_DCA_DEADLINE_MARGIN_MS;
+        result = await ipc.request(IPC_CHANNELS.REGIME_CONVERT_DCA, { ...payload, deadlineAt }, exchange, pair, CONVERT_DCA_TIMEOUT_MS)
+          .catch(engineError);
+      });
+    }
+    if (!result.success) return sendIpcFailure(res, result);
+    res.json(result);
+  });
 
   // ============ Manual Trade Tracking ============
 

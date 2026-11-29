@@ -15,6 +15,9 @@
 const { IPC_CHANNELS } = require('./ipc-protocol');
 const { parseAggregateQuery } = require('../transactions-regime-query');
 
+/** Upper bound on joining the standalone consumer before an import; matches the start handover fence. */
+const CONVERSION_FENCE_TIMEOUT_MS = 30_000;
+
 /**
  * @param {Object} ipcServer - IPC server exposing onRequest(channel, handler)
  * @param {Object} deps - Engine-owned state and collaborators (all injected so
@@ -30,6 +33,8 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
     loadRegimeStateSafe, loadFundRegimeState, saveFundRegimeState, closeDrainedEmptyPosition,
     LIFECYCLE, saveRegimeRunningFlag, readBooleanFlag, parseFillsQuery,
     lookupStoppedFundTpOrder, createManualTradeImporter,
+    fenceMarketDataService, startMarketDataService, wireMarketDataCallbacks,
+    isStartInFlight, convertingFunds,
   } = deps;
 
   // The only write in the regime:status path: the engine process owns
@@ -465,9 +470,72 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
     return { success: true, exchange, pair: resolvedPair, dismissed: orderIds.length };
   });
 
+  /**
+   * Hand a fund whose files a DCA import just rewrote to a fresh standalone
+   * consumer, which loads the post-import ledger and regime state. Not
+   * awaited: the start registers synchronously (so any later start, stop or
+   * import fences it), while its candle fetch and gap recovery can outlast the
+   * gateway's IPC deadline and report a completed import as a failure.
+   */
+  const restartStandaloneConsumer = (exchange, pair) => {
+    const fundLogger = logger(exchange, pair);
+    const label = fundLabel(exchange, pair);
+    const warn = (error) => fundLogger.warn(`⚠️ [${label}] Standalone market-data-service not available after DCA import (${error || 'unknown'}) — fund has no WS service while stopped`, { error: error || 'unknown' });
+    void startMarketDataService(exchange, pair).then((result) => {
+      if (!result?.success) return warn(result?.error);
+      wireMarketDataCallbacks(exchange, pair);
+    }).catch((err) => warn(err.message));
+  };
+
+  /**
+   * Run one DCA import with the fund's standalone fill consumer fenced (issue
+   * #2100). That consumer keeps its own in-memory ledger and rewrites the
+   * whole file on its next fill, so a consumer that outlives the import would
+   * erase every imported fill. Caller holds `convertingFunds` for the fund.
+   */
+  const runFencedImport = async (exchange, pair, { merge, deadlineAt }) => {
+    const label = fundLabel(exchange, pair);
+    const refuse = (error) => ({ success: false, exchange, pair, error, retryable: true });
+    const remaining = () => (deadlineAt === undefined ? Infinity : deadlineAt - Date.now());
+    const expired = () => refuse('The DCA import could not start before the gateway deadline — nothing was changed; try again');
+    if (remaining() <= 0) return expired();
+    const fence = await fenceMarketDataService(exchange, pair, Math.min(CONVERSION_FENCE_TIMEOUT_MS, remaining()));
+    if (!fence?.drained) {
+      // Its old work may still persist: starting a second consumer now would
+      // overlap the writers, exactly as an engine start refuses to.
+      logger(exchange, pair).error(`❌ [${label}] Standalone fill consumer did not finish its in-flight work; DCA import not run`);
+      return refuse('The passive fill monitor is still finishing in-flight work — try the import again in a few seconds');
+    }
+    try {
+      // The gateway serializes its own DCA writers only until its request
+      // deadline; past it, nothing may write state.json from here.
+      if (remaining() <= 0) return expired();
+      invalidateStandaloneLedger(exchange, pair);
+      const { executeConversion, mergeToRegime } = require('../dca-converter');
+      // Both entrypoints run as one recoverable transaction (issue #860): an
+      // abort before publication leaves every file untouched (executeConversion
+      // restores the DCA engine's original setting itself); an interruption
+      // during publication retains the journal, which keeps this fund from
+      // trading until recovery completes it. Either way the error becomes the
+      // structured {success:false} response the rest of the IPC API uses.
+      try {
+        const result = merge ? mergeToRegime(exchange, pair) : executeConversion(exchange, pair);
+        return { success: true, preview: false, exchange, pair, ...result };
+      } catch (err) {
+        return { success: false, exchange, pair, error: err.message, recoveryPending: err.recoveryPending === true };
+      }
+    } finally {
+      // Some files may have been replaced (even by an aborted import) — drop
+      // the cached copy, then let a fresh consumer load what is on disk now.
+      invalidateStandaloneLedger(exchange, pair);
+      restartStandaloneConsumer(exchange, pair);
+    }
+  };
+
   ipcServer.onRequest(IPC_CHANNELS.REGIME_CONVERT_DCA, async (payload, exchange, pair) => {
     const resolvedPair = resolvePair(exchange, pair);
-    if (regimeEngines.has(fundKey(exchange, resolvedPair))) {
+    const key = fundKey(exchange, resolvedPair);
+    if (regimeEngines.has(key)) {
       return { success: false, error: 'Regime engine is running — stop it before converting DCA orders' };
     }
     // Reject before any ledger/adapter read so a direct IPC caller cannot
@@ -479,29 +547,32 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
     if (mergeFlag.error) return { success: false, error: mergeFlag.error };
     const preview = previewFlag.value;
     const merge = mergeFlag.value;
-    const { previewConversion, executeConversion, mergeToRegime } = require('../dca-converter');
 
     if (preview) {
+      const { previewConversion } = require('../dca-converter');
       return { success: true, preview: true, exchange, pair: resolvedPair, ...previewConversion(exchange, resolvedPair) };
     }
 
-    // Both entrypoints run as one recoverable transaction (issue #860): an
-    // abort before publication leaves every file untouched (executeConversion
-    // restores the DCA engine's original setting itself); an interruption
-    // during publication retains the journal, which keeps this fund from
-    // trading until recovery completes it. Either way the error becomes the
-    // structured {success:false} response the rest of the IPC API uses.
-    let result;
-    try {
-      result = merge ? mergeToRegime(exchange, resolvedPair) : executeConversion(exchange, resolvedPair);
-    } catch (err) {
-      // Some files may have been replaced before the interruption — drop the
-      // stopped-fund ledger cache so nothing persists a stale copy over them.
-      invalidateStandaloneLedger(exchange, resolvedPair);
-      return { success: false, exchange, pair: resolvedPair, error: err.message, recoveryPending: err.recoveryPending === true };
+    const deadlineAt = payload?.deadlineAt;
+    if (deadlineAt !== undefined && !Number.isFinite(deadlineAt)) {
+      return { success: false, error: 'deadlineAt must be a finite epoch-millisecond number' };
     }
-    invalidateStandaloneLedger(exchange, resolvedPair);
-    return { success: true, preview: false, exchange, pair: resolvedPair, ...result };
+    // Claim the fund synchronously, before the first await: a regime:start
+    // (manual, auto-resume retry or backup resume) checks this claim before
+    // its own fence, and an attempt already in flight — even one a stop has
+    // cancelled — may still build an engine or restore the old consumer.
+    if (convertingFunds.has(key)) {
+      return { success: false, exchange, pair: resolvedPair, error: 'A DCA import is already running for this fund', retryable: true };
+    }
+    if (isStartInFlight(exchange, resolvedPair)) {
+      return { success: false, exchange, pair: resolvedPair, error: 'Regime engine is starting — stop it before converting DCA orders', retryable: true };
+    }
+    convertingFunds.add(key);
+    try {
+      return await runFencedImport(exchange, resolvedPair, { merge, deadlineAt });
+    } finally {
+      convertingFunds.delete(key);
+    }
   });
 };
 

@@ -43,6 +43,7 @@ const { createFundStartSupervisor, isTransientStartError } = require('./fund-sta
  * @property {(exchange: string, pair: string, isRunning: boolean) => void} saveRegimeRunningFlag - Persists the fund's running flag to disk
  * @property {(exchange: string, pair: string) => {recovered: boolean}} [recoverPendingImport] - Completes/discards an interrupted DCA import; throws when the fund must stay offline (issue #860)
  * @property {(exchange: string, pair: string) => Promise<{drained: boolean}>} [drainFundWrites] - Waits for accepted fund callbacks before releasing ownership
+ * @property {(exchange: string, pair: string) => boolean} [isConverting] - Whether a DCA-to-Regime import owns the fund's files right now (issue #2100)
  * @property {Function} [beforeStop] - Cancel/join retained backup recovery before fund stop
  * @property {Function} [beforeCancelAll] - Cancel/join backup recovery before restore or shutdown
  * @property {Function} [isPaused] - Retry maintenance gate
@@ -78,6 +79,7 @@ const registerEngineLifecycleHandlers = (registry, deps) => {
     fenceMarketDataService,
     drainFundWrites = async () => ({ drained: true }),
     recoverPendingImport = () => ({ recovered: false }),
+    isConverting = () => false,
   } = deps;
 
   /**
@@ -110,6 +112,13 @@ const registerEngineLifecycleHandlers = (registry, deps) => {
 
     if (regimeEngines.has(key)) {
       return { success: false, error: 'Regime engine already running for this fund' };
+    }
+
+    // A DCA import is rewriting this fund's files and will hand them to a
+    // fresh standalone consumer when it finishes (issue #2100). Refuse before
+    // the fence: neither the engine nor a restored consumer may load them now.
+    if (isConverting(exchange, resolvedPair)) {
+      return { success: false, error: 'A DCA import is in progress for this fund — click Start again once it finishes', retryable: true };
     }
 
     // Never trade on a mixed DCA-import generation (issue #860): complete or
@@ -286,7 +295,7 @@ const registerEngineLifecycleHandlers = (registry, deps) => {
   };
   registry.onRequest(IPC_CHANNELS.REGIME_STOP, supervisor.wrapStop(stopFund));
   return { startFund, autoResumeFund, resumeAfterBackup, getStartStatus: supervisor.getStatus,
-    cancelStarts: supervisor.cancelAll, settleStarts: supervisor.settle };
+    isStartInFlight: supervisor.isStarting, cancelStarts: supervisor.cancelAll, settleStarts: supervisor.settle };
 
 };
 
