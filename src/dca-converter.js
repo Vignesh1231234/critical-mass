@@ -14,6 +14,7 @@ const { loadFundRegimeState, saveFundRegimeState } = require('./regime-state-sto
 const { createFillLedger } = require('./fill-ledger');
 const { isCompletedCycle } = require('./fill-ledger-recalc');
 const { createNewBody, classifyTier, syncPositionState } = require('./celestial-hierarchy');
+const { classifyTpFill, planBodyTpBooking, planPartialBodyRemainder } = require('./regime-sell-booking');
 const { setFundEnabled: setConfigFundEnabled, setExchangeEnabled, requireFundPair, getRegimeConfig, getFundConfig } = require('./config-utils');
 const { resolveFundDataDir } = require('./fund-paths');
 const { runDcaImportTransaction, recoverDcaImport, hasPendingDcaImport } = require('./dca-conversion-transaction');
@@ -119,6 +120,14 @@ const categorizeOrders = (orders) => {
 };
 
 /**
+ * Base quantity of a pending order's buy that is still held. Sells that ended
+ * cancelled/expired may already have executed part of it (issue #1887).
+ * @param {import('./types').TrackedOrder} order
+ * @returns {number}
+ */
+const unsoldBuyQuantity = (order) => Math.max(0, (order.buyQuantity || 0) - (order.executedSellQuantity || 0));
+
+/**
  * Preview DCA-to-Regime conversion without making changes
  * @param {string} exchange
  * @param {string} [pair] - Fund pair; defaults to the exchange's default pair
@@ -133,8 +142,11 @@ const previewConversion = (exchange, pair) => {
 
   const totalBaseQty = filled.reduce((sum, o) => sum + (o.buyQuantity || 0), 0);
   const totalCostBasis = filled.reduce((sum, o) => sum + (o.buyCostBasis || o.buyUSDC || 0), 0);
-  const pendingBaseQty = pending.reduce((sum, o) => sum + (o.buyQuantity || 0), 0);
-  const pendingCostBasis = pending.reduce((sum, o) => sum + (o.buyCostBasis || o.buyUSDC || 0), 0);
+  const pendingBaseQty = pending.reduce((sum, o) => sum + unsoldBuyQuantity(o), 0);
+  const pendingCostBasis = pending.reduce((sum, o) => {
+    const heldFraction = o.executedSellQuantity > 0 ? unsoldBuyQuantity(o) / o.buyQuantity : 1;
+    return sum + (o.buyCostBasis || o.buyUSDC || 0) * heldFraction;
+  }, 0);
 
   // Check if existing regime state has celestial bodies (merge mode)
   const existingRegime = loadFundRegimeState(exchange, pair);
@@ -194,6 +206,127 @@ const cycleHasOpenBuy = (cycleFills, allFills) => {
     allFills.filter((f) => f.side === 'sell' && f.orderId).map((f) => f.orderId),
   );
   return cycleFills.some((f) => f.side === 'buy' && (!f.sellOrderId || !sellOrderIdsPresent.has(f.sellOrderId)));
+};
+
+/**
+ * The synthetic ledger buy for a DCA order. A consolidated row's `buyPrice` is
+ * its all-in cost per unit (see updateAfterConsolidation) and the ledger adds
+ * the fees to the quote, so price it from the fee-free `buyUSDC` instead.
+ * @param {import('./types').TrackedOrder} order
+ */
+const syntheticBuyFill = (order) => ({
+  tradeId: `dca-convert-buy-${order.buyOrderId}`,
+  orderId: order.buyOrderId,
+  side: 'buy',
+  price: order.isConsolidated && order.buyUSDC > 0 ? order.buyUSDC / order.buyQuantity : order.buyPrice,
+  size: order.buyQuantity,
+  totalCommission: order.buyFees || 0,
+  rebate: order.buyRebates || 0,
+  liquidityIndicator: 'TAKER',
+  tradeTime: order.createdAt,
+});
+
+/**
+ * The synthetic ledger sell for a completed DCA order. When earlier cancelled
+ * sells executed part of it (issue #1887), the row's totals span several
+ * prices, so the recorded value — not the last sell's limit price — is what it
+ * received.
+ * @param {import('./types').TrackedOrder} order
+ */
+const syntheticSellFill = (order) => {
+  const hasPartials = order.executedSellQuantity > 0;
+  return {
+    tradeId: `dca-convert-sell-${order.orderId}`,
+    orderId: order.orderId,
+    side: 'sell',
+    price: hasPartials ? order.actualFillValue / order.sellQuantity : order.sellPrice,
+    size: order.sellQuantity,
+    totalCommission: order.sellFees || 0,
+    rebate: order.sellRebates || 0,
+    ...(hasPartials && { netFee: order.sellNetFees }),
+    liquidityIndicator: 'MAKER',
+    tradeTime: order.filledAt || order.createdAt,
+  };
+};
+
+/**
+ * Book what a pending order's cancelled sells already executed (issue #2101),
+ * exactly as the engine books a partial body-TP fill: one ledger sell carrying
+ * the prorated cost and P&L, a consumption record on the buy, and a body
+ * reduced to the unsold remainder. No holdback is booked (the rest stays in the
+ * body) and no capital is credited — the proceeds already went to the DCA fund.
+ *
+ * The row only keeps totals across its cancelled sells, so they become one sell
+ * under the latest sell's order ID (a consolidated row keeps none).
+ * Re-running is a no-op on the ledger; the body is reduced either way.
+ * @param {ReturnType<typeof createFillLedger>} fillLedger - Already holds the order's synthetic buy
+ * @param {import('./types').TrackedOrder} order
+ * @param {import('./celestial-hierarchy').CelestialBody} body - Sized from the full buy; mutated
+ */
+const bookExecutedSells = (fillLedger, order, body) => {
+  const sellOrderId = order.partialSellOrderIds?.at(-1) || `dca-partial-sell-${order.buyOrderId}`;
+  const summary = {
+    totalSize: order.executedSellQuantity,
+    totalValue: order.executedSellValue,
+    totalFees: order.executedSellNetFees || 0,
+  };
+  const fill = classifyTpFill({ body, summary, isPartialFill: true });
+  const { consumption, sellBooking } = planBodyTpBooking({ body, summary, fill, sellOrderId, additive: false });
+  body.buyOrders[0].consumedQty = consumption.qty;
+
+  const [buyRow] = fillLedger.getFillsForOrder(order.buyOrderId);
+  const { ingested } = fillLedger.ingestFill({
+    tradeId: `dca-convert-partial-sell-${order.buyOrderId}`,
+    orderId: sellOrderId,
+    side: 'sell',
+    price: summary.totalValue / summary.totalSize,
+    size: summary.totalSize,
+    totalCommission: order.executedSellFees || 0,
+    rebate: order.executedSellRebates || 0,
+    netFee: summary.totalFees,
+    liquidityIndicator: 'MAKER',
+    tradeTime: order.sellFailedAt || order.createdAt,
+  }, null, { cycleId: buyRow.cycleId }); // cycles are atomic: the sell joins its buy's cycle
+  if (ingested) {
+    fillLedger.recordBuyConsumption(order.buyOrderId, sellOrderId, consumption.qty);
+    fillLedger.commitSellBooking(sellOrderId, sellBooking, { soldSize: summary.totalSize });
+    fillLedger.annotateFillsByOrderId(order.buyOrderId, {
+      isBodyOwned: true,
+      bodyId: body.id,
+      bodyTier: body.tier,
+      // Keep the link to a still-resting sell; otherwise name the one that sold.
+      sellOrderId: buyRow.sellOrderId || sellOrderId,
+    });
+  }
+
+  Object.assign(body, planPartialBodyRemainder({ body, summary, soldRatio: fill.soldRatio }));
+};
+
+/**
+ * The celestial body holding what is still unsold of a pending DCA order, with
+ * any already-executed sells booked on the ledger. It has no tracked sell
+ * order — the regime engine places new TPs.
+ * @param {ReturnType<typeof createFillLedger>} fillLedger
+ * @param {import('./types').TrackedOrder} order
+ * @param {number} maxUsdcDeployed
+ * @returns {import('./celestial-hierarchy').CelestialBody|null} null when nothing is left unsold
+ */
+const createPendingOrderBody = (fillLedger, order, maxUsdcDeployed) => {
+  const body = createNewBody({
+    totalSize: order.buyQuantity,
+    totalValue: order.buyUSDC,
+    totalFees: (order.buyFees || 0) - (order.buyRebates || 0),
+    avgPrice: order.buyPrice,
+  }, order.buyOrderId);
+  body.createdAt = Date.parse(order.createdAt) || Date.now();
+  body.tier = classifyTier(body.costBasis, maxUsdcDeployed).name;
+
+  if (order.executedSellQuantity > 0) {
+    bookExecutedSells(fillLedger, order, body);
+    if (body.assetQty <= 0) return null;
+    body.tier = classifyTier(body.costBasis, maxUsdcDeployed).name;
+  }
+  return body;
 };
 
 /**
@@ -259,33 +392,8 @@ const ingestDcaOrdersIntoLedger = (fillLedger, filled, pending, { linkPendingSel
   for (const order of filled) {
     fillLedger.startNewCycle();
 
-    // Synthetic buy fill
-    const buyTradeId = `dca-convert-buy-${order.buyOrderId}`;
-    const buyResult = fillLedger.ingestFill({
-      tradeId: buyTradeId,
-      orderId: order.buyOrderId,
-      side: 'buy',
-      price: order.buyPrice,
-      size: order.buyQuantity,
-      totalCommission: order.buyFees || 0,
-      rebate: order.buyRebates || 0,
-      liquidityIndicator: 'TAKER',
-      tradeTime: order.createdAt,
-    });
-
-    // Synthetic sell fill
-    const sellTradeId = `dca-convert-sell-${order.orderId}`;
-    fillLedger.ingestFill({
-      tradeId: sellTradeId,
-      orderId: order.orderId,
-      side: 'sell',
-      price: order.sellPrice,
-      size: order.sellQuantity,
-      totalCommission: order.sellFees || 0,
-      rebate: order.sellRebates || 0,
-      liquidityIndicator: 'MAKER',
-      tradeTime: order.filledAt || order.createdAt,
-    });
+    const buyResult = fillLedger.ingestFill(syntheticBuyFill(order));
+    fillLedger.ingestFill(syntheticSellFill(order));
 
     // Link the buy to its sell so computeRealizedFromCyclePairs pairs them
     // directly instead of relying on a later recalculateCycles() auto-link
@@ -362,18 +470,7 @@ const ingestDcaOrdersIntoLedger = (fillLedger, filled, pending, { linkPendingSel
   let pendingIngested = 0;
   for (const order of pending) {
     // Synthetic buy fill for the open position
-    const buyTradeId = `dca-convert-buy-${order.buyOrderId}`;
-    const buyResult = fillLedger.ingestFill({
-      tradeId: buyTradeId,
-      orderId: order.buyOrderId,
-      side: 'buy',
-      price: order.buyPrice,
-      size: order.buyQuantity,
-      totalCommission: order.buyFees || 0,
-      rebate: order.buyRebates || 0,
-      liquidityIndicator: 'TAKER',
-      tradeTime: order.createdAt,
-    });
+    const buyResult = fillLedger.ingestFill(syntheticBuyFill(order));
 
     if (linkPendingSells && buyResult.ingested && buyResult.fill) {
       // Link the buy fill to its still-open sell order on the exchange.
@@ -597,29 +694,18 @@ const stageConversion = (exchange, pair, importId) => {
   const celestialBodies = [];
 
   for (const order of pending) {
-    const costBasis = order.buyCostBasis || (order.buyUSDC + (order.buyFees || 0));
-    const body = createNewBody({
-      totalSize: order.buyQuantity,
-      totalValue: order.buyUSDC,
-      totalFees: order.buyFees || 0,
-      avgPrice: order.buyPrice,
-    }, order.buyOrderId);
+    const body = createPendingOrderBody(fillLedger, order, maxUsdcDeployed);
+    if (!body) continue;
 
     // Don't copy DCA sell order ID — regime engine will re-place TPs with proper pricing.
     // Old DCA order IDs may not be valid for exchange lookup (e.g. crypto.com returns 40003).
     // NOTE: Old DCA sell orders may still be active on the exchange and should be cancelled
     // manually before starting the regime engine to avoid duplicate sells.
-    body.tpOrderId = null;
     body.tpPrice = order.sellPrice;
-    body.assetOnOrder = 0; // No tracked sell order — regime engine will place new TPs
-    body.createdAt = Date.parse(order.createdAt) || Date.now();
-
-    // Classify tier based on cost basis
-    const tier = classifyTier(costBasis, maxUsdcDeployed);
-    body.tier = tier.name;
 
     celestialBodies.push(body);
   }
+  fillLedger.persist();
 
   // Find earliest order for engine start time
   const allOrders = [...filled, ...pending];
@@ -651,6 +737,9 @@ const stageConversion = (exchange, pair, importId) => {
     // position already counts. A later merge only attributes growth past it.
     dcaImportedAllocation: allocation,
   };
+  // The bodies are the position: the ledger rebuild above still counts what
+  // cancelled DCA sells already executed.
+  syncPositionState(position, celestialBodies);
 
   const regime = {
     currentRegime: 'unknown',
@@ -855,24 +944,9 @@ const stageMerge = (exchange, pair, importId) => {
       skippedExisting++;
       continue;
     }
-    const costBasis = order.buyCostBasis || (order.buyUSDC + (order.buyFees || 0));
-    const body = createNewBody({
-      totalSize: order.buyQuantity,
-      totalValue: order.buyUSDC,
-      totalFees: order.buyFees || 0,
-      avgPrice: order.buyPrice,
-    }, order.buyOrderId);
-
     // Sell orders were canceled — regime engine will place new ones on start
-    body.tpOrderId = null;
-    body.tpPrice = 0;
-    body.assetOnOrder = 0;
-    body.createdAt = Date.parse(order.createdAt) || Date.now();
-
-    const tier = classifyTier(costBasis, maxUsdcDeployed);
-    body.tier = tier.name;
-
-    newBodies.push({ order, body });
+    const body = createPendingOrderBody(fillLedger, order, maxUsdcDeployed);
+    if (body) newBodies.push({ order, body });
   }
   if (skippedExisting > 0) {
     log('WARN', `⚠️ [${fundLabel(exchange, pair)}] DCA merge: ${skippedExisting} pending order(s) already back a celestial body — not creating duplicates`);

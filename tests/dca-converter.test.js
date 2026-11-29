@@ -324,6 +324,188 @@ describe('dca-converter fund routing (issue #414)', () => {
     assert.deepEqual(converter.previewConversion(EXCHANGE, DEFAULT_PAIR).sellOrderIds, ['sell-open-btc']);
   });
 
+  // issue #2101 — a cancelled sell that executed part of its size has already
+  // sold that asset (settleCancelledSell, #1887). Converting the row must not
+  // hand it to the regime engine a second time.
+  describe('DCA orders with already-executed partial sells (issue #2101)', () => {
+    const near = (actual, expected, label) => assert.ok(
+      Math.abs(actual - expected) < 1e-8, `${label}: expected ${expected}, got ${actual}`,
+    );
+
+    /** Build DCA state through the production transitions. */
+    const dcaState = () => require('../src/dca-state');
+
+    const emptyState = () => ({
+      orders: [], totalAllocated: 0, totalIntervalsRun: 0, usdcFundSize: 5000, assetReserves: 0,
+      outstandingOrdersUSDC: 0, outstandingOrdersAsset: 0,
+    });
+
+    /** 10 units, 1 held back, 9 on the sell order `sellId`. */
+    const addBuy = (state, id, usdc, sellId) => {
+      dcaState().recordBuyFill(state, {
+        orderId: `buy-${id}`, price: usdc / 10, assetAmount: 10, usdcAmount: usdc,
+        fees: usdc / 1000, rebates: 0, netFees: usdc / 1000,
+      }, { holdbackPercent: 10, intervalType: 'daily' }, `run-${id}`);
+      dcaState().attachSellOrder(state, `buy-${id}`, { orderId: sellId, limitPrice: 105 });
+      return state.orders.at(-1);
+    };
+
+    /** Cancel `sell-1` after it executed 4 units for $420 (fee $0.42). */
+    const cancelAfterPartial = (state) => dcaState().settleCancelledSell(state, {
+      orderId: 'sell-1', filledSize: 4, fillValue: 420, fees: 0.42, rebates: 0,
+      netFees: 0.42, netProceeds: 419.58, status: 'CANCELLED',
+    });
+
+    const retrySell = (state) => {
+      dcaState().reopenFailedSell(state, 'buy-a');
+      dcaState().attachSellOrder(state, 'buy-a', { orderId: 'sell-2', limitPrice: 110 });
+    };
+
+    // Unsold: 6 of 10 at $1001 all-in; realized: 419.58 - 400.40.
+    const single = { qty: 6, cost: 600.6, pnl: 19.18, sellOrderId: 'sell-1', buyOrderId: 'buy-a' };
+    const scenarios = {
+      'sell_failed': {
+        ...single,
+        build: (state) => { addBuy(state, 'a', 1000, 'sell-1'); cancelAfterPartial(state); },
+        linkedSell: { convert: 'sell-1', merge: 'sell-1' },
+      },
+      'retried pending': {
+        ...single,
+        build: (state) => { addBuy(state, 'a', 1000, 'sell-1'); cancelAfterPartial(state); retrySell(state); },
+        linkedSell: { convert: 'sell-2', merge: 'sell-1' },
+      },
+      // 20 units at $1901.90 all-in, 4 sold: the consolidated row keeps the
+      // executed totals but no partialSellOrderIds.
+      'consolidated': {
+        qty: 16, cost: 1521.52, pnl: 39.2,
+        build: (state) => {
+          const a = addBuy(state, 'a', 1000, 'sell-1');
+          cancelAfterPartial(state);
+          retrySell(state);
+          const b = addBuy(state, 'b', 900, 'sell-b');
+          dcaState().updateAfterConsolidation(state, [a, b], 'sell-c', 108, a.sellQuantity + b.sellQuantity);
+        },
+      },
+    };
+
+    const seedState = (build) => {
+      const state = emptyState();
+      build(state);
+      seedFund(DEFAULT_PAIR);
+      fs.writeFileSync(path.join(fundDir(DEFAULT_PAIR), 'state.json'), JSON.stringify(state));
+      return state;
+    };
+    const readJson = (file) => JSON.parse(fs.readFileSync(path.join(fundDir(DEFAULT_PAIR), file), 'utf8'));
+    const freshPairs = () => {
+      delete require.cache[FILL_LEDGER];
+      return require('../src/fill-ledger')
+        .createFillLedger(EXCHANGE, DEFAULT_PAIR, DEFAULT_PAIR, { quiet: true })
+        .computeRealizedFromCyclePairs();
+    };
+
+    for (const [name, scenario] of Object.entries(scenarios)) {
+      it(`previewConversion reports only the unsold remainder (${name})`, () => {
+        seedState(scenario.build);
+
+        const preview = converter.previewConversion(EXCHANGE, DEFAULT_PAIR);
+
+        assert.equal(preview.pending, 1);
+        near(preview.pendingBaseQty, scenario.qty, 'pendingBaseQty');
+        near(preview.pendingCostBasis, scenario.cost, 'pendingCostBasis');
+      });
+
+      for (const [method, mode] of [['executeConversion', 'convert'], ['mergeToRegime', 'merge']]) {
+        it(`${method} sizes the body from the unsold remainder and books the executed sell (${name})`, () => {
+          seedState(scenario.build);
+          const buyOrderId = readJson('state.json').orders.find(o => o.status !== 'consolidated').buyOrderId;
+          const sellOrderId = scenario.sellOrderId || `dca-partial-sell-${buyOrderId}`;
+
+          converter[method](EXCHANGE, DEFAULT_PAIR);
+
+          const { position } = readJson('regime-state.json');
+          assert.equal(position.celestialBodies.length, 1);
+          const [body] = position.celestialBodies;
+          near(body.assetQty, scenario.qty, 'body.assetQty');
+          near(body.costBasis, scenario.cost, 'body.costBasis');
+          near(position.totalAsset, scenario.qty, 'position.totalAsset');
+          near(position.totalCostBasis, scenario.cost, 'position.totalCostBasis');
+          // The tranche still names the whole buy, with the sold part consumed,
+          // so nothing later "recovers" the sold quantity into the body.
+          near(body.buyOrders[0].assetQty - body.buyOrders[0].consumedQty, scenario.qty, 'open tranche');
+          near(body.buyOrders[0].assetQty, scenario.qty + 4, 'tranche size');
+
+          const pairs = freshPairs();
+          near(pairs.heldOpenBuyCostBasis, scenario.cost, 'heldOpenBuyCostBasis');
+          near(pairs.heldOpenAssetQty, scenario.qty, 'heldOpenAssetQty');
+          near(pairs.ledgerNetAsset, scenario.qty, 'ledgerNetAsset');
+          near(pairs.realizedPnL, scenario.pnl, 'realizedPnL');
+          assert.equal(pairs.realizedAssetPnL, 0, 'a partial books no holdback');
+          assert.equal(pairs.unpairedSellQty, 0);
+
+          const ledger = readJson('fill-ledger.json');
+          const buy = ledger.find(f => f.side === 'buy');
+          const sell = ledger.find(f => f.side === 'sell');
+          assert.equal(ledger.length, 2);
+          assert.equal(sell.orderId, sellOrderId);
+          assert.equal(sell.cycleId, buy.cycleId, 'cycles are atomic');
+          assert.equal(sell.partialFill, true);
+          assert.equal(sell.bodyId, body.id);
+          assert.equal(buy.bodyId, body.id);
+          assert.deepEqual(buy.consumedBy, { [sellOrderId]: 4 });
+          if (scenario.linkedSell) assert.equal(buy.sellOrderId, scenario.linkedSell[mode]);
+        });
+
+        it(`a replayed ${method} books the executed sell only once (${name})`, () => {
+          const source = seedState(scenario.build);
+          converter[method](EXCHANGE, DEFAULT_PAIR);
+          const ledgerBefore = fs.readFileSync(path.join(fundDir(DEFAULT_PAIR), 'fill-ledger.json'), 'utf8');
+
+          // Source cleanup lost: the same rows look importable again.
+          fs.writeFileSync(path.join(fundDir(DEFAULT_PAIR), 'state.json'), JSON.stringify(source));
+          converter[method](EXCHANGE, DEFAULT_PAIR);
+
+          assert.equal(fs.readFileSync(path.join(fundDir(DEFAULT_PAIR), 'fill-ledger.json'), 'utf8'), ledgerBefore);
+          const { position } = readJson('regime-state.json');
+          assert.equal(position.celestialBodies.length, 1);
+          near(position.totalAsset, scenario.qty, 'position.totalAsset');
+          near(freshPairs().realizedPnL, scenario.pnl, 'realizedPnL');
+        });
+      }
+    }
+
+    it('creates no body when the executed sells cover the whole buy', () => {
+      seedState((state) => {
+        scenarios.sell_failed.build(state);
+        Object.assign(state.orders[0], {
+          executedSellQuantity: 10, executedSellValue: 1050, executedSellFees: 1.05,
+          executedSellNetFees: 1.05, sellQuantity: 0,
+        });
+      });
+
+      const result = converter.mergeToRegime(EXCHANGE, DEFAULT_PAIR);
+
+      assert.equal(result.summary.celestialBodies, 0);
+      const pairs = freshPairs();
+      assert.equal(pairs.heldOpenBuyCostBasis, 0);
+      assert.equal(pairs.ledgerNetAsset, 0);
+      near(pairs.realizedPnL, 47.95, 'realizedPnL');
+    });
+
+    it('books a completed retry at what every sell actually received, not its last limit price', () => {
+      seedState((state) => {
+        scenarios['retried pending'].build(state);
+        dcaState().updateAfterSellFill(state, {
+          orderId: 'sell-2', filledSize: 5, fillValue: 550, fees: 0.55, rebates: 0, netFees: 0.55,
+        });
+      });
+
+      converter.executeConversion(EXCHANGE, DEFAULT_PAIR);
+
+      // (420 + 550 - 0.97 fees) - 1001 × 9/10
+      near(freshPairs().realizedPnL, 68.13, 'realizedPnL');
+    });
+  });
+
   // issue #692 — mergeToRegime's ingestion loop had drifted from
   // executeConversion's: it never called startNewCycle() before the pending
   // buys and never stamped sellOrderId on a filled order's buy fill. Per
