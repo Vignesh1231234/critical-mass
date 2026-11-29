@@ -729,3 +729,46 @@ describe('consolidatePendingOrders — a pre-dispatch block (mid-flight, from el
     assert.deepEqual(result.unresolvedRestoreOrderIds, ['a', 'b']);
   });
 });
+
+describe('consolidatePendingOrders — unresolved-write failure keeps the sells held (issue #2096)', () => {
+  let tmpRoot;
+  const EXCHANGE = 'coinbase';
+  const PAIR = 'BTC-USD';
+
+  beforeEach(() => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'consolidate-2096-'));
+    mock.method(fundPaths, 'getExchangeDataDir', () => path.join(tmpRoot, EXCHANGE));
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('does not restore cancelled sells when the consolidated placement is ambiguous and its unresolved write fails', async () => {
+    const originalWriteFileSync = fs.writeFileSync.bind(fs);
+    let writeCalls = 0;
+    mock.method(fs, 'writeFileSync', (...args) => {
+      writeCalls += 1;
+      if (writeCalls === 1) return originalWriteFileSync(...args);
+      throw new Error('ENOSPC: no space left on device');
+    });
+
+    const orders = [order('a', 0.1, 2400), order('b', 0.2, 2500)];
+    const placeCalls = [];
+    const adapter = {
+      getOrder: async () => ({ completionPercentage: 0 }),
+      cancelOrder: async (orderId) => ({ success: true, orderId }),
+      placeLimitSell: async (productId, qty) => {
+        placeCalls.push(qty);
+        throw Object.assign(new Error('socket hang up'), { status: 'unknown', unknownOutcome: true, clientOrderId: 'coid-consolidated' });
+      },
+    };
+
+    const result = await consolidatePendingOrders(baseConfig(), orders, adapter, { exchange: EXCHANGE, pair: PAIR });
+
+    assert.equal(placeCalls.length, 1, 'only the consolidated placement may be attempted; no restore sells');
+    assert.equal(result.pending, true, 'an ambiguous consolidated sell must return the pending early-exit');
+    assert.equal(result.success, false);
+  });
+});

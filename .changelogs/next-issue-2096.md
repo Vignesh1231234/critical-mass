@@ -1,0 +1,1 @@
+- Placement intents whose unresolved-state write fails (e.g. disk full or lock timeout) now stay blocking in-process, so an ambiguous order can no longer be followed by a duplicate or restored sell.

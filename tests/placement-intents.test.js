@@ -771,3 +771,43 @@ describe('awaitBuyOutcome (issue #963)', () => {
     assert.equal(outcome.lastStatus, 'OPEN');
   });
 });
+
+describe('placeWithUnknownReconcile — a failed unresolved-write still holds the intent in-process (issue #2096)', () => {
+  it('returns a pending result instead of throwing, and keeps refusing later placements in this process', async () => {
+    const originalWriteFileSync = fs.writeFileSync.bind(fs);
+    let writeCalls = 0;
+    let diskHealthy = false;
+    // Call 1 is the pre-dispatch intent record. Every later write (the
+    // markPlacementIntentUnresolved update) simulates ENOSPC until the disk
+    // recovers; mock.restoreAll() would also drop the fund-path mock, so the
+    // failure is toggled rather than unmocked.
+    mock.method(fs, 'writeFileSync', (...args) => {
+      writeCalls += 1;
+      if (writeCalls === 1 || diskHealthy) return originalWriteFileSync(...args);
+      throw new Error('ENOSPC: no space left on device');
+    });
+
+    let submitted = 0;
+    const result = await placeWithUnknownReconcile({ name: EXCHANGE }, PRODUCT, async () => {
+      submitted++;
+      throw unknownError('coid-2096');
+    }, scope());
+
+    assert.equal(result.success, false);
+    assert.equal(result.pending, true, 'an ambiguous outcome must not be reported as a plain failure');
+    assert.equal(result.clientOrderId, 'coid-2096');
+
+    const blocking = placementIntents.getBlockingPlacementIntents(EXCHANGE, PAIR);
+    assert.equal(blocking.length, 1, 'the intent blocks this process even though its disk row could not be updated');
+
+    diskHealthy = true;
+    const retry = await placeWithUnknownReconcile({ name: EXCHANGE }, PRODUCT, async () => {
+      submitted++;
+      return { success: true, orderId: 'must-not-happen' };
+    }, scope('take_profit', 'sell'));
+
+    assert.equal(submitted, 1, 'no replacement may be submitted while the unresolved intent is held');
+    assert.equal(retry.pending, true);
+    assert.ok(retry.blockedByIntentId);
+  });
+});

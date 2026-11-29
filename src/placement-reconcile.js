@@ -186,7 +186,20 @@ const placeWithUnknownReconcile = async (adapter, productId, placeFn, options = 
    * @returns {{success: false, pending: true, intentId: string|null, clientOrderId: string|null, errorMessage: string}} Pending result
    */
   const holdIntentPending = (clientOrderId, reason) => {
-    if (intent) markPlacementIntentUnresolved(exchange, pair, intent.id, { clientOrderId: clientOrderId ?? null, reason });
+    if (intent) {
+      // Retain in-process first so the intent keeps blocking this process even
+      // when the disk write below fails (ENOSPC, EROFS, lock timeout).
+      retainPlacementIntentInProcess(intent.id);
+      try {
+        markPlacementIntentUnresolved(exchange, pair, intent.id, { clientOrderId: clientOrderId ?? null, reason });
+      } catch (markErr) {
+        logger.error(`⚠️ Could not mark placement intent ${intent.id} unresolved (${markErr.message}) — it stays blocking in this process`, {
+          intentId: intent.id,
+          clientOrderId: clientOrderId ?? null,
+          error: markErr.message,
+        });
+      }
+    }
     return { success: false, pending: true, intentId: intent?.id ?? null, clientOrderId: clientOrderId ?? null, errorMessage: reason };
   };
 
