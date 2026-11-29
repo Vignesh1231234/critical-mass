@@ -16,8 +16,8 @@ Production runs a thin API gateway and three isolated engine processes. The gate
 │ IPC :5572  │  │ IPC :5573      │
 │            │  │                │
 │ Regime eng │  │ Thin wrapper   │
-│ Market data│  │ around coinbase│
-│ Chart buf  │  │                │
+│ Market data│  │ around         │
+│ Chart buf  │  │ exchange-engine│
 │ CB/Gem WS  │  │                │
 └────────────┘  └────────────────┘
 

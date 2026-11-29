@@ -140,11 +140,10 @@ These all have memory entries documenting incidents — don't relearn the hard
 way.
 
 - **Exchange balance** (`adapter.getAccountBalance()`): includes non-bot
-  assets. Never derive bot metrics from it. See
-  `feedback_exchange_balance_danger.md`.
+  assets. Never derive bot metrics from it (see [R2](#r2-auto-orphan-startup-recovery-sold-242k-of-btc)).
 - **State `totalAsset` as an accumulator**: it's a snapshot, sum of current
-  body `assetQty`. Mutating via `+=` during consolidation has caused the
-  realizedAssetPnL inflation bug. See `project_realizedassetpnl_inflation.md`.
+  body `assetQty`. Mutating via `+=` during consolidation caused the
+  realizedAssetPnL inflation bug (see [R1](#r1-realizedassetpnl-cumulative-inflation)).
 - **Closed-trades sum as `realizedPnL`**: was the source until rectification
   cleared the file; engine then used a partial sum. Now always cycle-pair.
 - **FIFO replay**: ignores cycle boundaries; over-counts when designed
