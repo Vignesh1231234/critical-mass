@@ -1,0 +1,1 @@
+- Fibonacci DCA: when the active cycle sell fills during a new buy, the replacement sell now covers every uncovered buy carried forward (not only the latest buy), at their combined cost basis and holdback.

@@ -142,6 +142,7 @@
  * @property {string|null} [fibActiveSellOrderId] - Active consolidated sell order ID for Fibonacci cycle
  * @property {number} [fibCycleSoldAsset] - Asset the current Fibonacci cycle already sold through partially-executed sells (issue #1887)
  * @property {string[]} [fibCreditedSellOrderIds] - Partially-executed sells already credited to the current Fibonacci cycle (issue #1887)
+ * @property {number} [fibSellOrderCoveredPosition] - Fibonacci position the active sell covers, snapshotted when it was placed (issue #200)
  * @property {Object} [pendingDcaBuy] - Accepted market buy awaiting fill recovery (issue #963): orderId, clientOrderId, requestedUsdc, runId, acceptedAt, statusChecks, lastError
  * @property {string[]} [bookedDcaBuyOrderIds] - Recently booked buy order ids, for exactly-once booking (issue #963)
  */

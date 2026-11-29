@@ -1022,6 +1022,115 @@ describe('retryFailedSell (issue #1035)', () => {
       assert.equal(ex.sellAttempts.length, attempts, 'no second sell beside a possibly-live one');
       assert.equal(readState().fibActiveSellOrderId, owned);
     });
+
+    // issue #2099 — the active sell fills between the top-of-cycle check and the
+    // replacement placement. The carried cycle must be sized and costed as a whole.
+    describe('already-filled race with uncovered buys carried forward (issue #2099)', () => {
+      /** @type {string} */
+      let sellId;
+      /** @type {number} */
+      let sellQty;
+      /** @type {Array<Object>} */
+      let loggedSellOrders;
+      /** @type {Function} */
+      let originalLogFibSellOrder;
+
+      /** Interval 1 books buy #1 and places its sell; then seed buy #2, whose sell never placed (uncovered). */
+      const seedUncoveredBuy = async () => {
+        ex.sellMode = 'accept';
+        assert.equal((await engine.runIntervalCycle(EXCHANGE, PAIR)).status, 'success');
+        const first = readState();
+        sellId = first.fibActiveSellOrderId;
+        sellQty = first.outstandingOrdersAsset;
+        const extraAsset = 0.02;
+        const extraCost = extraAsset * PRICE;
+        writeState({
+          ...first,
+          lastRunId: 'an-earlier-interval',
+          fibCumulativeAsset: first.fibCumulativeAsset + extraAsset,
+          fibCumulativeCost: first.fibCumulativeCost + extraCost,
+          fibPosition: first.fibPosition + 1,
+        });
+        restartEngine();
+        return { uncoveredAsset: extraAsset };
+      };
+
+      /** Top-of-cycle read sees the sell still open; the placement read and every later read see it filled. */
+      const fillOnSecondRead = () => {
+        const base = ex.adapter.getOrder;
+        let reads = 0;
+        ex.adapter.getOrder = async (orderId) => {
+          if (orderId !== sellId) return base(orderId);
+          reads += 1;
+          if (reads === 1) return { orderId, status: 'OPEN', filledSize: 0, filledValue: 0, averageFilledPrice: 0 };
+          return { orderId, status: 'FILLED', filledSize: sellQty, filledValue: sellQty * PRICE, averageFilledPrice: PRICE };
+        };
+      };
+
+      beforeEach(() => {
+        fundConfig.dcaStrategy = 'fibonacci';
+        fundConfig.fibBaseAmount = 100;
+        loggedSellOrders = [];
+        originalLogFibSellOrder = logger.logFibSellOrder;
+        logger.logFibSellOrder = (sellOrder, state, cycleInfo) => { loggedSellOrders.push({ sellOrder, cycleInfo }); };
+      });
+
+      afterEach(() => {
+        logger.logFibSellOrder = originalLogFibSellOrder;
+      });
+
+      it('sizes and costs the replacement sell from the whole carried cycle, with its full holdback', async () => {
+        const { uncoveredAsset } = await seedUncoveredBuy();
+        loggedSellOrders.length = 0; // only the race interval's sell is under test
+        fillOnSecondRead();
+        ex.sellMode = 'accept';
+        const attempts = ex.sellAttempts.length;
+
+        const result = await engine.runIntervalCycle(EXCHANGE, PAIR);
+        assert.equal(result.status, 'success', JSON.stringify(result));
+
+        const after = readState();
+        // Carried cycle: buy #2 (uncovered) + buy #3 (this interval). Buy #1 was covered by the sell that filled.
+        const carriedAsset = after.fibCumulativeAsset;
+        assert.ok(carriedAsset - uncoveredAsset > 0, 'this interval\'s buy is carried too');
+        assert.equal(ex.sellAttempts.length, attempts + 1, 'exactly one replacement sell');
+        const placed = ex.sellAttempts.at(-1);
+        assert.ok(Math.abs(placed.size - carriedAsset * 0.9) < 1e-9, `size ${placed.size} covers the carried cycle`);
+        assert.ok(Math.abs(after.fibPendingHoldback - carriedAsset * 0.1) < 1e-9, 'holdback covers every carried buy');
+        assert.ok(Math.abs(after.outstandingOrdersAsset - placed.size) < 1e-12);
+
+        const carriedAvg = after.fibCumulativeCost / after.fibCumulativeAsset;
+        assert.ok(Math.abs(placed.price - carriedAvg * 1.02) < 1e-6, 'priced from the combined average cost basis');
+
+        assert.equal(loggedSellOrders.length, 1);
+        assert.ok(Math.abs(loggedSellOrders[0].cycleInfo.cumulativeAsset - carriedAsset) < 1e-12, 'logs the carried cycle, not the pre-reset one');
+      });
+
+      it('a replacement placement that fails after the settle leaves the carried buys durable and covered by the next sell', async () => {
+        const { uncoveredAsset } = await seedUncoveredBuy();
+        const beforeReserves = readState().assetReserves;
+        const beforeHoldback = readState().fibPendingHoldback;
+        fillOnSecondRead();
+        ex.sellMode = 'reject';
+
+        const failed = await engine.runIntervalCycle(EXCHANGE, PAIR);
+        assert.equal(failed.status, 'sell_placement_failed', JSON.stringify(failed));
+        const afterFailure = readState();
+        // The filled cycle was settled and saved before the placement failed.
+        assert.equal(afterFailure.fibActiveSellOrderId, null);
+        assert.ok(Math.abs(afterFailure.assetReserves - (beforeReserves + beforeHoldback)) < 1e-9, 'settled holdback is credited once');
+        assert.ok(afterFailure.fibCumulativeAsset > uncoveredAsset, 'the carried buys are not dropped');
+        assert.equal(afterFailure.fibSellOrderCoveredAsset, 0);
+
+        // Next interval (buy #4) places one sell covering everything still carried.
+        ex.sellMode = 'accept';
+        writeState({ ...readState(), lastRunId: 'an-earlier-interval' });
+        assert.equal((await engine.runIntervalCycle(EXCHANGE, PAIR)).status, 'success');
+        const recovered = readState();
+        assert.ok(Math.abs(ex.sellAttempts.at(-1).size - recovered.fibCumulativeAsset * 0.9) < 1e-9);
+        assert.ok(recovered.fibCumulativeAsset > afterFailure.fibCumulativeAsset);
+      });
+    });
   });
 
   // -------------------------------------------------------------------------
