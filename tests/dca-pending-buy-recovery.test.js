@@ -155,11 +155,16 @@ beforeEach(() => {
     await options?.onAccepted?.(sellOrder);
     return sellOrder;
   };
-  orderManager.placeFibonacciSellOrder = async (_config, cumulativeAsset, avgCostBasis) => ({
-    sellOrder: { orderId: 'fib-sell-1', success: true, baseSize: cumulativeAsset * 0.9, limitPrice: avgCostBasis * 1.02 },
-    sellQuantity: cumulativeAsset * 0.9,
-    holdbackAsset: cumulativeAsset * 0.1,
-  });
+  orderManager.placeFibonacciSellOrder = async (_config, cumulativeAsset, avgCostBasis, _prevOrderId, _adapter, _scope, _cycleSold, options) => {
+    const placed = {
+      sellOrder: { orderId: 'fib-sell-1', success: true, baseSize: cumulativeAsset * 0.9, limitPrice: avgCostBasis * 1.02 },
+      sellQuantity: cumulativeAsset * 0.9,
+      holdbackAsset: cumulativeAsset * 0.1,
+      prevFill: null,
+    };
+    await options?.onAccepted?.(placed);
+    return placed;
+  };
   orderManager.checkFilledOrders = async () => [];
   orderManager.BUY_FILL_POLL.delayMs = 0;
   orderManager.PENDING_BUY_RESUME_POLL.delayMs = 0;

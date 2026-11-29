@@ -268,6 +268,25 @@ const attachSellOrder = (state, buyOrderId, sellOrder) => {
 };
 
 /**
+ * Record (or clear) the identity of a sell that was dispatched for a row and may
+ * be resting live. Without an intent id nothing was dispatched.
+ * @param {TrackedOrder} order - Row to update
+ * @param {{intentId?: string|null, clientOrderId?: string|null, orderId?: string|null}|null|undefined} unresolved - Unknown-outcome placement identity
+ * @returns {void}
+ */
+const setUnresolvedSell = (order, unresolved) => {
+  if (!unresolved?.intentId) {
+    delete order.sellPlacementUnresolved;
+    return;
+  }
+  order.sellPlacementUnresolved = {
+    intentId: unresolved.intentId,
+    clientOrderId: unresolved.clientOrderId ?? null,
+    ...(unresolved.orderId ? { orderId: unresolved.orderId } : {}),
+  };
+};
+
+/**
  * Mark a recorded buy fill whose sell placement failed.
  * Excluded from pending-order checks (status filter) but kept visible in
  * state for operator follow-up — the buy's accounting is already recorded.
@@ -297,15 +316,7 @@ const markSellPlacementFailed = (state, buyOrderId, reason, unresolved = null) =
   order.status = 'sell_failed';
   order.sellFailedReason = reason;
   order.sellFailedAt = new Date().toISOString();
-  if (unresolved?.intentId) {
-    order.sellPlacementUnresolved = {
-      intentId: unresolved.intentId,
-      clientOrderId: unresolved.clientOrderId ?? null,
-      ...(unresolved.orderId ? { orderId: unresolved.orderId } : {}),
-    };
-  } else {
-    delete order.sellPlacementUnresolved;
-  }
+  setUnresolvedSell(order, unresolved);
 
   return state;
 };
@@ -596,9 +607,10 @@ const updateAfterConsolidation = (state, consolidatedOrders, newOrderId, newSell
  * @param {{oldOrderId: string, newOrderId: string}[]} [restoredOrders] - Re-placed sells
  * @param {string[]} [failedRestoreOrderIds] - Cancelled sells that could not be re-placed
  * @param {string} [reason] - Operator-facing `sellFailedReason` for each failed-restore order. Defaults to the "could not be re-placed" wording; callers pass a distinct reason when no restore was ever attempted (#676 review follow-up — e.g. the consolidated outcome was unknown and restoring was deliberately skipped because that order may already be live)
+ * @param {import('./types').UnresolvedRestore[]} [unresolvedRestores] - Pending placement identity per order. A dispatched sell is recorded on its row so a retry cannot duplicate it (issue #2098); an order only blocked by another intent was never dispatched and gets its own reason instead
  * @returns {BotState} Updated state
  */
-const applyConsolidationRecovery = (state, restoredOrders = [], failedRestoreOrderIds = [], reason = 'consolidation place failed and sell could not be re-placed') => {
+const applyConsolidationRecovery = (state, restoredOrders = [], failedRestoreOrderIds = [], reason = 'consolidation place failed and sell could not be re-placed', unresolvedRestores = []) => {
   const now = new Date().toISOString();
 
   for (const { oldOrderId, newOrderId } of restoredOrders) {
@@ -614,8 +626,12 @@ const applyConsolidationRecovery = (state, restoredOrders = [], failedRestoreOrd
     const order = state.orders.find(o => o.orderId === oldOrderId);
     if (order) {
       order.status = 'sell_failed';
-      order.sellFailedReason = reason;
+      const unresolved = unresolvedRestores.find(u => u.orderId === oldOrderId);
+      order.sellFailedReason = unresolved?.blockedByIntentId
+        ? `restore never attempted — blocked by unresolved placement intent ${unresolved.blockedByIntentId}; reconcile it before retrying`
+        : reason;
       order.sellFailedAt = now;
+      setUnresolvedSell(order, unresolved && { ...unresolved, orderId: unresolved.acceptedOrderId });
       // No resting sell remains for this order, so drop its exposure from the
       // pending-sell aggregates (Math.max guards against float drift).
       state.outstandingOrdersAsset = Math.max(0, state.outstandingOrdersAsset - (order.sellQuantity || 0));

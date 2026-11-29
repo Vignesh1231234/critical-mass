@@ -991,7 +991,35 @@
  * @property {string[]} [failedRestoreOrderIds] - Cancelled order IDs that were DEFINITIVELY rejected during recovery — safe to manually re-place
  * @property {string[]} [unresolvedRestoreOrderIds] - Cancelled order IDs whose restore (or the consolidated placement itself) had an ambiguous, unreconcilable outcome — may already be resting live; do NOT manually re-place until an operator reconciles the fund's placement intent (issue #676)
  * @property {boolean} [pending] - True when the consolidated placement's own outcome is unknown and unresolved (operator reconciliation required); distinct from a definitive `success:false` failure
+ * @property {UnresolvedRestore[]} [unresolvedRestores] - Placement identity for each entry of `unresolvedRestoreOrderIds` (issue #2098)
  * @property {string} [error] - Error message if consolidation failed
+ */
+
+/**
+ * @typedef {Object} UnresolvedRestore
+ * @property {string} orderId - Cancelled order whose replacement is pending
+ * @property {string|null} [intentId] - Intent of the sell dispatched for this order
+ * @property {string|null} [clientOrderId] - Client order id that sell carried, if known
+ * @property {string} [acceptedOrderId] - Exchange id of an accepted sell whose ownership could not be saved
+ * @property {string} [blockedByIntentId] - Set instead when nothing was dispatched: another unresolved intent blocked the placement
+ */
+
+/**
+ * @callback ConsolidatedHandoff
+ * @param {{newOrderId: string, consolidatedPrice: number, consolidatedAsset: number, cancelledOrderIds: string[]}} accepted - Accepted consolidated sell
+ * @returns {void|Promise<void>}
+ */
+
+/**
+ * @callback RestoreHandoff
+ * @param {{oldOrderId: string, newOrderId: string}} restored - Accepted replacement of one cancelled sell
+ * @returns {void|Promise<void>}
+ */
+
+/**
+ * @callback FibonacciSellHandoff
+ * @param {{sellOrder: any, sellQuantity: number, holdbackAsset: number, prevFill: any}} accepted - Accepted cycle sell and the previous sell's executed portion to credit with it
+ * @returns {void|Promise<void>}
  */
 
 // Export empty object to make this a module

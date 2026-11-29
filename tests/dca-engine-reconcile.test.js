@@ -715,6 +715,245 @@ describe('retryFailedSell (issue #1035)', () => {
       assert.equal(ok.success, true, JSON.stringify(ok));
       assert.equal(ex.sellAttempts.length, 2);
     });
+
+    describe('consolidation, restore and Fibonacci sells (issue #2098)', () => {
+      /** @type {Set<string>} */
+      let cancelled;
+      /** @type {Function} */
+      let originalLogFibSellOrder;
+
+      beforeEach(() => {
+        cancelled = new Set();
+        originalLogFibSellOrder = logger.logFibSellOrder;
+        logger.logFibSellOrder = () => {};
+        ex.adapter.cancelOrder = async (orderId) => { cancelled.add(orderId); return { success: true }; };
+        const buyStatus = ex.adapter.getOrder;
+        ex.adapter.getOrder = async (orderId) => {
+          if (orderId.startsWith('buy-')) return buyStatus(orderId);
+          return { orderId, status: cancelled.has(orderId) ? 'CANCELLED' : 'OPEN', completionPercentage: 0, filledSize: 0 };
+        };
+      });
+
+      afterEach(() => {
+        logger.logFibSellOrder = originalLogFibSellOrder;
+      });
+
+      /** Seed two tracked resting sells, `a` and `b`. */
+      const seedRestingSells = () => {
+        const state = dcaState.createInitialState(fundConfig);
+        for (const [id, buyId] of [['a', 'buy-a'], ['b', 'buy-b']]) {
+          dcaState.recordBuyFill(state, { orderId: buyId, assetAmount: id === 'a' ? 0.002 : 0.004, price: PRICE, usdcAmount: id === 'a' ? 100 : 200, netFees: 0 }, fundConfig);
+          dcaState.attachSellOrder(state, buyId, { orderId: id, limitPrice: PRICE * 1.02 });
+        }
+        writeState(state);
+        restartEngine();
+        return state;
+      };
+
+      /** Reject the consolidated (largest) sell so the originals are restored. */
+      const rejectConsolidatedPlace = () => {
+        const place = ex.adapter.placeLimitSell;
+        ex.adapter.placeLimitSell = async (productId, size, price) => (size > 0.004
+          ? { success: false, errorMessage: 'post only would cross' }
+          : place(productId, size, price));
+      };
+
+      /** Throw on the first save whose state matches, as a full disk would. */
+      const failSaveOnce = (matches) => {
+        const fault = { fired: false };
+        dcaState.saveState = (state, ...rest) => {
+          if (!fault.fired && matches(state)) {
+            fault.fired = true;
+            throw new Error('ENOSPC: no space left on device');
+          }
+          return realSaveState(state, ...rest);
+        };
+        return fault;
+      };
+
+      /** Every accepted sell is named by state.json or by a still-blocking intent. */
+      const assertNeverOrphaned = (crashes, ownedIds) => {
+        for (const crash of crashes) {
+          const saved = JSON.parse(crash.stateRaw);
+          const owned = ownedIds(saved);
+          assert.ok(owned || crash.intents.length > 0, 'a crash here leaves neither the saved sell id nor a blocking intent');
+        }
+      };
+
+      const useFibonacci = () => {
+        fundConfig.dcaStrategy = 'fibonacci';
+        fundConfig.fibBaseAmount = 100;
+      };
+
+      it('Fibonacci: no crash point after acceptance loses the sell owner', async () => {
+        useFibonacci();
+        ex.sellMode = 'accept';
+        const crashes = await crashPointsAfterAcceptance(async () => {
+          const result = await engine.runIntervalCycle(EXCHANGE, PAIR);
+          assert.equal(result.status, 'success', JSON.stringify(result));
+        });
+        assert.equal(readState().fibActiveSellOrderId, 'sell-1');
+        assert.deepEqual(readIntents(), []);
+        assertNeverOrphaned(crashes, (saved) => saved.fibActiveSellOrderId === 'sell-1');
+      });
+
+      it('Fibonacci: a failed handoff save keeps a blocking intent with the accepted id and applies nothing', async () => {
+        useFibonacci();
+        ex.sellMode = 'accept';
+        assert.equal((await engine.runIntervalCycle(EXCHANGE, PAIR)).status, 'success');
+        writeState({ ...readState(), lastRunId: 'an-earlier-interval' });
+        restartEngine();
+        const before = readState();
+        // The replaced sell executed part of its size, so the handoff credits it too.
+        ex.adapter.getOrder = async (orderId) => {
+          if (orderId.startsWith('buy-')) return { orderId, status: 'FILLED', filledSize: 0.002, filledValue: 100, averageFilledPrice: PRICE };
+          const status = cancelled.has(orderId) ? 'CANCELLED' : 'OPEN';
+          return { orderId, status, filledSize: 0.0005, filledValue: 25, averageFilledPrice: PRICE };
+        };
+        const fault = failSaveOnce((state) => state.fibActiveSellOrderId === 'sell-2');
+        const saved = [];
+        const failing = dcaState.saveState;
+        dcaState.saveState = (state, ...rest) => { failing(state, ...rest); saved.push(structuredClone(state)); };
+
+        const result = await engine.runIntervalCycle(EXCHANGE, PAIR);
+
+        assert.equal(fault.fired, true);
+        assert.equal(result.status, 'sell_placement_failed', JSON.stringify(result));
+        const [intent] = readIntents();
+        assert.equal(intent.status, 'unresolved');
+        assert.equal(intent.orderId, 'sell-2');
+        const after = readState();
+        assert.equal(after.fibActiveSellOrderId, before.fibActiveSellOrderId);
+        assert.equal(after.fibCycleSoldAsset || 0, before.fibCycleSoldAsset || 0);
+        assert.equal(result.state.outstandingOrdersUSDC, before.outstandingOrdersUSDC, 'the unsaved mutations were rolled back in memory');
+        assert.ok(saved.every(s => s.fibActiveSellOrderId !== 'sell-2'));
+      });
+
+      it('consolidation: no crash point after acceptance loses the sell owner', async () => {
+        seedRestingSells();
+        ex.sellMode = 'accept';
+        const crashes = await crashPointsAfterAcceptance(async () => {
+          assert.equal((await engine.executeConsolidation(EXCHANGE, PAIR)).success, true);
+        });
+        assertNeverOrphaned(crashes, (saved) => saved.orders.some(o => o.orderId === 'sell-1'));
+        assert.deepEqual(readState().orders.map(o => o.status), ['consolidated', 'consolidated', 'pending']);
+        assert.deepEqual(readIntents(), []);
+      });
+
+      it('restore: each restored sell is saved before its intent clears', async () => {
+        seedRestingSells();
+        ex.sellMode = 'accept';
+        rejectConsolidatedPlace();
+        const crashes = await crashPointsAfterAcceptance(async () => {
+          const result = await engine.executeConsolidation(EXCHANGE, PAIR);
+          assert.deepEqual(result.restoredOrders, [{ oldOrderId: 'a', newOrderId: 'sell-1' }, { oldOrderId: 'b', newOrderId: 'sell-2' }]);
+        });
+        // The second restore is dispatched only after the first is durable.
+        for (const crash of crashes) {
+          const ids = JSON.parse(crash.stateRaw).orders.map(o => o.orderId);
+          if (ids.includes('sell-2')) assert.ok(ids.includes('sell-1'));
+        }
+        assert.ok(crashes.some(c => c.intents.length === 1 && JSON.parse(c.stateRaw).orders[0].orderId === 'sell-1'));
+        const after = readState();
+        assert.deepEqual(after.orders.map(o => [o.orderId, o.restoredFrom, o.status]), [['sell-1', 'a', 'pending'], ['sell-2', 'b', 'pending']]);
+        assert.deepEqual(readIntents(), []);
+      });
+
+      /** Retry stays refused through intent resolution while `orderId`'s sell is live. */
+      const assertNoDuplicateAfterOperator = async (buyOrderId, intentId, action) => {
+        ex.sellMode = 'accept';
+        const attempts = ex.sellAttempts.length;
+        const resolved = await engine.reconcilePlacementIntent(EXCHANGE, PAIR, intentId, action);
+        assert.equal(resolved.success, true, JSON.stringify(resolved));
+        const retry = await engine.retryFailedSell(EXCHANGE, PAIR, buyOrderId);
+        assert.equal(retry.code, 'placement_unresolved', JSON.stringify(retry));
+        assert.equal(ex.sellAttempts.length, attempts, 'no second sell while the earlier one is live');
+      };
+
+      it('consolidation: a failed handoff save records the accepted sell on every consolidated row', async () => {
+        const seeded = seedRestingSells();
+        ex.sellMode = 'accept';
+        const fault = failSaveOnce((state) => state.orders.some(o => o.orderId === 'sell-1'));
+
+        const result = await engine.executeConsolidation(EXCHANGE, PAIR);
+
+        assert.equal(fault.fired, true);
+        assert.equal(result.success, false);
+        assert.equal(result.pending, true);
+        const [intent] = readIntents();
+        assert.equal(intent.orderId, 'sell-1');
+        const after = readState();
+        assert.equal(after.orders.length, 2, 'the unsaved consolidated row is rolled back');
+        for (const row of after.orders) {
+          assert.equal(row.status, 'sell_failed');
+          assert.equal(row.consolidatedInto, undefined);
+          assert.deepEqual(row.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: null, orderId: 'sell-1' });
+        }
+        assert.ok(Math.abs(after.outstandingOrdersAsset) < 1e-12, `${seeded.outstandingOrdersAsset} removed once`);
+        assert.equal(ex.sellAttempts.length, 1, 'no restore over an accepted consolidated sell');
+        await assertNoDuplicateAfterOperator('buy-a', intent.id, 'discard');
+      });
+
+      it('restore: a failed handoff save records the accepted sell only on its own row', async () => {
+        seedRestingSells();
+        ex.sellMode = 'accept';
+        rejectConsolidatedPlace();
+        const fault = failSaveOnce((state) => state.orders.some(o => o.orderId === 'sell-1'));
+
+        const result = await engine.executeConsolidation(EXCHANGE, PAIR);
+
+        assert.equal(fault.fired, true);
+        const [intent] = readIntents();
+        assert.equal(intent.orderId, 'sell-1');
+        assert.deepEqual(result.unresolvedRestoreOrderIds, ['a', 'b']);
+        const [a, b] = readState().orders;
+        assert.deepEqual([a.orderId, a.status, a.restoredFrom], ['a', 'sell_failed', undefined]);
+        assert.deepEqual(a.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: null, orderId: 'sell-1' });
+        assert.equal(b.status, 'sell_failed');
+        assert.equal(b.sellPlacementUnresolved, undefined, 'b was never dispatched');
+        assert.match(b.sellFailedReason, new RegExp(`never attempted.*${intent.id}`));
+        assert.equal(ex.sellAttempts.length, 1);
+        await assertNoDuplicateAfterOperator('buy-a', intent.id, 'discard');
+      });
+
+      it('an unknown consolidated sell stays unrepeatable after the operator adopts it', async () => {
+        seedRestingSells();
+        ex.sellMode = 'unknown';
+        ex.lookup = 'throw';
+
+        await engine.executeConsolidation(EXCHANGE, PAIR);
+
+        const [intent] = readIntents();
+        for (const row of readState().orders) {
+          assert.equal(row.status, 'sell_failed');
+          assert.deepEqual(row.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: intent.clientOrderId });
+        }
+        ex.lookup = { orderId: 'sell-live', status: 'OPEN', filledSize: 0 };
+        await assertNoDuplicateAfterOperator('buy-a', intent.id, 'adopt');
+        const other = await engine.retryFailedSell(EXCHANGE, PAIR, 'buy-b');
+        assert.equal(other.orderId, 'sell-live', 'every consolidated row is held');
+        ex.lookup = { orderId: 'sell-live', status: 'FILLED', filledSize: 0.0054 };
+        assert.equal((await engine.retryFailedSell(EXCHANGE, PAIR, 'buy-a')).code, 'placement_unresolved');
+      });
+
+      it('an unknown restore sell stays unrepeatable after adoption; the undispatched row remains retryable', async () => {
+        seedRestingSells();
+        ex.sellMode = 'unknown';
+        ex.lookup = 'throw';
+        rejectConsolidatedPlace();
+
+        await engine.executeConsolidation(EXCHANGE, PAIR);
+
+        const [intent] = readIntents();
+        const [a, b] = readState().orders;
+        assert.deepEqual(a.sellPlacementUnresolved, { intentId: intent.id, clientOrderId: intent.clientOrderId });
+        assert.equal(b.sellPlacementUnresolved, undefined);
+        ex.lookup = { orderId: 'sell-live', status: 'OPEN', filledSize: 0 };
+        await assertNoDuplicateAfterOperator('buy-a', intent.id, 'adopt');
+        const other = await engine.retryFailedSell(EXCHANGE, PAIR, 'buy-b');
+        assert.equal(other.success, true, JSON.stringify(other));
+      });
+    });
   });
 
   // -------------------------------------------------------------------------

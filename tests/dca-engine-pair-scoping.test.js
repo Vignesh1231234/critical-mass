@@ -171,17 +171,16 @@ beforeEach(() => {
     return sellOrder;
   };
   orderManager.checkFilledOrders = async () => [];
-  orderManager.consolidatePendingOrders = async (config, pendingOrders) => {
+  orderManager.consolidatePendingOrders = async (config, pendingOrders, _adapter, _scope, options) => {
     consolidations.push({ productId: config.productId, orderIds: pendingOrders.map(o => o.orderId) });
-    return {
-      success: true,
+    const accepted = {
       newOrderId: `consolidated-${config.productId}`,
-      consolidatedCount: pendingOrders.length,
       consolidatedPrice: FUND_CONFIGS[config.productId].price * 1.02,
       consolidatedAsset: pendingOrders.reduce((sum, o) => sum + o.sellQuantity, 0),
       cancelledOrderIds: pendingOrders.map(o => o.orderId),
-      skippedOrderIds: [],
     };
+    await options?.onConsolidatedAccepted?.(accepted);
+    return { success: true, ...accepted, consolidatedCount: pendingOrders.length, skippedOrderIds: [] };
   };
 
   // logger destructures its data dir at require time, so it cannot be pointed

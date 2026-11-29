@@ -17,6 +17,10 @@ const { placeWithUnknownReconcile } = require('./placement-reconcile');
  * @typedef {import('./types').TrackedOrder} TrackedOrder
  * @typedef {import('./types').ConsolidationResult} ConsolidationResult
  * @typedef {import('./types').FibonacciFillDetails} FibonacciFillDetails
+ * @typedef {import('./types').UnresolvedRestore} UnresolvedRestore
+ * @typedef {import('./types').ConsolidatedHandoff} ConsolidatedHandoff
+ * @typedef {import('./types').RestoreHandoff} RestoreHandoff
+ * @typedef {import('./types').FibonacciSellHandoff} FibonacciSellHandoff
  */
 
 /**
@@ -797,20 +801,43 @@ const cancelOrdersForConsolidation = async (eligibleOrders, skippedOrderIds, ada
 };
 
 /**
+ * What one cancelled order's row must remember about a pending placement. A
+ * dispatched sell (ambiguous, or accepted but not handed off) carries its own
+ * intent identity; a placement refused because another intent was blocking the
+ * fund names only that blocker — nothing was dispatched for this order.
+ * @param {string} orderId - Cancelled order the placement was covering
+ * @param {{intentId?: string|null, clientOrderId?: string|null, orderId?: string|null, handoffFailed?: boolean, blockedByIntentId?: string}} result - Pending placement result
+ * @returns {UnresolvedRestore}
+ */
+const unresolvedRestore = (orderId, result) => (result.blockedByIntentId
+  ? { orderId, blockedByIntentId: result.blockedByIntentId }
+  : {
+    orderId,
+    intentId: result.intentId ?? null,
+    clientOrderId: result.clientOrderId ?? null,
+    ...(result.handoffFailed ? { acceptedOrderId: result.orderId } : {}),
+  });
+
+/**
  * Restore confirmed-cancelled sells and report replacement IDs and failures.
  * Each restore placement goes through `placeWithUnknownReconcile` (#676) so an
  * ambiguous outcome is reconciled by client_order_id instead of assumed
  * failed, and a definitive per-order error is caught here rather than
  * aborting the loop — every remaining cancelled order still gets a restore
  * attempt, and the caller always gets the full picture back.
+ *
+ * `onRestoreAccepted` durably re-points the tracked order at its replacement
+ * BEFORE that placement's intent is released (issue #2098). A throw keeps the
+ * intent blocking and reports the order as unresolved.
  * @param {string} productId
  * @param {TrackedOrder[]} cancelledOrders
  * @param {ExchangeAdapter} adapter
  * @param {ReturnType<typeof orderLogger>} logger
  * @param {{exchange: string, pair?: string}|null} [scope] - Fund scope for durable placement intents (#472)
- * @returns {Promise<{restoredOrders: {oldOrderId: string, newOrderId: string}[], failedRestoreOrderIds: string[], unresolvedRestoreOrderIds: string[]}>}
+ * @param {RestoreHandoff|null} [onRestoreAccepted] - Accepted-restore handoff
+ * @returns {Promise<{restoredOrders: {oldOrderId: string, newOrderId: string}[], failedRestoreOrderIds: string[], unresolvedRestoreOrderIds: string[], unresolvedRestores: UnresolvedRestore[]}>}
  */
-const restoreCancelledSellOrders = async (productId, cancelledOrders, adapter, logger, scope = null) => {
+const restoreCancelledSellOrders = async (productId, cancelledOrders, adapter, logger, scope = null, onRestoreAccepted = null) => {
   const restoredOrders = [];
   const failedRestoreOrderIds = [];
   // A restore whose outcome is ambiguous and could not be reconciled (ideally
@@ -823,14 +850,22 @@ const restoreCancelledSellOrders = async (productId, cancelledOrders, adapter, l
   // durable placement intent blocks every later restore attempt too — those
   // land here as well, never having reached the exchange.
   const unresolvedRestoreOrderIds = [];
+  const unresolvedRestores = [];
   for (const order of cancelledOrders) {
+    // Read before dispatch: the handoff re-points this same order object.
+    const oldOrderId = order.orderId;
     let restoreResult;
     try {
       restoreResult = await placeWithUnknownReconcile(
         adapter,
         productId,
         () => adapter.placeLimitSell(productId, order.sellQuantity, order.sellPrice),
-        { intent: fundIntent(scope, 'dca_consolidate', 'sell', { price: order.sellPrice, size: order.sellQuantity }) }
+        {
+          intent: fundIntent(scope, 'dca_consolidate', 'sell', { price: order.sellPrice, size: order.sellQuantity }),
+          onAccepted: onRestoreAccepted
+            ? (accepted) => onRestoreAccepted({ oldOrderId, newOrderId: accepted.orderId })
+            : null,
+        }
       );
     } catch (err) {
       // A definitive (non-ambiguous) restore failure — do not let it abort the
@@ -847,11 +882,12 @@ const restoreCancelledSellOrders = async (productId, cancelledOrders, adapter, l
     if (restoreResult.success) {
       // Capture the old→new mapping so the caller can re-point tracked state
       // at the new exchange order IDs (the cancelled IDs no longer exist).
-      restoredOrders.push({ oldOrderId: order.orderId, newOrderId: restoreResult.orderId });
+      restoredOrders.push({ oldOrderId, newOrderId: restoreResult.orderId });
     } else if (restoreResult.pending) {
-      unresolvedRestoreOrderIds.push(order.orderId);
-      logger.error(`❌ Restore for cancelled order ${order.orderId} has an unknown/unresolved outcome (${restoreResult.errorMessage}) — NOT a definitive failure; it may already be resting live on the exchange`, {
-        orderId: order.orderId,
+      unresolvedRestoreOrderIds.push(oldOrderId);
+      unresolvedRestores.push(unresolvedRestore(oldOrderId, restoreResult));
+      logger.error(`❌ Restore for cancelled order ${oldOrderId} has an unknown/unresolved outcome (${restoreResult.errorMessage}) — NOT a definitive failure; it may already be resting live on the exchange`, {
+        orderId: oldOrderId,
         sellQuantity: order.sellQuantity,
         sellPrice: order.sellPrice,
         error: restoreResult.errorMessage,
@@ -868,7 +904,7 @@ const restoreCancelledSellOrders = async (productId, cancelledOrders, adapter, l
       });
     }
   }
-  return { restoredOrders, failedRestoreOrderIds, unresolvedRestoreOrderIds };
+  return { restoredOrders, failedRestoreOrderIds, unresolvedRestoreOrderIds, unresolvedRestores };
 };
 
 /**
@@ -877,10 +913,10 @@ const restoreCancelledSellOrders = async (productId, cancelledOrders, adapter, l
  * @param {TrackedOrder[]} pendingOrders - List of pending orders to consolidate
  * @param {ExchangeAdapter} adapter - Exchange adapter
  * @param {{exchange: string, pair?: string}|null} [scope] - Fund the consolidation belongs to, enabling durable placement intents (#472) for the consolidated sell and its restores (#676)
- * @param {{cancelPoll?: {maxAttempts: number, delayMs: number}}} [options] - Budget for confirming each cancel (issue #2097)
+ * @param {{cancelPoll?: {maxAttempts: number, delayMs: number}, onConsolidatedAccepted?: ConsolidatedHandoff|null, onRestoreAccepted?: RestoreHandoff|null}} [options] - `cancelPoll` is the budget for confirming each cancel (issue #2097). The two handoffs durably take ownership of an accepted consolidated or restored sell before its placement intent is released (issue #2098)
  * @returns {Promise<ConsolidationResult>} Consolidation result
  */
-const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = null, { cancelPoll = CONSOLIDATE_CANCEL_POLL } = {}) => {
+const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = null, { cancelPoll = CONSOLIDATE_CANCEL_POLL, onConsolidatedAccepted = null, onRestoreAccepted = null } = {}) => {
   if (pendingOrders.length < 2) {
     return {
       success: false,
@@ -973,7 +1009,7 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
       error: abortError,
       cancelledOrderIds,
     });
-    const recovery = await restoreCancelledSellOrders(config.productId, cancelledOrders, adapter, logger, scope);
+    const recovery = await restoreCancelledSellOrders(config.productId, cancelledOrders, adapter, logger, scope, onRestoreAccepted);
     return {
       success: false,
       error: abortError,
@@ -1034,7 +1070,17 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
       adapter,
       config.productId,
       () => adapter.placeLimitSell(config.productId, totalAsset, consolidatedPrice),
-      { intent: fundIntent(scope, 'dca_consolidate', 'sell', { price: consolidatedPrice, size: totalAsset }) }
+      {
+        intent: fundIntent(scope, 'dca_consolidate', 'sell', { price: consolidatedPrice, size: totalAsset }),
+        onAccepted: onConsolidatedAccepted
+          ? (accepted) => onConsolidatedAccepted({
+            newOrderId: accepted.orderId,
+            consolidatedPrice,
+            consolidatedAsset: totalAsset,
+            cancelledOrderIds,
+          })
+          : null,
+      }
     );
   } catch (err) {
     // A definitive (non-ambiguous) placement failure, e.g. a hard HTTP error.
@@ -1046,7 +1092,8 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
 
   if (sellResult.pending && !sellResult.blockedByIntentId) {
     // Outcome is genuinely unknown and could not be reconciled (no
-    // client_order_id, or the reconcile lookup itself failed). The
+    // client_order_id, or the reconcile lookup itself failed), or the exchange
+    // accepted the sell and its ownership could not be saved. The
     // consolidated order MAY be live on the exchange — restoring the
     // originals now risks resting a duplicate sell on top of it, so do NOT
     // restore. Mark every confirmed-cancelled order as unresolved (NOT a
@@ -1060,10 +1107,11 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
       cancelledOrderIds,
       pending: true,
       intentId: sellResult.intentId ?? null,
+      acceptedOrderId: sellResult.orderId ?? null,
     });
     return {
       success: false,
-      error: `Consolidated placement outcome unknown: ${sellResult.errorMessage}`,
+      error: `Consolidated ${sellResult.handoffFailed ? 'sell accepted but not handed off' : 'placement outcome unknown'}: ${sellResult.errorMessage}`,
       pending: true,
       cancelledOrderIds,
       skippedOrderIds,
@@ -1071,6 +1119,8 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
       restoredOrders: [],
       failedRestoreOrderIds: [],
       unresolvedRestoreOrderIds: [...cancelledOrderIds],
+      // One sell covers them all, so each row carries its identity.
+      unresolvedRestores: cancelledOrderIds.map(orderId => unresolvedRestore(orderId, sellResult)),
     };
   }
 
@@ -1088,8 +1138,8 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
       nakedOrderCount: cancelledOrders.length,
       cancelledOrderIds,
     });
-    const { restoredOrders, failedRestoreOrderIds, unresolvedRestoreOrderIds } = await restoreCancelledSellOrders(
-      config.productId, cancelledOrders, adapter, logger, scope,
+    const recovery = await restoreCancelledSellOrders(
+      config.productId, cancelledOrders, adapter, logger, scope, onRestoreAccepted,
     );
 
     return {
@@ -1098,9 +1148,7 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
       cancelledOrderIds,
       skippedOrderIds,
       filledDuringCancelOrderIds,
-      restoredOrders,
-      failedRestoreOrderIds,
-      unresolvedRestoreOrderIds,
+      ...recovery,
     };
   }
 
@@ -1161,9 +1209,10 @@ const confirmFibSellAfterCancel = async (adapter, orderId, logger) => {
  * @param {ExchangeAdapter} adapter - Exchange adapter
  * @param {{exchange: string, pair?: string}|null} [scope] - Fund the placement belongs to (durable placement intents)
  * @param {{soldAsset?: number, creditedSellOrderIds?: string[]}} [cycleSold] - Asset this cycle already sold through earlier partial sells, and the sell ids already credited (issue #1887)
+ * @param {{onAccepted?: FibonacciSellHandoff|null}} [options] - `onAccepted` durably takes ownership of the accepted sell before its placement intent is released (issue #2098)
  * @returns {Promise<{sellOrder: SellOrder, sellQuantity: number, holdbackAsset: number}>} Sell order result
  */
-const placeFibonacciSellOrder = async (config, cumulativeAsset, avgCostBasis, prevOrderId, adapter, scope = null, { soldAsset = 0, creditedSellOrderIds = [] } = {}) => {
+const placeFibonacciSellOrder = async (config, cumulativeAsset, avgCostBasis, prevOrderId, adapter, scope = null, { soldAsset = 0, creditedSellOrderIds = [] } = {}, { onAccepted = null } = {}) => {
   const baseCurrency = getBaseCurrency(config.productId);
   const logger = orderLogger(adapter, config.productId);
 
@@ -1309,17 +1358,24 @@ const placeFibonacciSellOrder = async (config, cumulativeAsset, avgCostBasis, pr
     adapter,
     config.productId,
     () => adapter.placeLimitSell(config.productId, sellQuantity, adjustedPrice),
-    { intent: fundIntent(scope, 'fibonacci_sell', 'sell', { price: adjustedPrice, size: sellQuantity }) }
+    {
+      intent: fundIntent(scope, 'fibonacci_sell', 'sell', { price: adjustedPrice, size: sellQuantity }),
+      onAccepted: onAccepted
+        ? (accepted) => onAccepted({
+          sellOrder: withRequestedSellShape(accepted, sellQuantity, adjustedPrice),
+          sellQuantity,
+          holdbackAsset,
+          prevFill,
+        })
+        : null,
+    }
   );
 
   if (!sellResult.success) {
     throw placementFailure('Fibonacci sell order', sellResult);
   }
 
-  if (sellResult.reconciled) {
-    sellResult.baseSize = sellQuantity;
-    sellResult.limitPrice = adjustedPrice;
-  }
+  withRequestedSellShape(sellResult, sellQuantity, adjustedPrice);
 
   logger.info(`ℹ️ Fibonacci sell order placed: ${sellResult.orderId}`, {
     orderId: sellResult.orderId,
