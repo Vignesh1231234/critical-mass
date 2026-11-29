@@ -667,14 +667,59 @@ const placeSellOrderWithRetry = async (config, buyDetails, adapter = null, maxRe
 const caughtMessage = (err) => err?.message ?? String(err);
 
 /**
+ * Status re-reads allowed for an acknowledged consolidation cancel to settle
+ * (issue #2097). Read at call time so tests can shorten the delays.
+ */
+const CONSOLIDATE_CANCEL_POLL = { maxAttempts: 10, delayMs: 500 };
+
+/** Statuses of a resting sell that consolidation may cancel and re-sell. */
+const CONSOLIDATABLE_STATUSES = new Set(['OPEN', 'PENDING']);
+
+/**
+ * Whether any quantity of an order has executed. Both measures are checked:
+ * completionPercentage is 0 or absent when the original quantity is unknown.
+ * @param {{status?: string, completionPercentage?: number, filledSize?: number}} order - Normalized getOrder result
+ * @returns {boolean} True for a full or partial execution
+ */
+const hasExecution = (order) =>
+  isFilledStatus(order) || order.completionPercentage > 0 || Number(order.filledSize) > 0;
+
+/**
+ * Whether an order is confirmed off the book without completing.
+ * @param {{status?: string}|null|undefined} order - Normalized getOrder result
+ * @returns {boolean} True for a terminal cancelled/expired/failed/rejected status
+ */
+const isDeadOrder = (order) => isCancelledStatus(order) || order?.status === 'REJECTED';
+
+/**
+ * Re-read an order after an acknowledged cancel until its outcome is known or
+ * the budget is spent. Cancellation can be asynchronous (Crypto.com) and status
+ * reads can lag (Gemini/Coinbase), so a live or unknown status is re-read
+ * without re-sending the cancel. A failed read propagates.
+ * @param {ExchangeAdapter} adapter - Exchange adapter
+ * @param {string} orderId - Order whose cancel was acknowledged
+ * @param {{maxAttempts: number, delayMs: number}} poll - Re-read budget
+ * @returns {Promise<Awaited<ReturnType<ExchangeAdapter['getOrder']>>>} Last status read
+ */
+const readCancelOutcome = async (adapter, orderId, { maxAttempts, delayMs }) => {
+  let status = await adapter.getOrder(orderId);
+  for (let attempt = 0; attempt < maxAttempts && status && !hasExecution(status) && !isDeadOrder(status); attempt++) {
+    await sleep(delayMs);
+    status = await adapter.getOrder(orderId);
+  }
+  return status;
+};
+
+/**
  * Cancel sequentially and partition orders by their post-cancel fill state.
  * @param {TrackedOrder[]} eligibleOrders
  * @param {string[]} skippedOrderIds
  * @param {ExchangeAdapter} adapter
  * @param {ReturnType<typeof orderLogger>} logger
- * @returns {Promise<{cancelledOrders: TrackedOrder[], cancelledOrderIds: string[], filledDuringCancelOrderIds: string[], abortError?: string}>} `abortError` is set when a cancel was rejected/threw or a post-cancel status read failed; the lists then hold only the work completed before it. The aborting order is deliberately in none of them: its outcome is unknown, so it is neither restored nor counted as filled (issue #1891).
+ * @param {{maxAttempts: number, delayMs: number}} cancelPoll - Re-read budget for each cancel
+ * @returns {Promise<{cancelledOrders: TrackedOrder[], cancelledOrderIds: string[], filledDuringCancelOrderIds: string[], abortError?: string}>} `abortError` is set when a cancel was rejected/threw, a post-cancel status read failed, or the cancellation was never confirmed terminal; the lists then hold only the work completed before it. The aborting order is deliberately in none of them: its outcome is unknown, so it is neither restored nor counted as filled (issue #1891).
  */
-const cancelOrdersForConsolidation = async (eligibleOrders, skippedOrderIds, adapter, logger) => {
+const cancelOrdersForConsolidation = async (eligibleOrders, skippedOrderIds, adapter, logger, cancelPoll) => {
   const cancelledOrders = [];
   const cancelledOrderIds = [];
   const filledDuringCancelOrderIds = [];
@@ -684,7 +729,8 @@ const cancelOrdersForConsolidation = async (eligibleOrders, skippedOrderIds, ada
   // check and the cancel (issue #150). cancelOrder returns success on an
   // already-terminal (filled) order, so a fill landing in that window would
   // otherwise be counted into totalAsset and re-sold by the consolidated order —
-  // a double-sell. Partition into confirmed-cancelled (still 0% filled) vs
+  // a double-sell. Success can also mean only "submitted" (issue #2097).
+  // Partition into confirmed-cancelled (terminal, nothing executed) vs
   // filled-during-cancel; only the confirmed set feeds the consolidated quantity.
   logger.info(`ℹ️ Cancelling ${eligibleOrders.length} orders...`, { orderCount: eligibleOrders.length });
   // The cancel or the status read can reject or throw part-way through. Earlier
@@ -711,13 +757,13 @@ const cancelOrdersForConsolidation = async (eligibleOrders, skippedOrderIds, ada
     // double-sell we're guarding against, whereas excluding a cleanly-cancelled
     // order only frees its asset for the engine's normal reconciliation to re-cover.
     try {
-      postCancel = await adapter.getOrder(order.orderId);
+      postCancel = await readCancelOutcome(adapter, order.orderId, cancelPoll);
     } catch (err) {
       const message = caughtMessage(err);
       logger.error(`❌ Status read for order ${order.orderId} failed after cancel — outcome unknown: ${message}`, { orderId: order.orderId, error: message });
       return { cancelledOrders, cancelledOrderIds, filledDuringCancelOrderIds, abortError: `Failed to confirm cancellation of order ${order.orderId}: ${message}` };
     }
-    if (!postCancel || postCancel.completionPercentage > 0 || postCancel.status === 'FILLED') {
+    if (!postCancel || hasExecution(postCancel)) {
       // Filled (fully or partially) during the cancel window, or indeterminate —
       // any filled quantity is already sold on the exchange. Exclude the WHOLE
       // order from the consolidated total and from cancelledOrderIds so the caller
@@ -730,10 +776,17 @@ const cancelOrdersForConsolidation = async (eligibleOrders, skippedOrderIds, ada
       logger.warn(`⚠️ Order ${order.orderId} filled (${postCancel?.completionPercentage ?? 'unknown'}%) during cancel — excluding from consolidated total`, {
         orderId: order.orderId,
         completionPercentage: postCancel?.completionPercentage ?? null,
+        filledSize: postCancel?.filledSize ?? null,
         status: postCancel?.status ?? 'indeterminate',
       });
       filledDuringCancelOrderIds.push(order.orderId);
       continue;
+    }
+
+    // Still live or unknown: re-selling its asset could double-sell, and
+    // restoring it could rest a duplicate.
+    if (!isDeadOrder(postCancel)) {
+      return { cancelledOrders, cancelledOrderIds, filledDuringCancelOrderIds, abortError: `Failed to confirm cancellation of order ${order.orderId}: status is still ${postCancel.status ?? 'missing'}` };
     }
 
     cancelledOrders.push(order);
@@ -824,9 +877,10 @@ const restoreCancelledSellOrders = async (productId, cancelledOrders, adapter, l
  * @param {TrackedOrder[]} pendingOrders - List of pending orders to consolidate
  * @param {ExchangeAdapter} adapter - Exchange adapter
  * @param {{exchange: string, pair?: string}|null} [scope] - Fund the consolidation belongs to, enabling durable placement intents (#472) for the consolidated sell and its restores (#676)
+ * @param {{cancelPoll?: {maxAttempts: number, delayMs: number}}} [options] - Budget for confirming each cancel (issue #2097)
  * @returns {Promise<ConsolidationResult>} Consolidation result
  */
-const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = null) => {
+const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = null, { cancelPoll = CONSOLIDATE_CANCEL_POLL } = {}) => {
   if (pendingOrders.length < 2) {
     return {
       success: false,
@@ -852,11 +906,14 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
   for (const order of realOrders) {
     const orderDetails = await adapter.getOrder(order.orderId);
 
-    // Skip orders that have partial fills
-    if (orderDetails.completionPercentage > 0) {
-      logger.warn(`⚠️ Order ${order.orderId} has ${orderDetails.completionPercentage}% filled, skipping`, {
+    // Only a confirmed-live sell with nothing executed can be cancelled and
+    // re-sold at its full size (issue #2097).
+    if (!orderDetails || hasExecution(orderDetails) || !CONSOLIDATABLE_STATUSES.has(orderDetails.status)) {
+      logger.warn(`⚠️ Order ${order.orderId} is not an unfilled live sell (status ${orderDetails?.status ?? 'unknown'}, ${orderDetails?.completionPercentage ?? 'unknown'}% filled), skipping`, {
         orderId: order.orderId,
-        completionPercentage: orderDetails.completionPercentage,
+        status: orderDetails?.status ?? null,
+        completionPercentage: orderDetails?.completionPercentage ?? null,
+        filledSize: orderDetails?.filledSize ?? null,
       });
       skippedOrderIds.push(order.orderId);
       continue;
@@ -902,7 +959,7 @@ const consolidatePendingOrders = async (config, pendingOrders, adapter, scope = 
     }
   }
 
-  const cancellation = await cancelOrdersForConsolidation(eligibleOrders, skippedOrderIds, adapter, logger);
+  const cancellation = await cancelOrdersForConsolidation(eligibleOrders, skippedOrderIds, adapter, logger, cancelPoll);
   const { cancelledOrders, cancelledOrderIds, filledDuringCancelOrderIds, abortError } = cancellation;
 
   if (abortError) {
@@ -1085,7 +1142,7 @@ const confirmFibSellAfterCancel = async (adapter, orderId, logger) => {
     return { filled: true, prevFill: null };
   }
 
-  if (!isCancelledStatus(finalStatus) && finalStatus.status !== 'REJECTED') {
+  if (!isDeadOrder(finalStatus)) {
     throw new Error(`Cancelled Fibonacci sell ${orderId} is not confirmed terminal (status ${finalStatus.status}); keeping it as the cycle's sell until the cancellation resolves`);
   }
 
@@ -1129,7 +1186,7 @@ const placeFibonacciSellOrder = async (config, cumulativeAsset, avgCostBasis, pr
     const isLive = prevOrderStatus.status === 'OPEN'
       || prevOrderStatus.status === 'PENDING'
       || prevOrderStatus.status === 'PARTIALLY_FILLED';
-    const isTerminal = isCancelledStatus(prevOrderStatus) || prevOrderStatus.status === 'REJECTED';
+    const isTerminal = isDeadOrder(prevOrderStatus);
 
     if (prevOrderStatus.status !== 'FILLED' && !isLive && !isTerminal) {
       // UNKNOWN (or unrecognized): the order may still rest or be executing.
@@ -1320,6 +1377,7 @@ module.exports = {
   BUY_FILL_POLL,
   PENDING_BUY_RESUME_POLL,
   consolidatePendingOrders,
+  CONSOLIDATE_CANCEL_POLL,
   // Fibonacci order management
   placeFibonacciSellOrder,
   checkFibonacciSellFill,
