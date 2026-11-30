@@ -179,6 +179,15 @@ module.exports = (app, deps) => {
       });
     });
     const { config } = result;
+    if (result.restartRequired) {
+      logger.warn(`⚠️ [${exchange}/${pair}] Regime config persisted; dry-run mode requires an engine restart`, {
+        action: 'update-config', persisted: true, applied: false, restartRequired: true,
+      });
+      return res.json({
+        success: true, persisted: true, applied: false, restartRequired: true,
+        exchange, pair, config,
+      });
+    }
     if (!result.applied) {
       logger.error(`❌ 🚨 [${exchange}/${pair}] Regime config persisted but live engine update failed: ${result.error}`, {
         action: 'update-config', channel: IPC_CHANNELS.REGIME_UPDATE_CONFIG,

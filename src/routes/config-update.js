@@ -99,6 +99,10 @@ const persistConfigUpdate = async (exchange, pair, prepared, ipc, onPersist = ()
     try {
       const result = await ipc.request(IPC_CHANNELS.REGIME_UPDATE_CONFIG, engineUpdates, exchange, pair);
       if (result?.success === false) throw new Error(result.error || result.message || 'Engine rejected config update');
+      if (result?.restartRequired === true) {
+        return { persisted: true, applied: false, restartRequired: true, config };
+      }
+      if (result?.applied === false) throw new Error(result.error || result.message || 'Engine did not apply config update');
     } catch (err) {
       return { persisted: true, applied: false, error: err.message, config };
     }

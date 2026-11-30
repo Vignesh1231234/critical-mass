@@ -237,10 +237,19 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
   ipcServer.onRequest(IPC_CHANNELS.REGIME_UPDATE_CONFIG, async (payload, exchange, pair) => {
     const resolvedPair = resolvePair(exchange, pair);
     const engine = regimeEngines.get(fundKey(exchange, resolvedPair));
-    if (engine) {
-      engine.updateConfig(payload);
-    }
-    return { success: true };
+    if (!engine) return { success: true, applied: true, restartRequired: false };
+
+    // dryRun selects the executor when the engine is constructed. Never copy a
+    // new value into the generic live config while the old executor remains
+    // installed: callers must restart before treating that part of the save as
+    // applied. Other settings in the same request remain safe to hot-apply.
+    const updates = { ...payload };
+    const hasDryRunUpdate = Object.hasOwn(updates, 'dryRun');
+    const restartRequired = hasDryRunUpdate && updates.dryRun !== engine.isDryRun;
+    if (hasDryRunUpdate) delete updates.dryRun;
+    if (Object.keys(updates).length > 0) engine.updateConfig(updates);
+
+    return { success: true, applied: !restartRequired, restartRequired };
   });
 
   ipcServer.onRequest(IPC_CHANNELS.REGIME_CHART_DATA, async (payload, exchange, pair) => {
