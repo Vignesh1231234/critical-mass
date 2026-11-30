@@ -106,7 +106,9 @@ books and contract panel read the index.
 
 `second-recorder.js` appends one line per second, `{t, coinbase, index, btcUsd}`,
 to `data/btc-feed/seconds-YYYY-MM-DD.jsonl` (30-day retention; also paused by
-backup and restore). `scripts/research-app-price-source.js` reads these files and
+backup and restore). A day's file is about 6.4 MB, so about 190 MB at 30 days, and
+full backups include all of it: the per-second prices are research evidence that
+can't be fetched again. `scripts/research-app-price-source.js` reads these files and
 the 1m candles, read-only, to report which venue the app's fills and quotes match.
 
 UpDown reads one price source, `global.updown.priceSource` (`coinbase` default, or

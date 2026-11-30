@@ -22,6 +22,10 @@ Coinbase, so nothing changes until you switch. Engines are untouched.
 
 `scripts/backfill-scorecard.js --apply` refuses unless the source is Coinbase.
 
+The UpDown state file (`data/updown-state.json`) becomes format v2 on its first save, even on Coinbase. To roll back to an older build you need a backup taken before the upgrade.
+
+The gateway now writes `data/btc-feed/seconds-*.jsonl`, about 6.4 MB a day (about 190 MB at the 30-day limit). Full backups include these files, so they grow by the same amount.
+
 ---
 
 ## Hourly Snapshots Carry Placement Intents (v2.29.0)

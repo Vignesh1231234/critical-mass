@@ -1,4 +1,4 @@
 - UpDown can now use the Crypto.com index or Coinbase as its price source. The signal, scorecard, paper perp book, trade-log prices and status follow the selected source, and a stale source pauses UpDown instead of falling back. The charts show the selected venue with the other overlaid.
 - Switching the source archives the scorecard and paper history (with a summary), resets the adaptive weights and starts fresh on the new source. Your trades, position, contract and app quotes are kept.
-- The gateway now records one price line per second and a research script reports which venue the app's own prices match.
+- The gateway now records one price line per second (about 190 MB over the 30 days it keeps, included in full backups) and a research script reports which venue the app's own prices match.
 - **Action:** after deploying, rebuild the UI, wait for the Crypto.com candles to load, then switch the source in UpDown.
