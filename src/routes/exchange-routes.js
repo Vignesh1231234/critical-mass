@@ -335,6 +335,15 @@ module.exports = (app, deps) => {
     if (!prepared.valid) return res.status(400).json({ success: false, error: prepared.errors.join('; ') });
 
     const result = await persistConfigUpdate(exchange, pair, prepared, getIPC(exchange));
+    if (result.restartRequired) {
+      logger.warn(`⚠️ [${exchange}/${pair}] Config persisted; dry-run mode requires an engine restart`, {
+        action: 'update-config', persisted: true, applied: false, restartRequired: true,
+      });
+      return res.json({
+        success: true, persisted: true, applied: false, restartRequired: true,
+        config: getFundConfig(exchange, pair),
+      });
+    }
     if (!result.applied) {
       logger.error(`❌ 🚨 [${exchange}/${pair}] Config persisted but live engine update failed: ${result.error}`, {
         action: 'update-config', channel: IPC_CHANNELS.REGIME_UPDATE_CONFIG,
@@ -364,6 +373,7 @@ module.exports = (app, deps) => {
     const { value: dryRun } = dryRunFlag;
     const logger = exchangeLogger(exchange, pair, '/api/:exchange/config');
     let applied = false;
+    let restartRequired = false;
 
     if (typeof enabled === 'boolean') {
       setFundEnabled(exchange, pair, enabled);
@@ -384,6 +394,15 @@ module.exports = (app, deps) => {
       try {
         const engineResult = await getIPC(exchange).request(IPC_CHANNELS.REGIME_UPDATE_CONFIG, { dryRun }, exchange, pair);
         if (engineResult?.success === false) throw new Error(engineResult.error || engineResult.message || 'Engine rejected config update');
+        if (engineResult?.restartRequired === true) {
+          applied = false;
+          restartRequired = true;
+          logger.warn(`⚠️ [${exchange}/${pair}] Dry-run mode persisted; engine restart required`, {
+            action: 'toggle-dry-run', persisted: true, applied: false, restartRequired: true,
+          });
+        } else if (engineResult?.applied === false) {
+          throw new Error(engineResult.error || engineResult.message || 'Engine did not apply dry-run update');
+        }
       } catch (err) {
         logger.error(`❌ 🚨 [${exchange}/${pair}] Dry-run setting persisted but live engine update failed: ${err.message}`, {
           action: 'toggle-dry-run',
@@ -402,7 +421,7 @@ module.exports = (app, deps) => {
       }
     }
 
-    res.json({ success: true, persisted: true, applied, config: getFundConfig(exchange, pair) });
+    res.json({ success: true, persisted: true, applied, restartRequired, config: getFundConfig(exchange, pair) });
   });
 
   // Get state for an exchange/fund (?pair= optional)

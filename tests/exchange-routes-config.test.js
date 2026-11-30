@@ -581,6 +581,19 @@ describe('PATCH /api/:exchange/config validates enabled/dryRun (issue #569)', ()
     assert.deepStrictEqual(seenPayload, { dryRun: false });
   });
 
+  it('persists dryRun but reports restart-required when the running executor mode differs', async () => {
+    const { app } = setup(() => Promise.resolve({ success: true, applied: false, restartRequired: true }));
+
+    const res = await invoke(app, 'PATCH /api/:exchange/config', reqFor({ dryRun: false }));
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.success, true);
+    assert.equal(res.body.persisted, true);
+    assert.equal(res.body.applied, false);
+    assert.equal(res.body.restartRequired, true);
+    assert.equal(res.body.config.dryRun, false);
+  });
+
   it('preserves the 503 persisted:true/applied:false engine-rejection path for dryRun', async () => {
     const { app } = setup(() => Promise.reject(new Error('engine unavailable')));
 
@@ -680,6 +693,24 @@ describe('PUT config-save boundary parity (#806)', () => {
       assert.match(result.res.body.error, /Engine unavailable/);
       assert.equal(result.saved.dryRun, false);
       assert.equal(result.res.body.config.productId, 'BTC-USD');
+    }
+    assert.equal(full.res.body.config.regime.baseSizeUsdc, 25);
+    assert.equal(regime.res.body.config.baseSizeUsdc, 25);
+  });
+
+  it('returns restart-required without failing either PUT transport', async () => {
+    const updates = { dryRun: false, baseSizeUsdc: 25 };
+    const ipcResult = { success: true, applied: false, restartRequired: true };
+    const full = await runSave(false, updates, ipcResult);
+    const regime = await runSave(true, updates, ipcResult);
+
+    for (const result of [full, regime]) {
+      assert.equal(result.res.statusCode, 200);
+      assert.equal(result.res.body.success, true);
+      assert.equal(result.res.body.persisted, true);
+      assert.equal(result.res.body.applied, false);
+      assert.equal(result.res.body.restartRequired, true);
+      assert.equal(result.saved.dryRun, false);
     }
     assert.equal(full.res.body.config.regime.baseSizeUsdc, 25);
     assert.equal(regime.res.body.config.baseSizeUsdc, 25);
