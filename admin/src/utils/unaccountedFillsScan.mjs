@@ -11,8 +11,8 @@ export const UNACCOUNTED_POLL_MS = 1500
 // Consecutive transport failures tolerated while polling before giving up.
 export const UNACCOUNTED_MAX_POLL_ERRORS = 3
 
-const readJson = async (fetchImpl, url) => {
-  const res = await fetchImpl(url)
+const readJson = async (fetchImpl, url, init) => {
+  const res = await fetchImpl(url, init)
   return res.json()
 }
 
@@ -34,7 +34,7 @@ export const describeScanProgress = (progress) => {
  * @param {string} params.exchange
  * @param {string} params.pairQuery - `?pair=...` or ''
  * @param {string} params.startDate
- * @param {(url: string) => Promise<{json: () => Promise<any>}>} [params.fetchImpl]
+ * @param {(url: string, init?: Object) => Promise<{json: () => Promise<any>}>} [params.fetchImpl]
  * @param {(ms: number) => Promise<void>} [params.sleep]
  * @param {() => boolean} [params.isCancelled] - true once the caller no longer wants the result
  * @param {(progress: any) => void} [params.onProgress]
@@ -51,10 +51,13 @@ export const runUnaccountedFillsScan = async ({
   onProgress = () => {},
   pollMs = UNACCOUNTED_POLL_MS,
 }) => {
-  const sep = pairQuery ? '&' : '?'
   let data
   try {
-    data = await readJson(fetchImpl, `/api/${exchange}/regime/unaccounted-fills${pairQuery}${sep}startDate=${encodeURIComponent(startDate)}`)
+    data = await readJson(fetchImpl, `/api/${exchange}/regime/unaccounted-fills${pairQuery}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startDate }),
+    })
   } catch (err) {
     return isCancelled() ? { status: 'cancelled' } : { status: 'failed', error: err?.message || 'Failed to fetch' }
   }
