@@ -16,6 +16,11 @@ const PORTS = {
 // and below the Docker stop_grace_period. PM2's 1600ms default would SIGKILL mid-save.
 const ENGINE_KILL_TIMEOUT_MS = 25000;
 
+// PM2 restarts a process whose memory exceeds this. At 512M the gateway was
+// restarted by full backups and by an UpDown source switch (~600 MB peaks), and a
+// live engine once at ~540 MB, which interrupts trading. Leave wide headroom.
+const MAX_MEMORY_RESTART = "4G";
+
 module.exports = {
   PORTS, // Export for other configs to reference
 
@@ -41,7 +46,7 @@ module.exports = {
       min_uptime: "10s",
       restart_delay: 5000,
       kill_timeout: 35000, // Gateway drain deadline is 30s; leave time for its exit.
-      max_memory_restart: "512M",
+      max_memory_restart: MAX_MEMORY_RESTART,
       out_file: "./logs/critical-mass-out.log",
       error_file: "./logs/critical-mass-error.log",
       log_date_format: "YYYY-MM-DD HH:mm:ss",
@@ -64,7 +69,7 @@ module.exports = {
       min_uptime: "10s",
       restart_delay: 5000,
       kill_timeout: ENGINE_KILL_TIMEOUT_MS,
-      max_memory_restart: "512M",
+      max_memory_restart: MAX_MEMORY_RESTART,
       out_file: "./logs/critical-mass-coinbase-out.log",
       error_file: "./logs/critical-mass-coinbase-error.log",
       log_date_format: "YYYY-MM-DD HH:mm:ss",
@@ -86,7 +91,7 @@ module.exports = {
       min_uptime: "10s",
       restart_delay: 5000,
       kill_timeout: ENGINE_KILL_TIMEOUT_MS,
-      max_memory_restart: "512M",
+      max_memory_restart: MAX_MEMORY_RESTART,
       out_file: "./logs/critical-mass-gemini-out.log",
       error_file: "./logs/critical-mass-gemini-error.log",
       log_date_format: "YYYY-MM-DD HH:mm:ss",
@@ -108,7 +113,7 @@ module.exports = {
       min_uptime: "10s",
       restart_delay: 5000,
       kill_timeout: ENGINE_KILL_TIMEOUT_MS,
-      max_memory_restart: "512M",
+      max_memory_restart: MAX_MEMORY_RESTART,
       out_file: "./logs/critical-mass-cryptocom-out.log",
       error_file: "./logs/critical-mass-cryptocom-error.log",
       log_date_format: "YYYY-MM-DD HH:mm:ss",

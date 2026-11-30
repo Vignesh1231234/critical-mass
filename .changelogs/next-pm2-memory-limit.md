@@ -1,0 +1,1 @@
+- The gateway and exchange engines now restart for memory only above 4 GB (was 512 MB). Full backups and an UpDown price source switch had pushed the gateway past the old limit, and a live engine had been restarted mid-session by it. Running engines pick up the new limit at their next restart.
