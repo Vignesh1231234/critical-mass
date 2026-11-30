@@ -65,6 +65,21 @@ describe('second recorder', () => {
     assert.equal(warns.length, 1);
   });
 
+  it('caps the queue, warning when dropping starts and how many were lost once it drains', async () => {
+    const { recorder, lines, warns } = make();
+    await recorder.pause();
+    for (let i = 0; i < 3602; i++) recorder.record({ t: T + i * 1000, coinbase: i, index: null, btcUsd: null });
+    assert.equal(warns.length, 1);
+    assert.match(warns[0], /queue is full/);
+    recorder.resume();
+    await new Promise((r) => setImmediate(r));
+    await recorder.pause();
+    assert.equal(lines.length, 3600);
+    assert.equal(JSON.parse(lines[0][1]).coinbase, 2);
+    assert.equal(warns.length, 2);
+    assert.match(warns[1], /2 oldest line\(s\) dropped/);
+  });
+
   it('prune deletes files older than 30 days and keeps index-* files', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'second-recorder-'));
     try {

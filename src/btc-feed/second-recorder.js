@@ -34,6 +34,7 @@ const createSecondRecorder = ({
   /** @type {{file: string, line: string}[]} */
   const queue = [];
   let paused = false;
+  let dropped = 0;
   /** @type {Promise<void> | null} */
   let writing = null;
 
@@ -45,8 +46,16 @@ const createSecondRecorder = ({
     }
   };
 
+  /** One warning when an overflow episode ends, with how many lines it cost. */
+  const reportDropped = () => {
+    if (!dropped) return;
+    logger.warn(`⚠️ 📊 BTC second record queue overflowed: ${dropped} oldest line(s) dropped`, { action: 'btc-second-overflow', dropped });
+    dropped = 0;
+  };
+
   const pump = () => {
-    if (paused || writing || !queue.length) return;
+    if (paused || writing) return;
+    if (!queue.length) return reportDropped();
     writing = write(/** @type {{file: string, line: string}} */ (queue.shift())).then(() => {
       writing = null;
       pump();
@@ -60,7 +69,10 @@ const createSecondRecorder = ({
       file: path.join(dir, `seconds-${new Date(t).toISOString().slice(0, 10)}.jsonl`),
       line: `${JSON.stringify({ t, coinbase, index, btcUsd })}\n`,
     });
-    if (queue.length > MAX_QUEUED) queue.shift();
+    if (queue.length > MAX_QUEUED) {
+      queue.shift();
+      if (!dropped++) logger.warn(`⚠️ 📊 BTC second record queue is full (${MAX_QUEUED}): dropping oldest lines until it drains`, { action: 'btc-second-overflow-start' });
+    }
     pump();
   };
 
