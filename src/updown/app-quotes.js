@@ -75,13 +75,13 @@ const pickOnGrid = (price, seenFloor, expiry, params) => {
 /**
  * @typedef {{capturedAt: number, recordedAt: number, source: 'screenshot'|'manual', range: number, shown: number,
  *   up: number, down: number, floor: number, ceiling: number, expiry: number, halfSpread: number,
- *   coinbase: number|null, index: number|null}} AppQuote
+ *   coinbase: number|null, index: number|null, btcUsd: number|null}} AppQuote
  * @typedef {{value: number, at: number} | null} Latest
  */
 
 /**
  * @param {{statePath: string, readJSON: (p: string, d: any) => any, writeJSON: (p: string, d: any) => void,
- *   getLatest: () => {coinbase: Latest, index: Latest}, clock?: () => number, logger: {warn: Function, error: Function}}} deps
+ *   getLatest: () => {coinbase: Latest, index: Latest, btcUsd?: Latest}, clock?: () => number, logger: {warn: Function, error: Function}}} deps
  */
 const createAppQuotes = ({ statePath, readJSON, writeJSON, getLatest, clock = Date.now, logger }) => {
   /** @returns {AppQuote[]} */
@@ -142,7 +142,7 @@ const createAppQuotes = ({ statePath, readJSON, writeJSON, getLatest, clock = Da
     }
     return { quote: {
       capturedAt, recordedAt: now, source: fromScreenshot ? 'screenshot' : 'manual', range, shown, up, down, floor, ceiling, expiry, halfSpread,
-      coinbase: live ? coinbase : null, index: live ? fresh(latest.index, now) : null,
+      coinbase: live ? coinbase : null, index: live ? fresh(latest.index, now) : null, btcUsd: live ? fresh(latest.btcUsd, now) : null,
     } };
   };
 
@@ -203,7 +203,7 @@ const createAppQuotes = ({ statePath, readJSON, writeJSON, getLatest, clock = Da
     return {
       spread: { 2000: spreadFrom(quotes, 2000, now), 500: spreadFrom(quotes, 500, now) },
       listingSeen: listing(quotes, nextExpiryMs(now)) !== null,
-      comparison: { coinbase: compare(quotes, 'coinbase'), index: compare(quotes, 'index') },
+      comparison: { coinbase: compare(quotes, 'coinbase'), index: compare(quotes, 'index'), btcUsd: compare(quotes, 'btcUsd') },
       last: newest(quotes.filter((q) => q.range === 2000)),
       lastRecorded: quotes[quotes.length - 1] ?? null,
     };

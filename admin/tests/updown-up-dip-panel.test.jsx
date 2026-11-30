@@ -85,7 +85,7 @@ describe('real costs', () => {
   const HOUR = 3_600_000
   const quotes = (over = {}) => ({
     spread: { 2000: { value: 49, source: 'quote', capturedAt: AT, ageMs: 3 * HOUR }, 500: { value: 0, source: 'default', capturedAt: null, ageMs: null } },
-    listingSeen: true, last: { range: 2000, up: 61172, floor: 60200 }, lastRecorded: null, comparison: { coinbase: { n: 3 }, index: { n: 1 } }, ...over,
+    listingSeen: true, last: { range: 2000, up: 61172, floor: 60200 }, lastRecorded: null, comparison: { coinbase: { n: 3 }, index: { n: 1 }, btcUsd: { n: 2 } }, ...over,
   })
   const show = async (over) => { api.body = body(over); const view = render(<UpDipPanel />); await screen.findByTestId('up-dip-signal'); return view }
   const costs = () => screen.getByTestId('up-dip-costs').textContent
@@ -115,15 +115,22 @@ describe('real costs', () => {
     expect(costs()).not.toContain('No contract seen')
   })
 
-  it('compares the app price with both sources only from ten quotes', async () => {
+  it('compares the app price with all three sources only from ten quotes', async () => {
     await show({ quotes: quotes() })
     expect(costs()).toContain('Coinbase not enough yet (3/10)')
     expect(costs()).toContain('Crypto.com index not enough yet (1/10)')
+    expect(costs()).toContain('Crypto.com BTC_USD not enough yet (2/10)')
     cleanup()
-    await show({ quotes: quotes({ comparison: { coinbase: { n: 12, median: -4.31, p90: 10.2 }, index: { n: 12, median: 6, p90: 22 } } }) })
+    await show({ quotes: quotes({ comparison: { coinbase: { n: 12, median: -4.31, p90: 10.2 }, index: { n: 12, median: 6, p90: 22 }, btcUsd: { n: 11, median: -9.5, p90: 18 } } }) })
     expect(costs()).toContain('Coinbase -$4.31, 90% within $10.20')
     expect(costs()).toContain('Crypto.com index +$6.00, 90% within $22.00')
+    expect(costs()).toContain('Crypto.com BTC_USD -$9.50, 90% within $18.00')
     expect(costs()).toContain('late uploads are noisy')
+  })
+
+  it('shows BTC_USD as not enough yet when the server sends no comparison for it', async () => {
+    await show({ quotes: quotes({ comparison: { coinbase: { n: 3 }, index: { n: 1 } } }) })
+    expect(costs()).toContain('Crypto.com BTC_USD not enough yet (0/10)')
   })
 
   it('always says the rule lost money after costs', async () => {
