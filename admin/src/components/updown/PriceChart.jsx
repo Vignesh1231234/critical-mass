@@ -2,6 +2,7 @@ import Button from '../ui/Button'
 import { memo, useMemo, useState } from 'react'
 import BTCPriceChart from '../charts/BTCPriceChart'
 import { formatBTCPrice } from '../charts/chartUtils'
+import { parseExpiry } from '../../utils/parseExpiry.mjs'
 
 const LEFT_TFS = [
   { interval: '3m', range: '3h' },
@@ -74,7 +75,7 @@ const TimeframePriceChart = memo(function TimeframePriceChart({
 export default function PriceChart({ subscribeTicks, indicators, weeklyTrend, dailySMA, contract, signalAnnotations }) {
   const [candleCount, setCandleCount] = useState(null)
   // Levels of an expired contract can sit far from price and flatten the candles.
-  const expired = contract?.expiry != null && contract.expiry <= Date.now()
+  const expired = parseExpiry(contract?.expiry) <= Date.now()
   const referenceLines = useMemo(() => {
     const lines = []
     if (expired) return lines

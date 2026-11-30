@@ -93,6 +93,10 @@ describe('contractBounds', () => {
     expect(contractBounds(null, { ...configured, expiry: T0 }, T0)).toBeNull()
     expect(contractBounds(null, { ...configured, expiry: T0 + 1 }, T0)).not.toBeNull()
   })
+  it('honors a legacy ISO expiry on the configured contract', () => {
+    expect(contractBounds(null, { ...configured, expiry: new Date(T0).toISOString() }, T0)).toBeNull()
+    expect(contractBounds(null, { ...configured, expiry: new Date(T0 + 1).toISOString() }, T0)).not.toBeNull()
+  })
   it('asks to check the app after a suspected knock-out', () => {
     expect(contractBounds(held('CHECK_APP'), configured)).toMatchObject({ floor: 60600, note: 'check the app' })
   })

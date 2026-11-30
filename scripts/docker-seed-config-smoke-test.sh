@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Verifies the BUILT runtime image ships the committed config.example.json and
-# that the packaged loader resolves the three starter funds from it. Containers
+# that the packaged loader resolves the three starter funds from it. Also runs
+# the packaged Up Dip reset command against a disposable paper book. Containers
 # run with networking disabled, no credentials, and disposable storage (--rm);
 # nothing starts the trading engines or touches exchange APIs.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -54,5 +55,12 @@ const cfg = c.loadConfig();
 if (cfg.exchanges.gemini.dryRun !== false) throw new Error("overlay not applied");
 if (!cfg.exchanges.cryptocom || !cfg.exchanges.coinbase) throw new Error("overlay dropped seeded exchanges");
 ' || fail "user config overlay failed"
+
+# 4. The documented Up Dip reset command is available in the runtime image.
+docker run --rm --network none --entrypoint sh "$IMAGE" -ec '
+  mkdir -p /app/data/updown
+  printf "%s\n" "{\"cycles\":[{\"pnl\":1}]}" > /app/data/updown/up-dip-paper.json
+  node scripts/reset-up-dip-paper.js
+' | grep -Fq 'Dry run: would archive' || fail "packaged Up Dip reset command failed"
 
 printf 'Docker seed config smoke test passed\n'

@@ -58,14 +58,20 @@ describe('quote from a screenshot', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('cannot be recorded twice while saving', async () => {
+  it('locks the capture time and prevents a second write while saving', async () => {
     render(<ScreenshotQuote extracted={extracted} />)
     await screen.findByText(/spread \$49 a side/i)
-    api.post.mockReturnValue(new Promise(() => {}))
+    let finish
+    api.post.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const captured = screen.getByLabelText(/captured/i)
     fireEvent.click(record())
+    expect(captured.disabled).toBe(true)
     expect(record().disabled).toBe(true)
     fireEvent.click(record())
     expect(bodies()).toHaveLength(2)
+    await act(async () => { finish(ok()) })
+    expect(captured.disabled).toBe(false)
+    expect(await screen.findByText(/recorded/i)).toBeTruthy()
   })
 
   it('keeps the button after a failed save', async () => {
@@ -101,6 +107,20 @@ describe('manual quote', () => {
     await waitFor(() => expect(bodies()).toHaveLength(1))
     expect(bodies()[0].capturedAt).toBe(new Date('2026-11-23T14:58').getTime())
     expect(bodies()[0].expiry).toBe(Date.parse('2026-11-28T09:00:00Z'))
+  })
+
+  it('locks the draft until the save finishes', async () => {
+    let finish
+    api.post.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    render(<AppQuoteForm onRecorded={() => {}} />)
+    fill()
+    fireEvent.click(record())
+    const fields = [/range/i, /bitcoin price/i, /^up/i, /^down/i, /stop/i, /expiry/i, /captured/i]
+      .map(label => screen.getByLabelText(label))
+    expect(fields.every(field => field.disabled)).toBe(true)
+    await act(async () => { finish(bad('gateway down')) })
+    expect(fields.every(field => !field.disabled)).toBe(true)
+    expect(screen.getByLabelText(/^up/i).value).toBe('61172')
   })
 
   it('shows a rejection and keeps what was typed', async () => {

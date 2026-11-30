@@ -1,1 +1,0 @@
-- Upgrading or importing DCA orders into Regime no longer loses imported fills or migration markers. The stopped fund's passive fill monitor pauses during the import and restarts with the new files, Simple DCA work on that fund waits for the import to finish, and a regime start requested during the import is refused with a retry prompt.

@@ -132,6 +132,20 @@ it('re-reads after a realtime reconnect', async () => {
   expect(result.current.bars.map(b => b.close)).toEqual([100, 103])
 })
 
+it('lets a reconnect read replace earlier values while keeping updates that overtake it', async () => {
+  const { result } = renderHook(() => useBtcSeconds(300))
+  await reply(0)
+  await push({ bars: [bar(-1, 101)], index: [{ t: T0 - 1000, value: 99 }] })
+  await act(async () => { socket.fire('connect') })
+  await push({ bars: [bar(0, 111)], index: [{ t: T0, value: 109 }] })
+  await reply(1, {
+    bars: [bar(-1, 104), bar(0, 107)],
+    index: [{ t: T0 - 1000, value: 102 }, { t: T0, value: 105 }],
+  })
+  expect(result.current.bars.map(b => b.close)).toEqual([104, 111])
+  expect(result.current.index.map(point => point.value)).toEqual([102, 109])
+})
+
 it('ignores a late response for a previous range', async () => {
   const { result, rerender } = renderHook(({ range }) => useBtcSeconds(range), { initialProps: { range: 300 } })
   rerender({ range: 900 })

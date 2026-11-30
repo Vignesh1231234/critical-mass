@@ -1,1 +1,0 @@
-- Upgrade notes now name the release that introduced each change. Dated audit, plan and design documents were retired, and the contributor guide gained an architecture map and verification commands.

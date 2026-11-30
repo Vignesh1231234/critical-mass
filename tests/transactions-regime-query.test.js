@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const { gzipSync } = require('node:zlib');
 const { performance } = require('node:perf_hooks');
 const { parseFillsQuery, createTransactionsReadView } = require('../src/transactions-regime-query');
+const { IPC_CHANNELS } = require('../src/ipc/ipc-protocol');
+const { registerRegimeIpcHandlers } = require('../src/ipc/regime-ipc-handlers');
 const { computeFillsWithPnL } = require('../shared/transactions-regime-pnl.mjs');
 const { sortFills, summarizeFills } = require('../shared/transactions-regime-page.mjs');
 const fills = count => Array.from({ length: count }, (_, i) => ({ tradeId: `trade-${String(i).padStart(5, '0')}`, orderId: `order-${i}`, timestamp: 1000 + Math.floor(i / 2), side: i % 3 ? 'buy' : 'sell', cycleId: `cycle-${i % 4}`, size: 0.01, price: 100 + i % 50, quoteAmount: 1 + (i % 50) / 100, netFee: 0.01, fee: 0.01 }));
@@ -180,6 +182,35 @@ describe('regime fills paged query', () => {
     }
     assert.equal(view.getRecomputeCount(), 1);
     assert.equal(view.query({ paged: true }).summary.totalHoldbackValue, null);
+  });
+
+  it('marks stopped-fund holdback from its passive ticker without changing the ledger revision', async () => {
+    const history = [
+      { orderId: 'sell', side: 'sell', size: 1, price: 100, bodyHoldbackAsset: 0.5 },
+    ];
+    const view = createTransactionsReadView(() => history, () => 'unchanged');
+    let marketDataService;
+    const handlers = new Map();
+    registerRegimeIpcHandlers({ onRequest: (channel, handler) => handlers.set(channel, handler) }, {
+      regimeEngines: new Map(),
+      resolvePair: (_, pair) => pair,
+      fundKey: (_, pair) => pair,
+      getStandaloneLedger: () => ({ getFillPage: view.query }),
+      getMarketDataService: () => marketDataService,
+      parseFillsQuery,
+    });
+    const read = () => handlers.get(IPC_CHANNELS.REGIME_FILLS)({ paged: true, revision: 'unchanged' }, 'coinbase', 'BTC-USD');
+
+    for (const lastPrice of [80, 40]) {
+      marketDataService = { getMarketState: () => ({ lastPrice }) };
+      const page = await read();
+      assert.equal(page.running, false);
+      assert.equal(page.fills[0].holdbackValue, 0.5 * lastPrice);
+      assert.equal(page.summary.totalHoldbackValue, 0.5 * lastPrice);
+    }
+    marketDataService = undefined;
+    assert.equal((await read()).summary.totalHoldbackValue, null);
+    assert.equal(view.getRecomputeCount(), 1);
   });
 
   it('rejects mixed revisions without rows, reloads and clamps shrinking history', () => {
