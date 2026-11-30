@@ -10,6 +10,7 @@
  * - skips DOCTYPE declarations without expanding any entity they declare;
  * - ends the document at unterminated markup, or at nesting deeper than
  *   MAX_DEPTH, instead of throwing;
+ * - reports explicit structural limits before retaining an unbounded tree;
  * - closes a mismatched end tag back to its matching open ancestor and ignores
  *   end tags with no open match, so one unclosed `<br>` cannot swallow the rest.
  *
@@ -28,8 +29,15 @@
 
 /** Mirrors fast-xml-parser's default `maxNestedTags`; real feeds nest far less. */
 const MAX_DEPTH = 100;
+/** Bound retained parser state independently of the transport's byte ceiling. */
+const MAX_NODES = 10_000;
+const MAX_ATTRIBUTES = 10_000;
+const MAX_ATTRIBUTE_CHARS = 2 * 1024 * 1024;
+const MAX_TEXT_CHARS = 2 * 1024 * 1024;
 /** Shared by every attribute-less element so most nodes allocate no attribute map. */
 const NO_ATTRS = Object.freeze(Object.create(null));
+
+/** @typedef {'depth'|'nodes'|'attributes'|'text'} FeedXmlLimit */
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 /** Digit runs are unbounded (leading zeros are legal); isXmlChar bounds the value. */
@@ -86,19 +94,24 @@ const skipDeclaration = (s, from) => {
 /**
  * Read a start tag whose name begins at `from` (just past `<`). Valueless and
  * unquoted attributes are skipped; a repeated attribute keeps its last value.
- * @returns {{ name: string, attrs: Record<string, string>, selfClosing: boolean, end: number } | null}
- *   null when the tag (or one of its quoted values) is unterminated
+ * @param {number} maxAttributes - Remaining quoted-attribute budget
+ * @param {number} maxAttributeChars - Remaining quoted-value character budget
+ * @returns {{ name: string, attrs: Record<string, string>, selfClosing: boolean, end: number, attributeCount: number, attributeChars: number }
+ *   | { attributesExceeded: true } | null} null when the tag (or one of its
+ *   quoted values) is unterminated
  */
-const readStartTag = (s, from) => {
+const readStartTag = (s, from, maxAttributes, maxAttributeChars) => {
   let i = from;
   while (i < s.length && !endsName(s[i])) i++;
   const name = s.slice(from, i);
   /** @type {Record<string, string>} */
   let attrs = NO_ATTRS;
+  let attributeCount = 0;
+  let attributeChars = 0;
   while (i < s.length) {
     const c = s[i];
-    if (c === '>') return { name, attrs, selfClosing: false, end: i + 1 };
-    if (c === '/' && s[i + 1] === '>') return { name, attrs, selfClosing: true, end: i + 2 };
+    if (c === '>') return { name, attrs, selfClosing: false, end: i + 1, attributeCount, attributeChars };
+    if (c === '/' && s[i + 1] === '>') return { name, attrs, selfClosing: true, end: i + 2, attributeCount, attributeChars };
     if (c === '"' || c === "'") {
       // A quoted value with no `name=` before it: skip it whole.
       i = s.indexOf(c, i + 1);
@@ -119,8 +132,15 @@ const readStartTag = (s, from) => {
     if (quote === '"' || quote === "'") {
       const close = s.indexOf(quote, i + 1);
       if (close === -1) return null;
+      const rawLength = close - i - 1;
+      if (attributeCount >= maxAttributes || attributeChars + rawLength > maxAttributeChars) {
+        return { attributesExceeded: true };
+      }
+      const rawValue = s.slice(i + 1, close).trim();
+      attributeCount++;
+      attributeChars += rawValue.length;
       if (attrs === NO_ATTRS) attrs = Object.create(null);
-      attrs[attrName] = decodeEntities(s.slice(i + 1, close).trim());
+      attrs[attrName] = decodeEntities(rawValue);
       i = close + 1;
     }
   }
@@ -130,9 +150,10 @@ const readStartTag = (s, from) => {
 /**
  * Parse a feed document. Never throws.
  * @param {string} xml - Untrusted feed body
- * @returns {{ root: FeedNode | null, unclosed: Set<FeedNode> }} The first root
- *   element (null when there is none) and the elements still open when the
- *   document ended — a truncated body leaves its last item here.
+ * @returns {{ root: FeedNode | null, unclosed: Set<FeedNode>, limitExceeded: FeedXmlLimit|null }}
+ *   The first root element (null when there is none), elements still open when
+ *   the document ended, and any resource limit that stopped parsing. Callers
+ *   must reject a non-null limit instead of consuming the partial tree.
  */
 const parseFeedXml = (xml) => {
   const s = typeof xml === 'string' ? xml : '';
@@ -140,15 +161,28 @@ const parseFeedXml = (xml) => {
   let root = null;
   /** @type {FeedNode[]} */
   const stack = [];
+  let nodeCount = 0;
+  let attributeCount = 0;
+  let attributeChars = 0;
+  let textChars = 0;
+  /** @type {FeedXmlLimit|null} */
+  let limitExceeded = null;
   const appendText = (value) => {
-    if (value && stack.length) stack[stack.length - 1].text += value;
+    if (!value || !stack.length) return true;
+    if (textChars + value.length > MAX_TEXT_CHARS) {
+      limitExceeded = 'text';
+      return false;
+    }
+    textChars += value.length;
+    stack[stack.length - 1].text += value;
+    return true;
   };
 
   let i = 0;
   while (i < s.length && !(root && stack.length === 0)) {
     let lt = s.indexOf('<', i);
     while (lt !== -1 && !startsMarkup(s, lt)) lt = s.indexOf('<', lt + 1);
-    appendText(decodeEntities(s.slice(i, lt === -1 ? s.length : lt).trim()));
+    if (!appendText(decodeEntities(s.slice(i, lt === -1 ? s.length : lt).trim()))) break;
     if (lt === -1) break;
 
     if (s.startsWith('<!--', lt)) {
@@ -158,7 +192,7 @@ const parseFeedXml = (xml) => {
     } else if (s.startsWith('<![CDATA[', lt)) {
       const close = s.indexOf(']]>', lt + 9);
       if (close === -1) break;
-      appendText(s.slice(lt + 9, close));
+      if (!appendText(s.slice(lt + 9, close))) break;
       i = close + 3;
     } else if (s[lt + 1] === '?') {
       const close = s.indexOf('?>', lt + 2);
@@ -177,17 +211,37 @@ const parseFeedXml = (xml) => {
       if (open !== -1) stack.length = open;
       i = close + 1;
     } else {
-      const tag = stack.length < MAX_DEPTH ? readStartTag(s, lt + 1) : null;
+      if (stack.length >= MAX_DEPTH) {
+        limitExceeded = 'depth';
+        break;
+      }
+      if (nodeCount >= MAX_NODES) {
+        limitExceeded = 'nodes';
+        break;
+      }
+      const tag = readStartTag(
+        s,
+        lt + 1,
+        MAX_ATTRIBUTES - attributeCount,
+        MAX_ATTRIBUTE_CHARS - attributeChars,
+      );
       if (!tag) break;
+      if ('attributesExceeded' in tag) {
+        limitExceeded = 'attributes';
+        break;
+      }
+      attributeCount += tag.attributeCount;
+      attributeChars += tag.attributeChars;
       /** @type {FeedNode} */
       const node = { name: tag.name, attrs: tag.attrs, text: '', children: [] };
+      nodeCount++;
       if (stack.length) stack[stack.length - 1].children.push(node);
       else root = node;
       if (!tag.selfClosing) stack.push(node);
       i = tag.end;
     }
   }
-  return { root, unclosed: new Set(stack) };
+  return { root, unclosed: new Set(stack), limitExceeded };
 };
 
 /**

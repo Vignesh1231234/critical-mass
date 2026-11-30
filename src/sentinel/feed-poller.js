@@ -14,6 +14,14 @@ const { parseFeedXml, child, children, text } = require('./feed-xml');
 
 /** Feed identity is per-call (one poller serves every configured feed). */
 const feedPollerLogger = createContextLogger({ module: 'sentinel-feed-poller' });
+/** Keep malicious feeds from retaining every response and parse tree together. */
+const MAX_CONCURRENT_FEEDS = 4;
+/** RSS/Atom feeds should not inherit the generic transport's 20 MiB ceiling. */
+const MAX_FEED_RESPONSE_BYTES = 2 * 1024 * 1024;
+/** Bound normalized output even when each item uses very few XML nodes. */
+const MAX_FEED_ITEMS = 1_000;
+
+const feedParseError = (message) => Object.assign(new Error(message), { feedFailureCategory: 'parse' });
 
 /**
  * Only allow http(s) links through to storage/display — feed items are
@@ -146,6 +154,7 @@ const fetchFeedOutcome = async (feed, timeoutMs = 15000) => {
       const response = await safeFetch(feed.url, {
         headers: { 'User-Agent': 'CriticalMass-Sentinel/1.0' },
         signal: controller.signal,
+        maxResponseBytes: MAX_FEED_RESPONSE_BYTES,
       });
       if (!response.ok) {
         throw Object.assign(new Error(`HTTP ${response.status}`), { feedFailureCategory: 'http' });
@@ -155,17 +164,26 @@ const fetchFeedOutcome = async (feed, timeoutMs = 15000) => {
       clearTimeout(timeout);
     }
 
-    const { root, unclosed } = parseFeedXml(body);
+    const { root, unclosed, limitExceeded } = parseFeedXml(body);
+    if (limitExceeded) {
+      throw feedParseError(`Feed XML exceeded ${limitExceeded} limit`);
+    }
     // An item still open when the body ended was cut off: normalizing it would
     // mark its guid seen with a partial title and suppress the complete alert.
     const complete = (nodes) => nodes.filter(node => !unclosed.has(node));
+    const boundedItems = (nodes) => {
+      if (nodes.length > MAX_FEED_ITEMS) {
+        throw feedParseError(`Feed XML exceeded item limit of ${MAX_FEED_ITEMS}`);
+      }
+      return nodes;
+    };
 
     // RSS 2.0 (a channel with no items is a successful-empty feed)
     const channel = root?.name === 'rss' ? child(root, 'channel') : null;
-    if (channel) return ok(normalizeItems(complete(children(channel, 'item')), normalizeRSSItem, feed));
+    if (channel) return ok(normalizeItems(boundedItems(complete(children(channel, 'item'))), normalizeRSSItem, feed));
 
     // Atom (likewise for a feed with no entries)
-    if (root?.name === 'feed') return ok(normalizeItems(complete(children(root, 'entry')), normalizeAtomEntry, feed));
+    if (root?.name === 'feed') return ok(normalizeItems(boundedItems(complete(children(root, 'entry'))), normalizeAtomEntry, feed));
 
     feedPollerLogger.warn(`⚠️ Sentinel: unrecognized feed format from ${feed.name}`, {
       action: 'parse-feed',
@@ -199,7 +217,11 @@ const fetchFeed = async (feed, timeoutMs = 15000) => (await fetchFeedOutcome(fee
  */
 const fetchAllFeeds = async (feeds) => {
   const enabledFeeds = feeds.filter(f => f.enabled !== false);
-  const results = await Promise.allSettled(enabledFeeds.map(f => fetchFeedOutcome(f)));
+  const results = [];
+  for (let i = 0; i < enabledFeeds.length; i += MAX_CONCURRENT_FEEDS) {
+    const batch = enabledFeeds.slice(i, i + MAX_CONCURRENT_FEEDS);
+    results.push(...await Promise.allSettled(batch.map(f => fetchFeedOutcome(f))));
+  }
 
   const items = [];
   const failures = [];
