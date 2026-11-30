@@ -177,7 +177,22 @@ describe('parseFeedXml hostile and malformed input', () => {
     const deep = parseFeedXml(`<r>${'<a>'.repeat(100_000)}${'</a>'.repeat(100_000)}</r>`);
     assert.equal(chainLength(deep.root), 100);
     assert.equal(deep.unclosed.size, 100);
+    assert.equal(deep.limitExceeded, 'depth');
     assert.equal(chainLength(parseFeedXml(`<r>${'<a>'.repeat(99)}${'</a>'.repeat(99)}</r>`).root), 100);
+  });
+
+  it('reports resource limits before retaining unbounded shallow nodes or text', () => {
+    const shallow = parseFeedXml(`<r>${'<a/>'.repeat(50_000)}</r>`);
+    assert.equal(shallow.limitExceeded, 'nodes');
+    assert.equal(shallow.root.children.length, 9_999, 'the root counts toward the 10,000-node budget');
+
+    const oversizedText = parseFeedXml(`<r><a>${'x'.repeat(2 * 1024 * 1024 + 1)}</a></r>`);
+    assert.equal(oversizedText.limitExceeded, 'text');
+    assert.equal(text(child(oversizedText.root, 'a')), '', 'over-limit text must not be partially retained');
+
+    const oversizedAttribute = parseFeedXml(`<r href="${'x'.repeat(2 * 1024 * 1024 + 1)}"/>`);
+    assert.equal(oversizedAttribute.limitExceeded, 'attributes');
+    assert.equal(oversizedAttribute.root, null, 'over-limit attributes must not create a node');
   });
 
   it('stays linear on stray end tags, entity-dense text and attribute floods', () => {
@@ -193,7 +208,8 @@ describe('parseFeedXml hostile and malformed input', () => {
 
     const flood = `<r>${'<a x="1" y=\'2\' z/>'.repeat(50_000)}</r>`;
     const floodMs = elapsedMs(() => { parsed = parseFeedXml(flood); });
-    assert.equal(parsed.root.children.length, 50_000);
+    assert.equal(parsed.limitExceeded, 'attributes');
+    assert.equal(parsed.root.children.length, 5_000, 'two retained attributes per child fill the 10,000-attribute budget');
 
     for (const [label, ms] of [['stray end tags', strayMs], ['dense text', denseMs], ['attributes', floodMs]]) {
       assert.ok(ms < 2000, `${label} took ${ms.toFixed(0)}ms`);

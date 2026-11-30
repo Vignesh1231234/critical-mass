@@ -110,6 +110,21 @@ describe('Sentinel feed malformed documents (issue #1175)', () => {
       + '<rss><channel><item><guid>e</guid><title>&b;</title></item></channel></rss>');
     assert.equal(outcome.items[0].title, '&b;');
   });
+
+  it('rejects a structurally over-limit feed without normalizing its partial tree', async () => {
+    const outcome = await fetchOutcome('<rss><channel><item><guid>partial</guid></item>'
+      + '<a/>'.repeat(10_000) + '</channel></rss>');
+    assert.deepEqual(
+      [outcome.ok, outcome.items, outcome.failure, outcome.warnings],
+      [false, [], 'parse', ['fetch-feed']],
+    );
+  });
+
+  it('rejects more than 1,000 complete items instead of retaining normalized output', async () => {
+    const items = Array.from({ length: 1_001 }, (_, i) => `<item><guid>${i}</guid></item>`).join('');
+    const outcome = await fetchOutcome(`<rss><channel>${items}</channel></rss>`);
+    assert.deepEqual([outcome.ok, outcome.items, outcome.failure], [false, [], 'parse']);
+  });
 });
 
 describe('Sentinel bounded description normalization (issue #1727)', () => {
