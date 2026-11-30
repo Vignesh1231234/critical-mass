@@ -61,6 +61,7 @@ it('refreshes contract and position on change events while stopped, without usin
   }
   let status = {
     running: false,
+    priceSource: 'coinbase',
     contract: { expiry: oldExpiry, target: 100 },
     position: { entryPrice: 80, contracts: 1, direction: 'up' },
     signalHistory: [],

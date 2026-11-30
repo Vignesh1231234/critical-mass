@@ -4,7 +4,7 @@ import BTCPriceChart from '../charts/BTCPriceChart'
 import { formatBTCPrice } from '../charts/chartUtils'
 import { parseExpiry } from '../../utils/parseExpiry.mjs'
 import { isFreshTick } from './position-tracker-math'
-import { OTHER_PRICE_SOURCE, PRICE_SOURCE_LABELS } from '../../constants/priceSources'
+import { OTHER_PRICE_SOURCE, PRICE_SOURCE_LABELS, PRICE_SOURCE_SHORT_LABELS } from '../../constants/priceSources'
 
 const LEFT_TFS = [
   { interval: '3m', range: '3h' },
@@ -99,12 +99,13 @@ function useOverlayTicks(subscribeTicks, overlaySource) {
 
 const TimeframePriceChart = memo(function TimeframePriceChart({
   label, signal, signalColor, interval, range, subscribeTicks, referenceLines,
-  signalAnnotations, candleCount, sourceLabel, overlay, weekly = false,
+  signalAnnotations, candleCount, priceSource, overlay, weekly = false,
 }) {
   return (
     <BTCPriceChart
       exchange="coinbase"
       historyUrl={HISTORY_URL}
+      expectedSource={priceSource}
       overlay={overlay}
       subscribeTicks={subscribeTicks}
       chartType="heikinAshi"
@@ -115,14 +116,13 @@ const TimeframePriceChart = memo(function TimeframePriceChart({
       signalAnnotations={signalAnnotations}
       maxBucketsOverride={candleCount}
       height={weekly ? 180 : 220}
-      headerLabel={<><span className="text-white font-bold">{label}:</span> <span className={signalColor}>{signal}</span> <span className="text-gray-400 font-normal">· {sourceLabel}</span></>}
+      headerLabel={<><span className="text-white font-bold">{label}:</span> <span className={signalColor}>{signal}</span> <span className="text-gray-400 font-normal" title={PRICE_SOURCE_LABELS[priceSource]}>· {PRICE_SOURCE_SHORT_LABELS[priceSource]}</span></>}
     />
   )
 })
 
 export default function PriceChart({ subscribeTicks, priceSource = 'coinbase', indicators, weeklyTrend, dailySMA, contract, signalAnnotations }) {
   const [candleCount, setCandleCount] = useState(null)
-  const sourceLabel = PRICE_SOURCE_LABELS[priceSource]
   const overlaySource = OTHER_PRICE_SOURCE[priceSource]
   const overlayLabel = PRICE_SOURCE_LABELS[overlaySource]
 
@@ -191,7 +191,7 @@ export default function PriceChart({ subscribeTicks, priceSource = 'coinbase', i
         signal={tfSignal.replace(/_/g, ' ')}
         signalColor={SIGNAL_COLORS[tfSignal]}
         subscribeTicks={sourceTicks}
-        sourceLabel={sourceLabel}
+        priceSource={priceSource}
         overlay={overlay}
         interval={tf.interval}
         range={tf.range}
@@ -245,7 +245,7 @@ export default function PriceChart({ subscribeTicks, priceSource = 'coinbase', i
         signal={weeklyLabel}
         signalColor={weeklyColor}
         subscribeTicks={sourceTicks}
-        sourceLabel={sourceLabel}
+        priceSource={priceSource}
         overlay={overlay}
         interval="1w"
         range="52w"

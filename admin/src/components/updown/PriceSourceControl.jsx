@@ -23,7 +23,7 @@ export default function PriceSourceControl({ status, onSwitched }) {
   const [switching, setSwitching] = useState(false)
   const [error, setError] = useState(null)
 
-  const { priceSource, stateSource, pauseReason, substitutesLastHour } = status ?? {}
+  const { priceSource, stateSource, settingError, pauseReason, substitutesLastHour } = status ?? {}
 
   // The stamp changes when a switch (here or elsewhere) archives, so re-read then.
   useEffect(() => {
@@ -77,7 +77,10 @@ export default function PriceSourceControl({ status, onSwitched }) {
         </div>
       )}
       {pauseReason === 'setting-unreadable' && (
-        <div className="text-red-400">UpDown price source setting can't be read</div>
+        <div className="text-red-400">
+          <div>UpDown price source setting can&apos;t be read</div>
+          {settingError && <div className="text-xs font-mono break-words">{settingError}</div>}
+        </div>
       )}
       {pauseReason === 'candles-not-seeded' && priceSource === 'cryptocom' && (
         <div className="text-yellow-400">Seeding Crypto.com candles</div>
@@ -88,7 +91,9 @@ export default function PriceSourceControl({ status, onSwitched }) {
 
       {pending && (
         <div className="space-y-2 border border-gray-700 rounded-sm p-3">
-          <div>{`Switching archives the scorecard, perp paper book and signal history, then starts them fresh on ${labelOf(pending)}. Your trades, position, contract and app quotes are kept.`}</div>
+          <div>{pending === stateSource
+            ? `Switching back to ${labelOf(pending)} resumes its existing paper history; nothing is archived.`
+            : `Switching archives the scorecard, perp paper book and signal history, then starts them fresh on ${labelOf(pending)}. Your trades, position, contract and app quotes are kept.`}</div>
           <div className="flex gap-2">
             <Button onClick={confirmSwitch} disabled={switching} variant="destructive" size="compact" touchTarget="always">
               {`Switch to ${labelOf(pending)}`}

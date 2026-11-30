@@ -120,6 +120,7 @@ function IndicatorSubChart({ kind, data, timeframe }) {
  *   - another venue drawn as a thin line: each bucket takes the last close inside it (the history's
  *   overlayCloses, then `closes`), and the forming bucket takes `livePrice`
  * @param {string} [props.historyUrl] - candle history endpoint (see useCandleData)
+ * @param {string} [props.expectedSource] - the venue the history must come from (see useCandleData)
  *
  * @param {Array<string>} [props.subCharts] - ['rsi', 'stochastic', 'macd']
  *
@@ -149,6 +150,7 @@ function BTCPriceChart({
   exchangeTickData,
   overlay,
   historyUrl,
+  expectedSource,
 
   subCharts = EMPTY_ARRAY,
 
@@ -166,10 +168,10 @@ function BTCPriceChart({
   const isIntervalMode = !!defaultInterval
   const hookOptions = useMemo(() => {
     if (defaultInterval) {
-      return { defaultInterval, defaultRange, signalAnnotations, maxBucketsOverride, subscribeTicks, historyUrl }
+      return { defaultInterval, defaultRange, signalAnnotations, maxBucketsOverride, subscribeTicks, historyUrl, expectedSource }
     }
-    return { views: customViews || DEFAULT_VIEWS, defaultView, signalAnnotations, maxBucketsOverride, subscribeTicks, historyUrl }
-  }, [defaultInterval, defaultRange, customViews, defaultView, signalAnnotations, maxBucketsOverride, subscribeTicks, historyUrl])
+    return { views: customViews || DEFAULT_VIEWS, defaultView, signalAnnotations, maxBucketsOverride, subscribeTicks, historyUrl, expectedSource }
+  }, [defaultInterval, defaultRange, customViews, defaultView, signalAnnotations, maxBucketsOverride, subscribeTicks, historyUrl, expectedSource])
 
   const {
     chartData, overlayCloses, view, setView, isLoading, error, retry, viewConfig, views,

@@ -32,7 +32,7 @@ vi.mock('../src/components/updown/UpDipPanel', () => ({
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); socket.signal = null; socket.tick = null })
 
 it('mounts every dashboard panel once, in column order, and links to the analysis page', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ running: false }) })))
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ running: false, priceSource: 'coinbase' }) })))
   render(<BrowserRouter><UpDownDashboard /></BrowserRouter>)
   await screen.findByText('UpDown BTC Perp Longs')
   const order = screen.getAllByTestId('panel').map(el => el.textContent)
@@ -51,7 +51,7 @@ it('SignalBanner shows the action and strength label for a live signal', async (
 })
 
 it('annotates and plays audio for consecutive ADD fills once per event', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ running: true }) })))
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ running: true, priceSource: 'coinbase' }) })))
   const start = vi.fn()
   vi.stubGlobal('AudioContext', class {
     createOscillator() { return { start, stop() {}, connect() {}, frequency: {} } }
@@ -83,6 +83,37 @@ it('uses one Up Dip read for both the dashboard chart and panel', async () => {
     }
   })
   expect(fetch.mock.calls.filter(([url]) => url === '/api/updown/up-dip')).toHaveLength(1)
+})
+
+it('mounts no chart before status names the price source', async () => {
+  let answer
+  vi.stubGlobal('fetch', vi.fn((url) => (url === '/api/updown/status'
+    ? new Promise((resolve) => { answer = resolve })
+    : Promise.resolve({ ok: true, status: 200, json: async () => ({}) }))))
+  render(<BrowserRouter><UpDownDashboard /></BrowserRouter>)
+  expect(screen.getByText('Loading UpDown dashboard...')).toBeTruthy()
+  expect(screen.queryByText('PriceChart')).toBeNull()
+  answer({ ok: true, status: 200, json: async () => ({ running: true, priceSource: null, stateSource: 'coinbase', pauseReason: 'setting-unreadable' }) })
+  await screen.findByText('UpDown BTC Perp Longs')
+  expect(screen.queryByText('PriceChart')).toBeNull()
+  expect(screen.getByText('Charts load once the price source setting can be read.')).toBeTruthy()
+})
+
+it('the live dot says paused while a price source hold is in place', async () => {
+  const now = Date.now()
+  socket.tick = { price: 90_000, timestamp: now, priceSource: 'cryptocom', overlay: null }
+  for (const pauseReason of ['source-mismatch', 'setting-unreadable']) {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ running: true, priceSource: 'cryptocom', stateSource: 'coinbase', pauseReason }) })))
+    render(<BrowserRouter><UpDownDashboard /></BrowserRouter>)
+    await screen.findByText('UpDown BTC Perp Longs')
+    expect(screen.getByText('Paused: price source')).toBeTruthy()
+    expect(screen.queryByText('Data live')).toBeNull()
+    cleanup()
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ running: true, priceSource: 'cryptocom', stateSource: 'cryptocom', pauseReason: null }) })))
+  render(<BrowserRouter><UpDownDashboard /></BrowserRouter>)
+  await screen.findByText('UpDown BTC Perp Longs')
+  expect(screen.getByText('Data live')).toBeTruthy()
 })
 
 it('header shows source and gap', async () => {

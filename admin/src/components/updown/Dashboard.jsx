@@ -20,7 +20,7 @@ import PriceSourceControl from './PriceSourceControl'
 import { parseExpiry } from '../../utils/parseExpiry.mjs'
 import { isFreshTick } from './position-tracker-math'
 import { labelHistoryActions } from '../../constants/signals'
-import { PRICE_SOURCE_LABELS, chartPriceSource } from '../../constants/priceSources'
+import { PRICE_SOURCE_LABELS } from '../../constants/priceSources'
 import { formatCurrencyIntl as formatCurrency } from '../charts/chartUtils'
 import { createRequestOwner } from '../../utils/requestOwner.mjs'
 import { apiPost, describeMutationFailure } from '../../utils/apiClient'
@@ -187,8 +187,12 @@ export default function UpDownDashboard() {
   const otherVenue = tickFresh ? tick.overlay : status?.overlay
   const otherVenueGap = currentPrice && isFreshTick({ price: otherVenue?.price, timestamp: otherVenue?.at }, now)
     ? otherVenue.price - currentPrice : null
-  // A source switch remounts the charts so their history reloads on the new venue.
-  const chartSource = chartPriceSource(status)
+  // The charts wait for status to name the venue, and a switch remounts them so
+  // their history reloads on the new one.
+  const chartSource = Object.hasOwn(PRICE_SOURCE_LABELS, status?.priceSource ?? '') ? status.priceSource : null
+  // A source hold keeps UpDown from cycling however fresh the price is.
+  const sourceHeld = status?.pauseReason === 'source-mismatch' || status?.pauseReason === 'setting-unreadable'
+  const dataLive = connected && isRunning && priceFresh && !sourceHeld
   const liveIndicators = isRunning && priceFresh ? rawIndicators : null
   // A tick can predate a saved contract or position, even when its price is
   // still fresh. Do not let its old countdown or P&L override the new status.
@@ -266,9 +270,9 @@ export default function UpDownDashboard() {
 
             {/* Data health indicator */}
             <div className="flex items-center gap-1.5 text-xs">
-              <span className={`w-2 h-2 rounded-full ${connected && isRunning && priceFresh ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
-              <span className={connected && isRunning && priceFresh ? 'text-green-400' : 'text-red-400'}>
-                {!connected ? 'Socket offline' : !isRunning ? 'Engine stopped' : !priceFresh ? 'Price stale' : 'Data live'}
+              <span className={`w-2 h-2 rounded-full ${dataLive ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
+              <span className={dataLive ? 'text-green-400' : 'text-red-400'}>
+                {!connected ? 'Socket offline' : !isRunning ? 'Engine stopped' : sourceHeld ? 'Paused: price source' : !priceFresh ? 'Price stale' : 'Data live'}
               </span>
             </div>
 
@@ -342,16 +346,20 @@ export default function UpDownDashboard() {
         </div>
         <div className="lg:col-span-2 flex flex-col gap-4">
           <SecondChart contract={status?.contract} held={upDip.data ? upDip.data.held ?? null : undefined} />
-          <PriceChart
-            key={chartSource}
-            priceSource={chartSource}
-            subscribeTicks={subscribeTicks}
-            indicators={indicators}
-            weeklyTrend={rawIndicators?.weeklyTrend}
-            dailySMA={rawIndicators?.dailySMA}
-            contract={status?.contract}
-            signalAnnotations={signalAnnotations}
-          />
+          {chartSource ? (
+            <PriceChart
+              key={chartSource}
+              priceSource={chartSource}
+              subscribeTicks={subscribeTicks}
+              indicators={indicators}
+              weeklyTrend={rawIndicators?.weeklyTrend}
+              dailySMA={rawIndicators?.dailySMA}
+              contract={status?.contract}
+              signalAnnotations={signalAnnotations}
+            />
+          ) : (
+            <div className="bg-gray-800 rounded-lg p-8 text-center text-sm text-gray-400">Charts load once the price source setting can be read.</div>
+          )}
         </div>
         <div className="flex flex-col gap-4">
           <SignalBanner

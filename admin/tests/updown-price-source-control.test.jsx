@@ -73,6 +73,24 @@ it('seeding and unreadable states render', async () => {
   expect(screen.getByText("UpDown price source setting can't be read")).toBeTruthy()
 })
 
+it('the unreadable badge shows why', async () => {
+  stubApi()
+  render(<PriceSourceControl status={{ ...coinbase, priceSource: null, pauseReason: 'setting-unreadable', settingError: 'Invalid global.updown.priceSource "kraken"; expected one of coinbase, cryptocom' }} />)
+  expect(await screen.findByText("UpDown price source setting can't be read")).toBeTruthy()
+  expect(screen.getByText('Invalid global.updown.priceSource "kraken"; expected one of coinbase, cryptocom')).toBeTruthy()
+})
+
+it('switching back to the stamped source says nothing is archived', async () => {
+  stubApi({ put: { status: 200, body: { success: true, summary: null } } })
+  render(<PriceSourceControl status={{ ...coinbase, priceSource: 'cryptocom', stateSource: 'coinbase', pauseReason: 'source-mismatch' }} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Coinbase' }))
+  expect(screen.getByText('Switching back to Coinbase resumes its existing paper history; nothing is archived.')).toBeTruthy()
+  expect(screen.queryByText(/Switching archives/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Archive and switch to Crypto.com index' }))
+  expect(screen.getByText(/^Switching archives the scorecard/)).toBeTruthy()
+})
+
 it('archive line renders from lastArchive', async () => {
   stubApi({ config: { success: true, priceSource: 'cryptocom', stateSource: 'cryptocom', lastArchive: { ...archive, from: 'cryptocom', hitRate: { '5m': null }, perpRealizedPnl: 3 } } })
   render(<PriceSourceControl status={{ ...coinbase, priceSource: 'cryptocom', stateSource: 'cryptocom' }} />)

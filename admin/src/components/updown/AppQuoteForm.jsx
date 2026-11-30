@@ -67,7 +67,7 @@ export function ScreenshotQuote({ extracted }) {
       {error && <div role="alert" className="text-red-400">{error}</div>}
       {quote && <div className="text-gray-200">Spread {formatSpread(quote.halfSpread)} a side{recorded && ' recorded'}</div>}
       <label className="block text-2xs text-gray-400">Captured (only if this is an older screenshot)
-        <input type="datetime-local" value={captured} disabled={saving} onChange={(e) => setCaptured(e.target.value)} className={FIELD} />
+        <input type="datetime-local" step="1" value={captured} disabled={saving} onChange={(e) => setCaptured(e.target.value)} className={FIELD} />
       </label>
       {quote && !recorded && <Button onClick={save} disabled={saving} variant="primary" size="compact-xs" className="w-full">Record quote</Button>}
     </div>
@@ -126,13 +126,14 @@ export default function AppQuoteForm({ last = null, onRecorded }) {
     <details className="text-xs mb-2">
       <summary className="cursor-pointer text-gray-400">Record an app quote</summary>
       <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+        <p className="text-2xs text-gray-400 col-span-2">Enter the captured time to the second (from the screenshot), and import the app&apos;s order history after trading — they show which price the app uses.</p>
         <label className="text-2xs text-gray-400">Range<select {...field('range')}><option value="2000">$2,000</option><option value="500">$500</option></select></label>
         <label className="text-2xs text-gray-400">Bitcoin price<input type="number" {...field('shown')} /></label>
         <label className="text-2xs text-gray-400">Up<input type="number" {...field('up')} /></label>
         <label className="text-2xs text-gray-400">Down<input type="number" {...field('down')} /></label>
         <label className="text-2xs text-gray-400">Stop (floor, with Up selected)<input type="number" {...field('floor')} /></label>
         <label className="text-2xs text-gray-400">Expiry (blank: this Saturday)<input type="date" {...field('expiry')} /></label>
-        <label className="text-2xs text-gray-400 col-span-2">Captured (blank: now)<input type="datetime-local" {...field('captured')} /></label>
+        <label className="text-2xs text-gray-400 col-span-2">Captured (blank: now)<input type="datetime-local" step="1" {...field('captured')} /></label>
         {error && <div role="alert" className="text-red-400 col-span-2">{error}</div>}
         {done && <div className="text-gray-200 col-span-2">Spread {formatSpread(done.halfSpread)} a side recorded</div>}
         <Button onClick={save} disabled={saving} variant="primary" size="sm" className="col-span-2">Record quote</Button>

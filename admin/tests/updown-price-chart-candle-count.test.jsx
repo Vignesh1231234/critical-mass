@@ -91,18 +91,24 @@ describe('PriceChart contract levels', () => {
 describe('PriceChart source', () => {
   const INTERVALS = ['1m', '3m', '5m', '10m', '15m', '30m', '1h', '2h', '4h', '1d', '1w']
 
-  it('chart headers carry the source label', () => {
+  it('chart headers carry a short source label, with the full name as its title', () => {
     render(<PriceChart priceSource="cryptocom" />)
     for (const interval of INTERVALS) {
-      expect(screen.getByTestId(`header-${interval}`).textContent).toContain('Crypto.com index')
+      const header = screen.getByTestId(`header-${interval}`)
+      expect(header.textContent).toContain('· CDC idx')
+      expect(header.textContent).not.toContain('Crypto.com index')
+      expect(header.querySelector('[title="Crypto.com index"]').textContent).toBe('· CDC idx')
     }
     expect(new Set(lastProps.instances.map(p => p.historyUrl))).toEqual(new Set(['/api/updown/candles']))
+    expect(new Set(lastProps.instances.map(p => p.expectedSource))).toEqual(new Set(['cryptocom']))
     cleanup()
     lastProps.instances = []
     render(<PriceChart priceSource="coinbase" />)
     for (const interval of INTERVALS) {
-      expect(screen.getByTestId(`header-${interval}`).textContent).toContain('Coinbase')
-      expect(screen.getByTestId(`header-${interval}`).textContent).not.toContain('Crypto.com')
+      const header = screen.getByTestId(`header-${interval}`)
+      expect(header.textContent).toContain('· CB')
+      expect(header.textContent).not.toContain('CDC')
+      expect(header.querySelector('[title="Coinbase"]').textContent).toBe('· CB')
     }
   })
 })

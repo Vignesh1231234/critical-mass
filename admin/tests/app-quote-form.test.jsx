@@ -48,6 +48,16 @@ describe('quote from a screenshot', () => {
     expect(await screen.findByText(/spread \$49 a side/i)).toBeTruthy()
   })
 
+  it('takes a screenshot capture time to the second', async () => {
+    render(<ScreenshotQuote extracted={extracted} />)
+    await screen.findByText(/spread \$49 a side/i)
+    const input = screen.getByLabelText(/captured/i)
+    expect(input.getAttribute('step')).toBe('1')
+    fireEvent.change(input, { target: { value: '2026-11-23T10:00:05' } })
+    await waitFor(() => expect(bodies()).toHaveLength(2))
+    expect(bodies()[1].capturedAt).toBe(new Date(2026, 10, 23, 10, 0, 5).getTime())
+  })
+
   it('ignores a check that answers after a newer one', async () => {
     let first
     api.post.mockReturnValueOnce(new Promise((resolve) => { first = resolve }))
@@ -107,6 +117,17 @@ describe('manual quote', () => {
     await waitFor(() => expect(bodies()).toHaveLength(1))
     expect(bodies()[0].capturedAt).toBe(new Date('2026-11-23T14:58').getTime())
     expect(bodies()[0].expiry).toBe(Date.parse('2026-11-28T09:00:00Z'))
+  })
+
+  it('takes the captured time to the second, and says what to enter', async () => {
+    render(<AppQuoteForm onRecorded={() => {}} />)
+    expect(screen.getByText("Enter the captured time to the second (from the screenshot), and import the app's order history after trading — they show which price the app uses.")).toBeTruthy()
+    expect(screen.getByLabelText(/captured/i).getAttribute('step')).toBe('1')
+    fill()
+    type(/captured/i, '2026-11-23T14:58:07')
+    fireEvent.click(record())
+    await waitFor(() => expect(bodies()).toHaveLength(1))
+    expect(bodies()[0].capturedAt).toBe(new Date(2026, 10, 23, 14, 58, 7).getTime())
   })
 
   it('locks the draft until the save finishes', async () => {
