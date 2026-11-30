@@ -20,6 +20,7 @@ const { labelHistoryActions } = require('./signal-actions');
 const { createContextLogger } = require('../logger');
 const { quarantineIfUnreadable } = require('../state-file-quarantine');
 const { drainPendingWrites } = require('../pending-writes');
+const { TIMEFRAME_KEYS } = require('../candle-aggregator');
 
 /**
  * UpDown runs a single paper-traded BTC perp book with no exchange behind it,
@@ -814,6 +815,27 @@ const createUpDownService = (io, deps) => {
   });
 
   /**
+   * Chart history: one venue's candles and the other venue's closes for the overlay.
+   * The active source, else (setting unreadable) the paper history's stamp, else
+   * Coinbase; `source` says which. The two are never mixed.
+   * @returns {{source: string, candles: Record<string, Array<Object>>, overlay: {source: string, closes: Record<string, Array<{timestamp: number, close: number}>>}}}
+   */
+  const getCandleHistory = () => {
+    const fallback = stateSource && Object.hasOwn(OTHER_SOURCE, stateSource) ? stateSource : 'coinbase';
+    const source = active ?? /** @type {import('./price-source').PriceSource} */ (priceSources.get(fallback));
+    const otherName = OTHER_SOURCE[source.name];
+    const other = /** @type {import('./price-source').PriceSource} */ (priceSources.get(otherName));
+    return {
+      source: source.name,
+      candles: Object.fromEntries(TIMEFRAME_KEYS.map((tf) => [tf, source.getCandles(tf)])),
+      overlay: {
+        source: otherName,
+        closes: Object.fromEntries(TIMEFRAME_KEYS.map((tf) => [tf, other.getCandles(tf).map(({ timestamp, close }) => ({ timestamp, close }))])),
+      },
+    };
+  };
+
+  /**
    * BTC price at a past moment on the active source, from the finest cached timeframe that still
    * covers it (1m ≈ 3h, 1h ≈ 9 days). Null when no buffer reaches back.
    * @param {number} ts - epoch ms
@@ -936,6 +958,7 @@ const createUpDownService = (io, deps) => {
     switchPriceSource,
     getTradeContext,
     getPriceAt,
+    getCandleHistory,
   };
 };
 

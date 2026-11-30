@@ -1011,3 +1011,32 @@ it('keeps idle chart data stable and flushes buffered ticks when the tab returns
     vi.useRealTimers()
   }
 })
+
+it('historyUrl replaces the exchange endpoint', async () => {
+  const fetchMock = vi.fn(async (url) => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => ({
+      success: true,
+      source: 'cryptocom',
+      candles: { '1m': [{ timestamp: 0, open: 200, high: 205, low: 195, close: 201, volume: 1 }] },
+      overlay: { source: 'coinbase', closes: { '1m': [{ timestamp: 0, close: 101 }], '5m': [{ timestamp: 0, close: 99 }] } },
+    }),
+    url,
+  }))
+  vi.stubGlobal('fetch', fetchMock)
+  const { result } = renderHook(() =>
+    useCandleData('coinbase', null, null, { defaultInterval: '1m', historyUrl: '/api/updown/candles' })
+  )
+  await vi.waitFor(() => expect(result.current.chartData.length).toBe(1))
+  expect(result.current.chartData[0].price).toBe(201)
+  expect(result.current.overlayCloses).toEqual([{ timestamp: 0, close: 101 }])
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/updown/candles'])
+
+  // Without it the hook reads the exchange endpoint and has no overlay closes.
+  const plain = renderHook(() => useCandleData('gemini', null, null, { defaultInterval: '1m' }))
+  await vi.waitFor(() => expect(plain.result.current.isLoading).toBe(false))
+  expect(fetchMock.mock.calls.at(-1)[0]).toBe('/api/candles/gemini')
+  expect(plain.result.current.overlayCloses).toEqual([])
+})

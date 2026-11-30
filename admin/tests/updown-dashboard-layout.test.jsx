@@ -7,16 +7,16 @@ import UpDownDashboard from '../src/components/updown/Dashboard.jsx'
 vi.mock('../src/lib/realtime', () => ({
   getRealtimeClient: () => ({ on() {}, off() {}, subscribe() {}, unsubscribe() {} }),
 }))
-const socket = vi.hoisted(() => ({ signal: null }))
+const socket = vi.hoisted(() => ({ signal: null, tick: null }))
 vi.mock('../src/hooks/useUpDownSocket', () => ({
-  useUpDownSocket: () => ({ connected: true, tick: null, indicators: null, signal: socket.signal, scorecard: null }),
+  useUpDownSocket: () => ({ connected: true, tick: socket.tick, indicators: null, signal: socket.signal, scorecard: null }),
 }))
 const panel = vi.hoisted(() => (name) => ({ default: () => <div data-testid="panel">{name}</div> }))
 vi.mock('../src/components/updown/TimeframeGrid', () => panel('TimeframeGrid'))
 vi.mock('../src/components/updown/SignalPanel', () => panel('SignalPanel'))
 vi.mock('../src/components/updown/TradeHistory', () => panel('TradeHistory'))
 vi.mock('../src/components/updown/PriceChart', () => ({
-  default: ({ signalAnnotations }) => <div data-testid="panel">PriceChart<output aria-label="Chart annotations">{signalAnnotations.map(s => `${s.type}:${s.timestamp}`).join(',')}</output></div>,
+  default: ({ signalAnnotations, priceSource }) => <div data-testid="panel" data-source={priceSource}>PriceChart<output aria-label="Chart annotations">{signalAnnotations.map(s => `${s.type}:${s.timestamp}`).join(',')}</output></div>,
 }))
 vi.mock('../src/components/updown/SecondChart', () => ({
   default: ({ held }) => <div data-testid="panel" data-floor={held?.contract?.floor}>SecondChart</div>,
@@ -29,7 +29,7 @@ vi.mock('../src/components/updown/UpDipPanel', () => ({
   default: ({ data }) => <div data-testid="panel" data-floor={data?.held?.contract?.floor}>UpDipPanel</div>,
 }))
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); socket.signal = null })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); socket.signal = null; socket.tick = null })
 
 it('mounts every dashboard panel once, in column order, and links to the analysis page', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ running: false }) })))
@@ -83,4 +83,28 @@ it('uses one Up Dip read for both the dashboard chart and panel', async () => {
     }
   })
   expect(fetch.mock.calls.filter(([url]) => url === '/api/updown/up-dip')).toHaveLength(1)
+})
+
+it('header shows source and gap', async () => {
+  const now = Date.now()
+  socket.tick = { price: 90_000, timestamp: now, priceSource: 'cryptocom', overlay: { source: 'coinbase', price: 89_994.4, at: now } }
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ running: true, priceSource: 'cryptocom', stateSource: 'cryptocom' }) })))
+  render(<BrowserRouter><UpDownDashboard /></BrowserRouter>)
+  await screen.findByText('UpDown BTC Perp Longs')
+  expect(screen.getByText('BTC $90,000.00 · Crypto.com index')).toBeTruthy()
+  expect(screen.getByText('Coinbase −$5.60')).toBeTruthy()
+  expect(screen.getByText('PriceChart').getAttribute('data-source')).toBe('cryptocom')
+  cleanup()
+
+  // A stale other venue shows no gap; a higher one is signed plus.
+  socket.tick = { ...socket.tick, priceSource: 'coinbase', overlay: { source: 'cryptocom', price: 90_010, at: now - 120_000 } }
+  render(<BrowserRouter><UpDownDashboard /></BrowserRouter>)
+  await screen.findByText('UpDown BTC Perp Longs')
+  expect(screen.getByText('BTC $90,000.00 · Coinbase')).toBeTruthy()
+  expect(screen.queryByText(/Crypto\.com index [+−]/)).toBeNull()
+  cleanup()
+  socket.tick = { ...socket.tick, overlay: { source: 'cryptocom', price: 90_010, at: now } }
+  render(<BrowserRouter><UpDownDashboard /></BrowserRouter>)
+  await screen.findByText('UpDown BTC Perp Longs')
+  expect(screen.getByText('Crypto.com index +$10.00')).toBeTruthy()
 })

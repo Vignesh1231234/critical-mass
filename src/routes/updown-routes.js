@@ -379,6 +379,11 @@ module.exports = (app, deps) => {
     res.json({ success: true, ...updownService.getStatus() });
   });
 
+  // Chart history on the selected venue, with the other venue's closes for the overlay.
+  app.get('/api/updown/candles', (req, res) => {
+    res.json({ success: true, ...updownService.getCandleHistory() });
+  });
+
   app.get('/api/updown/scorecard', (req, res) => {
     res.json({ success: true, ...updownService.getScorecard() });
   });

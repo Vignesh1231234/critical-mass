@@ -1,8 +1,10 @@
 import Button from '../ui/Button'
-import { memo, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import BTCPriceChart from '../charts/BTCPriceChart'
 import { formatBTCPrice } from '../charts/chartUtils'
 import { parseExpiry } from '../../utils/parseExpiry.mjs'
+import { isFreshTick } from './position-tracker-math'
+import { OTHER_PRICE_SOURCE, PRICE_SOURCE_LABELS } from '../../constants/priceSources'
 
 const LEFT_TFS = [
   { interval: '3m', range: '3h' },
@@ -50,14 +52,60 @@ const CANDLE_COUNT_OPTIONS = [
 const OVERLAYS = ['bollinger', 'vwap']
 const WEEKLY_OVERLAYS = ['bollinger']
 const EMPTY_LINES = []
+const HISTORY_URL = '/api/updown/candles'
+
+const SHOW_OVERLAY_KEY = 'updown.showOverlay'
+const OVERLAY_STROKE = '#94a3b8'
+// The charts redraw every 5 s, so the overlay's live price is published no faster.
+const OVERLAY_PUBLISH_MS = 5_000
+// One live sample per minute, for a day, fills buckets that formed after the history load.
+const OVERLAY_SAMPLE_MINUTES = 1_440
+
+const readShowOverlay = () => {
+  try {
+    return localStorage.getItem(SHOW_OVERLAY_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
+const writeShowOverlay = (on) => {
+  try {
+    localStorage.setItem(SHOW_OVERLAY_KEY, String(on))
+  } catch {
+    // Storage blocked: the choice lasts for this page only.
+  }
+}
+
+/** The other venue's price from updown:tick: per-minute samples and the latest price. */
+function useOverlayTicks(subscribeTicks, overlaySource) {
+  const [live, setLive] = useState(null)
+  useEffect(() => {
+    if (!subscribeTicks) return undefined
+    const samples = new Map()
+    let publishedAt = -Infinity
+    return subscribeTicks(tick => {
+      const o = tick?.overlay
+      if (o?.source !== overlaySource || !(o.price > 0) || !Number.isFinite(o.at)) return
+      samples.set(Math.floor(o.at / 60_000), { timestamp: o.at, close: o.price })
+      if (samples.size > OVERLAY_SAMPLE_MINUTES) samples.delete(samples.keys().next().value)
+      if (o.at - publishedAt < OVERLAY_PUBLISH_MS) return
+      publishedAt = o.at
+      setLive({ source: overlaySource, price: o.price, at: o.at, closes: [...samples.values()] })
+    })
+  }, [subscribeTicks, overlaySource])
+  return live?.source === overlaySource ? live : null
+}
 
 const TimeframePriceChart = memo(function TimeframePriceChart({
   label, signal, signalColor, interval, range, subscribeTicks, referenceLines,
-  signalAnnotations, candleCount, weekly = false,
+  signalAnnotations, candleCount, sourceLabel, overlay, weekly = false,
 }) {
   return (
     <BTCPriceChart
       exchange="coinbase"
+      historyUrl={HISTORY_URL}
+      overlay={overlay}
       subscribeTicks={subscribeTicks}
       chartType="heikinAshi"
       defaultInterval={interval}
@@ -67,13 +115,32 @@ const TimeframePriceChart = memo(function TimeframePriceChart({
       signalAnnotations={signalAnnotations}
       maxBucketsOverride={candleCount}
       height={weekly ? 180 : 220}
-      headerLabel={<><span className="text-white font-bold">{label}:</span> <span className={signalColor}>{signal}</span></>}
+      headerLabel={<><span className="text-white font-bold">{label}:</span> <span className={signalColor}>{signal}</span> <span className="text-gray-400 font-normal">· {sourceLabel}</span></>}
     />
   )
 })
 
-export default function PriceChart({ subscribeTicks, indicators, weeklyTrend, dailySMA, contract, signalAnnotations }) {
+export default function PriceChart({ subscribeTicks, priceSource = 'coinbase', indicators, weeklyTrend, dailySMA, contract, signalAnnotations }) {
   const [candleCount, setCandleCount] = useState(null)
+  const sourceLabel = PRICE_SOURCE_LABELS[priceSource]
+  const overlaySource = OTHER_PRICE_SOURCE[priceSource]
+  const overlayLabel = PRICE_SOURCE_LABELS[overlaySource]
+
+  // Live bars only from the venue the history came from: never one venue's ticks on the other's candles.
+  const sourceTicks = useMemo(() => subscribeTicks && (listener => subscribeTicks(tick => {
+    if (tick?.priceSource === priceSource) listener(tick)
+  })), [subscribeTicks, priceSource])
+
+  const [showOverlay, setShowOverlay] = useState(readShowOverlay)
+  const toggleOverlay = () => {
+    writeShowOverlay(!showOverlay)
+    setShowOverlay(!showOverlay)
+  }
+  const live = useOverlayTicks(subscribeTicks, overlaySource)
+  const livePrice = live && isFreshTick({ price: live.price, timestamp: live.at }) ? live.price : undefined
+  const overlay = useMemo(() => (showOverlay
+    ? { label: overlayLabel, stroke: OVERLAY_STROKE, closes: live?.closes, livePrice }
+    : undefined), [showOverlay, overlayLabel, live?.closes, livePrice])
   // Levels of an expired contract can sit far from price and flatten the candles.
   const expired = parseExpiry(contract?.expiry) <= Date.now()
   const referenceLines = useMemo(() => {
@@ -123,7 +190,9 @@ export default function PriceChart({ subscribeTicks, indicators, weeklyTrend, da
         label={tf.interval}
         signal={tfSignal.replace(/_/g, ' ')}
         signalColor={SIGNAL_COLORS[tfSignal]}
-        subscribeTicks={subscribeTicks}
+        subscribeTicks={sourceTicks}
+        sourceLabel={sourceLabel}
+        overlay={overlay}
         interval={tf.interval}
         range={tf.range}
         referenceLines={tf.interval === '5m' ? referenceLines : tf.interval === '1d' ? dailySMALines : EMPTY_LINES}
@@ -151,6 +220,14 @@ export default function PriceChart({ subscribeTicks, indicators, weeklyTrend, da
             {opt.label}
           </Button>
         ))}
+        <Button
+          onClick={toggleOverlay}
+          variant={showOverlay ? 'primary' : 'secondary'} size="xs"
+          aria-pressed={showOverlay}
+          className="ml-auto"
+        >
+          Show {overlayLabel}
+        </Button>
       </div>
       {/* 1-minute chart — full width */}
       {renderChart({ interval: '1m', range: '1h' })}
@@ -167,7 +244,9 @@ export default function PriceChart({ subscribeTicks, indicators, weeklyTrend, da
         label="1W"
         signal={weeklyLabel}
         signalColor={weeklyColor}
-        subscribeTicks={subscribeTicks}
+        subscribeTicks={sourceTicks}
+        sourceLabel={sourceLabel}
+        overlay={overlay}
         interval="1w"
         range="52w"
         signalAnnotations={signalAnnotations}

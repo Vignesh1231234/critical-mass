@@ -19,6 +19,7 @@ import TimeWarningBanner from './TimeWarningBanner'
 import { parseExpiry } from '../../utils/parseExpiry.mjs'
 import { isFreshTick } from './position-tracker-math'
 import { labelHistoryActions } from '../../constants/signals'
+import { PRICE_SOURCE_LABELS, chartPriceSource } from '../../constants/priceSources'
 import { formatCurrencyIntl as formatCurrency } from '../charts/chartUtils'
 import { createRequestOwner } from '../../utils/requestOwner.mjs'
 import { apiPost, describeMutationFailure } from '../../utils/apiClient'
@@ -180,6 +181,13 @@ export default function UpDownDashboard() {
   }, now)
   const priceFresh = tickFresh || statusPriceFresh
   const currentPrice = tickFresh ? tick.price : (statusPriceFresh ? status.lastPrice : null)
+  // The venue that priced currentPrice, and the other venue's gap to it (other − selected).
+  const priceSourceLabel = PRICE_SOURCE_LABELS[tickFresh ? tick.priceSource : status?.priceSource]
+  const otherVenue = tickFresh ? tick.overlay : status?.overlay
+  const otherVenueGap = currentPrice && isFreshTick({ price: otherVenue?.price, timestamp: otherVenue?.at }, now)
+    ? otherVenue.price - currentPrice : null
+  // A source switch remounts the charts so their history reloads on the new venue.
+  const chartSource = chartPriceSource(status)
   const liveIndicators = isRunning && priceFresh ? rawIndicators : null
   // A tick can predate a saved contract or position, even when its price is
   // still fresh. Do not let its old countdown or P&L override the new status.
@@ -246,7 +254,12 @@ export default function UpDownDashboard() {
             {/* BTC Price */}
             {currentPrice && (
               <span className="text-sm font-mono font-medium text-white">
-                BTC {formatCurrency(currentPrice)}
+                {`BTC ${formatCurrency(currentPrice)}${priceSourceLabel ? ` · ${priceSourceLabel}` : ''}`}
+              </span>
+            )}
+            {otherVenueGap != null && PRICE_SOURCE_LABELS[otherVenue.source] && (
+              <span className="text-xs font-mono text-gray-400" title="The other venue's price minus the selected venue's">
+                {`${PRICE_SOURCE_LABELS[otherVenue.source]} ${otherVenueGap < 0 ? '−' : '+'}${formatCurrency(Math.abs(otherVenueGap))}`}
               </span>
             )}
 
@@ -327,6 +340,8 @@ export default function UpDownDashboard() {
         <div className="lg:col-span-2 flex flex-col gap-4">
           <SecondChart contract={status?.contract} held={upDip.data ? upDip.data.held ?? null : undefined} />
           <PriceChart
+            key={chartSource}
+            priceSource={chartSource}
             subscribeTicks={subscribeTicks}
             indicators={indicators}
             weeklyTrend={rawIndicators?.weeklyTrend}
