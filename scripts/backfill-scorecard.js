@@ -26,6 +26,25 @@ const { TF_MS, seedCompletedCandles } = require('../src/updown/replay-candles')
 const { computeAdaptiveWeights, computeTrainingMetrics, buildOutcomeRecord, scorecardDirection, SCORECARD_RETENTION_DAYS } = require('../src/updown/scorecard')
 const { INDICATOR_WEIGHTS } = require('../src/updown/indicator-config')
 const { DATA_DIR } = require('../src/paths')
+const { getUpDownConfig } = require('../src/config-utils')
+
+const BACKFILL_PRICE_SOURCE = 'coinbase'
+
+/** The replay reads Coinbase candle caches, so --apply may only publish while UpDown runs on Coinbase. */
+const assertBackfillSource = (apply, readConfig = getUpDownConfig) => {
+  if (!apply) return
+  let source = 'unknown'
+  try { source = readConfig()?.priceSource ?? 'unknown' } catch { /* fail closed */ }
+  if (source !== BACKFILL_PRICE_SOURCE) throw new Error(`Scorecard backfill replays Coinbase prices; the UpDown source is ${source}`)
+}
+
+/** Serialize one published record, stamped with the source its prices came from. */
+const stampBackfillRecord = (record) => JSON.stringify({ ...record, priceSource: BACKFILL_PRICE_SOURCE })
+
+/** Run a CLI step; print a refusal and return exit code 1 instead of throwing. */
+const runGuarded = (fn, log = console.error) => {
+  try { fn(); return 0 } catch (err) { log(err.message); return 1 }
+}
 const COINBASE_DIR = path.join(DATA_DIR, 'coinbase')
 const SCORECARD_DIR = path.join(DATA_DIR, 'updown', 'scorecard')
 
@@ -130,6 +149,7 @@ const getArg = (name, def) => {
 }
 
 const main = () => {
+  if (runGuarded(() => assertBackfillSource(args.includes('--apply')))) process.exit(1)
   console.log('📊 Backfill Scorecard — Loading candle data...')
 
   // Load all timeframe data
@@ -199,7 +219,7 @@ const main = () => {
   const dayBuffers = {} // { 'YYYY-MM-DD': [lines] }
   const appendLine = (dateStr, record) => {
     if (!dayBuffers[dateStr]) dayBuffers[dateStr] = []
-    dayBuffers[dateStr].push(JSON.stringify(record))
+    dayBuffers[dateStr].push(stampBackfillRecord(record))
   }
 
   const computeSignalsAt = (decisionTs) => {
@@ -459,4 +479,4 @@ const publishBackfill = (dayBuffers, { directory = SCORECARD_DIR, apply = false,
 
 if (require.main === module) main()
 
-module.exports = { findCandleIndex, scorecardRecordKey, withHistoricalClock, publishBackfill, retentionCutoffDay, clampFromToRetention }
+module.exports = { assertBackfillSource, stampBackfillRecord, runGuarded, findCandleIndex, scorecardRecordKey, withHistoricalClock, publishBackfill, retentionCutoffDay, clampFromToRetention }

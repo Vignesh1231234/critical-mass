@@ -65,6 +65,7 @@ function missingRanges(have, fromMs, toMs) {
 
 async function main(argv) {
   const arg = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : def }
+  console.log('Price source: Coinbase BTC-USD')
   const fromMs = Date.parse(arg('from', '2026-01-15T00:00:00Z'))
   const toArg = arg('to', 'now')
   const toMs = Math.floor((toArg === 'now' ? Date.now() : Date.parse(toArg)) / MINUTE_MS) * MINUTE_MS

@@ -9,6 +9,21 @@ Critical Mass. The production image and CI use Node.js 26.
 
 ---
 
+## UpDown Price Source (Coinbase or Crypto.com)
+
+UpDown can now run on the Crypto.com index instead of Coinbase. The default stays
+Coinbase, so nothing changes until you switch. Engines are untouched.
+
+1. Deploy as usual: drain the gateway, then restart it (see [Docker ordered stop](docs/pm2-architecture.md#docker-ordered-stop)). Do not stop or restart engines.
+2. Rebuild the admin UI (`admin/dist`).
+3. Wait for the Crypto.com candles to seed (the UpDown source control shows the archive and candle status).
+4. Switch in the UpDown dashboard. The switch archives the scorecard and paper history to `data/updown/archive/source-<from>-<ts>/`, resets the adaptive weights and starts fresh on the new source. Trades, position, contract and app quotes are kept.
+5. Start recording app quotes, and after about a week of trading run `node scripts/research-app-price-source.js` to see which venue the app's prices match.
+
+`scripts/backfill-scorecard.js --apply` refuses unless the source is Coinbase.
+
+---
+
 ## Hourly Snapshots Carry Placement Intents (v2.29.0)
 
 Hourly fund-state snapshots now include each fund's `placement-intents.json`, so a
