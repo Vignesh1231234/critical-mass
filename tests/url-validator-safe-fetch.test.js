@@ -94,8 +94,9 @@ describe('createSafeLookup — connect-time TOCTOU re-check', () => {
   for (const privateAddress of [
     { address: '127.0.0.1', family: 4 },
     { address: '::1', family: 6 },
+    { address: 'fec0::1', family: 6 },
   ]) {
-    it(`rejects private IPv${privateAddress.family} in an all-address lookup, even after a public address`, async () => {
+    it(`rejects ${privateAddress.address} in an all-address lookup, even after a public address`, async () => {
       stubDnsLookup((_hostname, options, callback) => {
         assert.equal(options.all, true);
         callback(null, [{ address: '104.21.0.1', family: 4 }, privateAddress]);
@@ -282,6 +283,19 @@ describe('safeFetch', () => {
       /Blocked endpoint/
     );
     // Only the first (validated) request should have been attempted.
+    assert.equal(calls.length, 1);
+  });
+
+  it('re-validates a redirect target and refuses deprecated site-local IPv6', async () => {
+    const calls = [];
+    installFakeRequest([
+      { statusCode: 302, headers: { location: 'http://[fec0::1]/feed' } },
+    ], calls);
+
+    await assert.rejects(
+      () => safeFetch('http://1.1.1.1/start'),
+      /Blocked endpoint/
+    );
     assert.equal(calls.length, 1);
   });
 

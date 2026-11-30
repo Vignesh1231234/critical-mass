@@ -1,0 +1,1 @@
+- Harden Sentinel feed URL validation to reject deprecated and other non-global IPv6 destinations across redirects and DNS rechecks.

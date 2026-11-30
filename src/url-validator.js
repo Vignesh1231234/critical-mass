@@ -5,8 +5,7 @@
  * Validates external RSS URLs for Sentinel configuration and polling. Rejects:
  *   - Non-http/https schemes
  *   - Private IPv4 ranges (RFC 1918, loopback, link-local, unspecified, and other reserved)
- *   - Private IPv6 ranges (unspecified ::, loopback ::1, ULA fc00::/7, link-local fe80::/10,
- *     IPv4-mapped ::ffff:x.x.x.x where the embedded address is private)
+ *   - Non-global-unicast IPv6 addresses, plus IPv4-mapped addresses whose embedded IPv4 is private
  *   - localhost (including trailing-dot variants like 'localhost.')
  *   - Hostnames that DNS-resolve to any of the above private addresses
  */
@@ -17,9 +16,13 @@ const dns = require('dns');
 const net = require('net');
 const http = require('http');
 const https = require('https');
-const { promisify } = require('util');
 
-const dnsLookup = promisify(dns.lookup);
+// Resolve through dns.lookup at call time (not a promisified copy captured at
+// load) so the connect-time hook and this pre-flight check share one resolver.
+/** @param {string} hostname @param {import('dns').LookupAllOptions} options @returns {Promise<import('dns').LookupAddress[]>} */
+const dnsLookup = (hostname, options) => new Promise((resolve, reject) => {
+  dns.lookup(hostname, options, (err, addresses) => (err ? reject(err) : resolve(addresses)));
+});
 
 /**
  * Private / reserved IPv4 CIDR ranges to block.
@@ -88,51 +91,69 @@ function isBlockedIPv4(ip) {
 }
 
 /**
- * Return true if the IPv6 address string is in a blocked range.
- * Handles:
- *   - :: (unspecified address)
- *   - ::1 (loopback)
- *   - fc00::/7 (ULA: fc__ and fd__)
- *   - fe80::/10 (link-local)
- *   - ::ffff:x.x.x.x (IPv4-mapped) — also checks the embedded IPv4 address
- *
- * Note: Node's built-in URL parser strips brackets so the hostname arrives
- * without them (e.g. ::1 not [::1]).
+ * Parse an IPv6 address into eight 16-bit words. IPv4 dotted-decimal tails
+ * are converted first so compressed and mixed representations share the same
+ * binary classification.
+ * @param {string} ip
+ * @returns {number[] | null}
+ */
+function ipv6ToWords(ip) {
+  let addr = ip.replace(/^\[|\]$/g, '').toLowerCase();
+
+  // Zone identifiers are meaningful only with a local interface and must not
+  // be accepted as public destinations.
+  if (addr.includes('%')) return null;
+
+  const lastColon = addr.lastIndexOf(':');
+  const dottedTail = addr.slice(lastColon + 1);
+  if (dottedTail.includes('.')) {
+    if (lastColon < 0) return null;
+    const ipv4 = ipv4ToInt(dottedTail);
+    if (ipv4 === null) return null;
+    addr = `${addr.slice(0, lastColon + 1)}${(ipv4 >>> 16).toString(16)}:${(ipv4 & 0xffff).toString(16)}`;
+  }
+
+  if (!/^[0-9a-f:]+$/.test(addr)) return null;
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+
+  /** @param {string} half @returns {number[] | null} */
+  const parseHalf = (half) => {
+    if (!half) return [];
+    const fields = half.split(':');
+    if (fields.some(field => !/^[0-9a-f]{1,4}$/.test(field))) return null;
+    return fields.map(field => parseInt(field, 16));
+  };
+
+  const left = parseHalf(halves[0]);
+  const right = parseHalf(halves[1] || '');
+  if (!left || !right) return null;
+
+  const wordCount = left.length + right.length;
+  if (halves.length === 1) return wordCount === 8 ? left : null;
+  if (wordCount >= 8) return null;
+  return [...left, ...Array(8 - wordCount).fill(0), ...right];
+}
+
+/**
+ * Return true unless the address is IPv6 global unicast (2000::/3), or an
+ * IPv4-mapped address whose embedded IPv4 address passes the public-address
+ * policy. Parsing before classification covers compressed, expanded, and
+ * mixed IPv6 representations without relying on textual prefix fragments.
  * @param {string} ip
  * @returns {boolean}
  */
 function isBlockedIPv6(ip) {
-  // Normalise: strip surrounding brackets if present
-  const addr = ip.replace(/^\[|\]$/g, '').toLowerCase();
+  const words = ipv6ToWords(ip);
+  if (!words) return true;
 
-  // :: — unspecified address
-  if (addr === '::') return true;
-
-  // ::1 — loopback
-  if (addr === '::1') return true;
-
-  // fc00::/7 — ULA (fc__ and fd__)
-  if (/^f[cd]/i.test(addr)) return true;
-
-  // fe80::/10 — link-local
-  if (/^fe[89ab]/i.test(addr)) return true;
-
-  // ::ffff:x.x.x.x — IPv4-mapped (dotted-decimal form)
-  const ipv4MappedDotted = addr.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (ipv4MappedDotted) {
-    return isBlockedIPv4(ipv4MappedDotted[1]);
-  }
-
-  // ::ffff:xxxx:xxxx — IPv4-mapped (hex form, e.g. ::ffff:7f00:0001 → 127.0.0.1)
-  const ipv4MappedHex = addr.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (ipv4MappedHex) {
-    const hi = parseInt(ipv4MappedHex[1], 16);
-    const lo = parseInt(ipv4MappedHex[2], 16);
-    const dotted = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  const ipv4Mapped = words.slice(0, 5).every(word => word === 0) && words[5] === 0xffff;
+  if (ipv4Mapped) {
+    const dotted = `${words[6] >>> 8}.${words[6] & 0xff}.${words[7] >>> 8}.${words[7] & 0xff}`;
     return isBlockedIPv4(dotted);
   }
 
-  return false;
+  return (words[0] & 0xe000) !== 0x2000;
 }
 
 /**
@@ -239,7 +260,7 @@ async function validateEndpointUrl(url, { signal, dnsTimeoutMs = 15000 } = {}) {
   // URL's hostname getter retains brackets on an IPv6 literal (e.g. "[::1]",
   // not "::1") — but net.isIP/isIPv4/isIPv6 and dns.lookup all require the
   // unbracketed form. Left bracketed, every IPv6-literal check below silently
-  // no-ops: the textual blocklist never matches (private literals fall
+  // no-ops: the textual address policy never matches (private literals fall
   // through to a DNS lookup that throws ENOTFOUND, "failing closed" for the
   // wrong reason) AND legitimate public IPv6-literal endpoints are wrongly
   // rejected as unresolvable.
@@ -349,7 +370,7 @@ function stripAuthHeaders(headers) {
  *  3. Strips the `Authorization` header whenever a redirect changes
  *     origin (fixes credential leak on cross-origin redirect).
  *  4. Uses a connect-time DNS `lookup` hook that re-checks the resolved
- *     address against the private-range denylist (fixes DNS-rebinding
+ *     address against the public-address policy (fixes DNS-rebinding
  *     TOCTOU — see `createSafeLookup`).
  *  5. Caps the response body size to avoid unbounded memory growth from
  *     a malicious or misbehaving remote endpoint.

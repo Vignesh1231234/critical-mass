@@ -6,7 +6,7 @@
  *  - Allowed and blocked schemes
  *  - Blocked IPv4 private/reserved ranges (including 0.0.0.0, carrier-grade NAT, etc.)
  *  - localhost and trailing-dot variants
- *  - IPv6 blocked ranges (::, ::1, ULA, link-local)
+ *  - Non-global IPv6 ranges (::, ::1, ULA, link-local, site-local, multicast)
  *  - IPv4-mapped IPv6 (::ffff:127.0.0.1, ::ffff:7f00:0001)
  *  - Public URLs accepted (DNS stubbed — no real network calls)
  *  - DNS failure causes rejection
@@ -94,6 +94,12 @@ describe('isBlockedIPv6 — blocked addresses', () => {
     'fe80::1',                      // link-local
     'fe89::1',                      // link-local
     'feab::1',                      // link-local
+    'fec0::1',                      // deprecated site-local
+    'fec0:0:0:0:0:0:0:1',         // deprecated site-local, expanded
+    'feff:ffff:ffff:ffff::1',       // deprecated site-local upper boundary
+    'ff02::1',                      // multicast
+    '100::1',                       // discard-only, not global unicast
+    '4000::1',                      // outside the global-unicast allocation
     '::ffff:127.0.0.1',            // IPv4-mapped loopback (dotted)
     '::ffff:10.0.0.1',             // IPv4-mapped RFC1918 (dotted)
     '::ffff:7f00:0001',            // IPv4-mapped loopback (hex)
@@ -107,9 +113,9 @@ describe('isBlockedIPv6 — blocked addresses', () => {
   }
 });
 
-describe('isBlockedIPv6 — allowed public addresses', () => {
+describe('isBlockedIPv6 — allowed global-unicast and mapped addresses', () => {
   const allowed = [
-    '2001:db8::1',     // documentation range (public in practice)
+    '2001:db8::1',     // documentation range within 2000::/3
     '2606:4700::1',    // Cloudflare
     '::ffff:1.1.1.1',  // IPv4-mapped public IP
   ];
@@ -190,6 +196,7 @@ describe('validateEndpointUrl — private/localhost URLs rejected', () => {
     'http://[::1]/api',
     'http://[::]/api',
     'http://[fc00::1]/api',
+    'http://[fec0::1]/api',
     'http://[::ffff:127.0.0.1]/api',
   ];
 
@@ -208,12 +215,34 @@ describe('validateEndpointUrl — private/localhost URLs rejected', () => {
   // so a future regression (e.g. an unrelated tweak to hostname normalization)
   // that reintroduces the bracket bug is caught even though `valid: false`
   // alone wouldn't change.
-  for (const url of ['http://[::1]/api', 'http://[::]/api', 'http://[fc00::1]/api', 'http://[::ffff:127.0.0.1]/api']) {
-    it(`rejects ${url} via the textual blocklist, not an accidental DNS failure`, async () => {
+  for (const url of ['http://[::1]/api', 'http://[::]/api', 'http://[fc00::1]/api', 'http://[fec0::1]/api', 'http://[::ffff:127.0.0.1]/api']) {
+    it(`rejects ${url} via the textual address policy, not an accidental DNS failure`, async () => {
       const result = await validateEndpointUrl(url);
-      assert.match(result.error, /private\/reserved range/i, `expected a textual-blocklist rejection, got: ${result.error}`);
+      assert.match(result.error, /private\/reserved range/i, `expected a textual-policy rejection, got: ${result.error}`);
     });
   }
+});
+
+describe('validateEndpointUrl — non-global IPv6 DNS answers rejected', () => {
+  before(() => {
+    stubDnsLookup((_hostname, options, callback) => {
+      if (typeof options === 'function') { callback = options; }
+      callback(null, [
+        { address: '104.21.0.1', family: 4 },
+        { address: 'fec0::1', family: 6 },
+      ]);
+    });
+  });
+
+  after(() => {
+    restoreDnsLookup();
+  });
+
+  it('rejects a hostname when any answer is deprecated site-local IPv6', async () => {
+    const result = await validateEndpointUrl('https://feeds.example.test/rss');
+    assert.equal(result.valid, false);
+    assert.match(result.error, /private\/reserved IPv6 address/i);
+  });
 });
 
 describe('validateEndpointUrl — public URLs accepted (DNS stubbed)', () => {
