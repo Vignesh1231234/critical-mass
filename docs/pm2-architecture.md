@@ -93,16 +93,35 @@ disconnected, and 1–30 second exponential backoff.
 
 ## BTC 1s feed (`src/btc-feed/`)
 
-The gateway itself opens two public market sockets, without keys and whatever
-funds are open: Coinbase `BTC-USD` trades and the Crypto.com `BTCUSD-INDEX`.
+The gateway itself opens three public market sockets, without keys and whatever
+funds are open: Coinbase `BTC-USD` trades, the Crypto.com `BTCUSD-INDEX` and the
+Crypto.com `BTC_USD` trade stream (`trade-client.js`).
 Trades become 1s bars held in memory for an hour, with volume by aggressor (the
 Coinbase feed converts the maker side it receives). Only an accepted trade or value counts as
 liveness: a source silent for 30 seconds is replaced, at most once a minute.
 `GET /api/btc-feed/seconds` and the `btc-feed` room serve the UpDown 1s chart.
 Completed 1m index bars are appended to `data/btc-feed/index-YYYY-MM-DD.jsonl`
 (UTC, not pruned); full backups and restores pause that writer. The Up dip paper
-books and contract panel read the index; nothing in the feed reaches the composite
-signal, an engine or an order.
+books and contract panel read the index.
+
+`second-recorder.js` appends one line per second, `{t, coinbase, index, btcUsd}`,
+to `data/btc-feed/seconds-YYYY-MM-DD.jsonl` (30-day retention; also paused by
+backup and restore). A day's file is about 6.4 MB, so about 190 MB at 30 days, and
+full backups include all of it: the per-second prices are research evidence that
+can't be fetched again. `scripts/research-app-price-source.js` reads these files and
+the 1m candles, read-only, to report which venue the app's fills and quotes match.
+
+UpDown reads one price source, `global.updown.priceSource` (`coinbase` default, or
+`cryptocom`), through `src/updown/price-source.js` and `updown-service.js`. The
+active source drives the signal, scorecard, perp paper book, trade-log prices,
+status and health. A stale selected source pauses UpDown with no fallback to the
+other. Crypto.com candles come from `src/updown/cryptocom-candles.js` (index OHLC,
+BTC_USD trade volume, `substitute`-flagged BTC_USD minutes where the index is thin).
+`data/updown-state.json` is format v2 and stamped with the source; a stamp/setting
+mismatch or an unreadable setting holds UpDown paused. `PUT /api/updown/config`
+archives the scorecard directory and paper sections to
+`data/updown/archive/source-<from>-<ts>/`, resets the adaptive weights, then runs on
+the new source. Nothing in the feed reaches an engine or an order.
 
 ## Engine Processes (`engines/`)
 

@@ -49,7 +49,7 @@ const newCandle = (price, timestamp, volume = 0) => ({
 
 /**
  * Create a candle aggregator instance
- * @returns {{processTick: (price: number, timestamp: number, volume?: number) => string[], getCandles: (timeframe: string) => Array<{open: number, high: number, low: number, close: number, volume: number, timestamp: number}>, seedCandles: (timeframe: string, candles: Array<{open: number, high: number, low: number, close: number, volume: number, timestamp: number}>, now?: number, opts?: {boundaryInclusive?: boolean}) => void, getCurrentCandle: (timeframe: string) => {open: number, high: number, low: number, close: number, volume: number, timestamp: number} | null}}
+ * @returns {{processTick: (price: number, timestamp: number, volume?: number) => string[], pushMinute: (candle: {timestamp: number, open: number, high: number, low: number, close: number, volume: number}) => string[], getCandles: (timeframe: string) => Array<{open: number, high: number, low: number, close: number, volume: number, timestamp: number}>, seedCandles: (timeframe: string, candles: Array<{open: number, high: number, low: number, close: number, volume: number, timestamp: number}>, now?: number, opts?: {boundaryInclusive?: boolean}) => void, getCurrentCandle: (timeframe: string) => {open: number, high: number, low: number, close: number, volume: number, timestamp: number} | null}}
  */
 const createCandleAggregator = () => {
   /** @type {Record<string, Array<{open: number, high: number, low: number, close: number, volume: number, timestamp: number}>>} */
@@ -166,6 +166,29 @@ const createCandleAggregator = () => {
   };
 
   /**
+   * Append a finished 1m candle (e.g. built from an external 1m feed) and roll it up
+   * into the higher timeframes through the same path as live ticks. Candles at or before
+   * the last completed 1m timestamp are ignored. A skipped minute leaves no bar.
+   * @param {{timestamp: number, open: number, high: number, low: number, close: number, volume: number}} candle
+   * @returns {string[]} List of timeframes that completed a candle
+   */
+  const pushMinute = (candle) => {
+    const buf = buffers['1m'];
+    const tail = buf[buf.length - 1];
+    if (tail && candle.timestamp <= tail.timestamp) return [];
+    const minute = {
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+      volume: candle.volume,
+      timestamp: candle.timestamp,
+    };
+    pushCandle('1m', minute);
+    return aggregateUp(minute);
+  };
+
+  /**
    * Get completed candles for a timeframe (oldest first)
    * @param {string} timeframe - Timeframe key (1m, 3m, 5m, 15m, 1h)
    * @returns {Array<{open: number, high: number, low: number, close: number, volume: number, timestamp: number}>}
@@ -268,7 +291,7 @@ const createCandleAggregator = () => {
     }
   };
 
-  return { processTick, getCandles, seedCandles, getCurrentCandle };
+  return { processTick, pushMinute, getCandles, seedCandles, getCurrentCandle };
 };
 
 module.exports = { createCandleAggregator, TIMEFRAMES, TIMEFRAME_KEYS };

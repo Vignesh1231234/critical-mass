@@ -111,6 +111,8 @@ const createTradeLog = ({ path: tradesPath, writeJSON }) => {
         confidence: ctx.latestSignal.confidence,
       } : null,
       manualOverride,
+      // The venue that priced btcPriceAtEntry (absent = Coinbase, pre-stamping).
+      ...(ctx.priceSource ? { priceSource: ctx.priceSource } : {}),
     };
     data.trades.push(trade);
     data.nextId = trade.id + 1;
@@ -123,9 +125,9 @@ const createTradeLog = ({ path: tradesPath, writeJSON }) => {
    * @param {number} id
    * @param {{date?: string, cost?: number, returnAmount?: number, note?: string,
    *   direction?: string, exitTime?: string, btcPriceAtExit?: number, boughtAtMs?: number}} patch
-   * @param {{getPriceAt?: (ms: number) => number|null|undefined}} [opts]
+   * @param {{ctx?: any, getPriceAt?: (ms: number) => number|null|undefined}} [opts]
    */
-  const update = (id, patch, { getPriceAt } = {}) => {
+  const update = (id, patch, { ctx = {}, getPriceAt } = {}) => {
     const data = read();
     const trade = data.trades.find(t => t.id === id);
     if (!trade) return null;
@@ -133,6 +135,8 @@ const createTradeLog = ({ path: tradesPath, writeJSON }) => {
       trade.entryTime = new Date(patch.boughtAtMs).toISOString();
       trade.entryTimeSource = 'operator';
       trade.btcPriceAtEntry = getPriceAt?.(patch.boughtAtMs) ?? null;
+      // Re-priced on the active venue; an edit that keeps the entry keeps its source.
+      if (ctx.priceSource) trade.priceSource = ctx.priceSource;
     }
     for (const field of ['date', 'cost', 'returnAmount', 'note', 'direction', 'exitTime', 'btcPriceAtExit']) {
       if (patch[field] != null) trade[field] = patch[field];

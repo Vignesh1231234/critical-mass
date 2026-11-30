@@ -371,7 +371,7 @@ describe('gateway backup writers', () => {
       performBackup, exchangeIPCMap: { coinbase: ipc() }, getConfiguredExchanges: () => ['coinbase'], drainPendingWrites, SCORECARD_JOURNAL_WRITE_LABEL: 'journal',
       updownService: service, sentinelService: service, arbitrageService: service, createContextLogger: () => logger,
       upDipPaper: book('paper', true), upDipShadow: book('shadow', false),
-      btcFeedService: { pauseHistory: async () => { events.push('pause'); }, resumeHistory: () => { events.push('resume'); } },
+      btcFeedService: { pauseHistory: async () => { events.push('pause'); }, resumeHistory: () => { events.push('resume'); }, pauseSeconds: async () => {}, resumeSeconds: () => {} },
     });
   };
   for (const fails of [false, true]) {

@@ -11,6 +11,7 @@ const { DEFAULT_MAX_USDC_DEPLOYED } = require('./fund-defaults');
 const { createNotificationSettings, NOTIFICATION_DEFAULTS } = require('./config-settings/notification');
 const { createAggressivenessSettings } = require('./config-settings/aggressiveness');
 const { createBackupSettings, BACKUP_INTERVAL_BOUNDS } = require('./config-settings/backup');
+const { createUpDownSettings, UPDOWN_PRICE_SOURCES, UPDOWN_DEFAULTS } = require('./config-settings/updown');
 const { createSentinelSettings, SENTINEL_DEFAULTS, SENTINEL_POLL_INTERVAL_BOUNDS, SENTINEL_MAX_ALERTS_BOUNDS } = require('./config-settings/sentinel');
 const { createArbitrageSettings, ARBITRAGE_DEFAULTS } = require('./config-settings/arbitrage');
 const fs = require('fs');
@@ -709,11 +710,12 @@ const clearDeletedPair = (exchangeBlock, pair) => {
  * returned verbatim by API routes (e.g. legacy GET /api/config on an
  * unauthenticated listener). Consumers that need these sub-objects read them
  * via the dedicated accessors: getNotificationConfig, getSentinelConfig,
- * getBackupConfig, getAggressivenessPresets.
+ * getBackupConfig, getAggressivenessPresets, getUpDownConfig.
  */
 const GLOBAL_KEYS_EXCLUDED_FROM_FUND_CONFIG = Object.freeze([
   'notifications',
   'sentinel',
+  'updown',
   'arbitrage',
   'backup',
   'aggressivenessPresets',
@@ -1362,6 +1364,7 @@ const { getNotificationConfig, updateNotificationConfig } = createNotificationSe
 const { getAggressivenessPresets, updateAggressivenessPresets } = createAggressivenessSettings({ loadConfig, mutateConfig, computeDiff, configLogger });
 const { getBackupConfig, updateBackupConfig } = createBackupSettings({ loadConfig, mutateConfig, globalDefaults: GLOBAL_DEFAULTS });
 const { getSentinelConfig, updateSentinelConfig } = createSentinelSettings({ loadConfig, mutateConfig });
+const { getUpDownConfig, setUpDownPriceSource } = createUpDownSettings({ loadConfig, mutateConfig });
 const { getArbitrageConfig, updateArbitrageConfig } = createArbitrageSettings({ loadConfig, mutateConfig });
 
 const initializeConfigBase = () => {
@@ -1418,6 +1421,11 @@ module.exports = {
   // Backups
   getBackupConfig,
   updateBackupConfig,
+  // UpDown
+  getUpDownConfig,
+  setUpDownPriceSource,
+  UPDOWN_PRICE_SOURCES,
+  UPDOWN_DEFAULTS,
   // Sentinel
   getSentinelConfig,
   updateSentinelConfig,

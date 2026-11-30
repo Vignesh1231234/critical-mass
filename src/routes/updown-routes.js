@@ -15,6 +15,10 @@ const { UPDOWN_DATA_DIR } = require('../paths');
 const { parseAllowedOrigins } = require('../ai-security');
 const { parsePaging, pagedEnvelope } = require('./route-utils');
 const { createTradeLog } = require('../updown/trade-log');
+const { readLastArchive } = require('../updown/source-switch');
+const { recordSource } = require('../updown/scorecard');
+const { validateConfigUpdate } = require('../config-validation');
+const { UPDOWN_CONFIG_SCHEMA } = require('../config-validator');
 const { createVisionClient, parseFiniteNumber, sanitizeExtractedFields } = require('../updown/vision-client');
 const {
   buildScorecardAnalysis,
@@ -34,6 +38,34 @@ const updownRouteLogger = (route) => createContextLogger({
 });
 
 const ALLOWED_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+
+/** HTTP status of a refused price source switch; anything else is a 500. */
+const SWITCH_REFUSAL_STATUS = {
+  UPDOWN_UNKNOWN_SOURCE: 400,
+  UPDOWN_SAME_SOURCE: 409,
+  UPDOWN_SWITCH_BUSY: 409,
+  UPDOWN_MAINTENANCE: 409,
+  UPDOWN_HELD: 409,
+  SCORECARD_LOCK_BUSY: 409,
+};
+
+/**
+ * Run a contract/position edit, answering 409 with the reason while UpDown is
+ * held on a source mismatch or an unreadable setting. Other failures propagate.
+ * @param {{status: (code: number) => any}} res
+ * @param {() => void} edit
+ * @returns {boolean} whether the edit ran
+ */
+const unlessHeld = (res, edit) => {
+  try {
+    edit();
+    return true;
+  } catch (err) {
+    if (err?.code !== 'UPDOWN_HELD') throw err;
+    res.status(409).json({ success: false, error: err.message });
+    return false;
+  }
+};
 
 // Hard cap on the raw screenshot body read from the request stream. A
 // screenshot is a single PNG/JPEG frame — 25MB is generous headroom while
@@ -336,17 +368,27 @@ module.exports = (app, deps) => {
       return res.status(400).json({ success: false, error: 'to date is invalid' });
     }
 
+    // One venue's records only: the selected source, else the stamped history's,
+    // else Coinbase (an unstamped record is Coinbase's).
+    const { priceSource: selected, stateSource } = updownService.getStatus?.() ?? {};
+    const priceSource = selected ?? stateSource ?? 'coinbase';
     const { records, signature } = await readJSONLFiles(from, to);
     // buildScorecardAnalysis is pure over the records, and the records are fully
     // determined by the in-range files' names + size + mtime.
-    if (!lastAnalysis || lastAnalysis.key !== signature) {
-      lastAnalysis = { key: signature, result: buildScorecardAnalysis(records) };
+    const key = `${priceSource}|${signature}`;
+    if (!lastAnalysis || lastAnalysis.key !== key) {
+      lastAnalysis = { key, result: { ...buildScorecardAnalysis(records.filter((rec) => recordSource(rec) === priceSource)), priceSource } };
     }
     res.json(lastAnalysis.result);
   });
 
   app.get('/api/updown/status', (req, res) => {
     res.json({ success: true, ...updownService.getStatus() });
+  });
+
+  // Chart history on the selected venue, with the other venue's closes for the overlay.
+  app.get('/api/updown/candles', (req, res) => {
+    res.json({ success: true, ...updownService.getCandleHistory() });
   });
 
   app.get('/api/updown/scorecard', (req, res) => {
@@ -387,7 +429,8 @@ module.exports = (app, deps) => {
     if (expiry != null && expiry !== '' && !Number.isFinite(expiryMs)) {
       return res.status(400).json({ success: false, error: 'expiry must be a valid date or timestamp' });
     }
-    const updated = updownService.setContract({ expiry: expiryMs, ...parsed, direction: direction ?? null });
+    let updated;
+    if (!unlessHeld(res, () => { updated = updownService.setContract({ expiry: expiryMs, ...parsed, direction: direction ?? null }); })) return;
     res.json({ success: true, contract: updated });
   });
 
@@ -409,13 +452,50 @@ module.exports = (app, deps) => {
     if (!Number.isFinite(px) || px <= 0 || !Number.isFinite(qty) || qty <= 0) {
       return res.status(400).json({ success: false, error: 'entryPrice and contracts must be positive numbers' });
     }
-    updownService.setPosition({ entryPrice: px, contracts: qty, direction, entryTime: parsedEntryTime.ms });
+    if (!unlessHeld(res, () => updownService.setPosition({ entryPrice: px, contracts: qty, direction, entryTime: parsedEntryTime.ms }))) return;
     res.json({ success: true });
   });
 
   app.delete('/api/updown/position', (req, res) => {
-    updownService.clearPosition();
+    if (!unlessHeld(res, () => updownService.clearPosition())) return;
     res.json({ success: true });
+  });
+
+  // --- Price source: the setting, the paper history's stamp, and the last archive ---
+  app.get('/api/updown/config', (req, res) => {
+    const { priceSource, stateSource } = updownService.getStatus();
+    res.json({ success: true, priceSource, stateSource, lastArchive: readLastArchive(DATA_DIR) });
+  });
+
+  // Switching archives the paper history and restarts UpDown on the new source.
+  app.put('/api/updown/config', async (req, res) => {
+    const logger = updownRouteLogger('/api/updown/config');
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ success: false, error: 'Request body must be a JSON object' });
+    }
+    const unknown = Object.keys(body).filter(key => !Object.hasOwn(UPDOWN_CONFIG_SCHEMA, key));
+    if (unknown.length > 0 || !Object.hasOwn(body, 'priceSource')) {
+      return res.status(400).json({ success: false, error: `Only priceSource can be set${unknown.length ? ` (unknown: ${unknown.join(', ')})` : ''}` });
+    }
+    const { errors } = validateConfigUpdate(UPDOWN_CONFIG_SCHEMA, body);
+    if (errors.length > 0) {
+      return res.status(400).json({ success: false, error: errors.join('; '), errors });
+    }
+    try {
+      const { archiveDir, summary } = await updownService.switchPriceSource(body.priceSource);
+      res.json({ success: true, priceSource: body.priceSource, archiveDir, summary });
+    } catch (err) {
+      const status = SWITCH_REFUSAL_STATUS[err?.code] ?? 500;
+      if (status !== 500) return res.status(status).json({ success: false, error: err.message, code: err.code });
+      const current = updownService.getStatus().priceSource ?? 'the previous source';
+      logger.error(`❌ 📊 UpDown price source switch failed to=${body.priceSource} err=${err.message}`, {
+        action: 'switch-source',
+        to: body.priceSource,
+        error: err.message,
+      });
+      res.status(500).json({ success: false, error: `Price source switch failed; ${current} is still active: ${err.message}` });
+    }
   });
 
   app.post('/api/updown/start', async (req, res) => {
@@ -631,7 +711,7 @@ module.exports = (app, deps) => {
         direction: body.direction,
         exitTime: body.exitTime != null ? parseTradeTime(body.exitTime).iso : undefined,
         btcPriceAtExit: body.btcPriceAtExit != null ? parseFiniteNumber(body.btcPriceAtExit) : undefined,
-      }, { getPriceAt: (ms) => updownService.getPriceAt?.(ms) });
+      }, { ctx: updownService.getTradeContext?.() ?? {}, getPriceAt: (ms) => updownService.getPriceAt?.(ms) });
       res.json({ success: true, trade });
     } catch (err) {
       next(err);

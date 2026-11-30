@@ -74,7 +74,7 @@ const setup = (t, { disconnected = false, resumeFails = false, createFails = fal
     updownService: service('updown', true), sentinelService: service('sentinel', false), arbitrageService: service('arbitrage', true),
     upDipPaper: { ...service('paper', true), isRunning: () => true },
     upDipShadow: { ...service('shadow', true), isRunning: () => true },
-    btcFeedService: { pauseHistory: async () => {}, resumeHistory() {} },
+    btcFeedService: { pauseHistory: async () => {}, resumeHistory() {}, pauseSeconds: async () => {}, resumeSeconds() {} },
     createContextLogger: () => logger,
     // Capture the scheduler's kinds so tests run the server's own fund-state job.
     createBackupScheduler: (options) => options,

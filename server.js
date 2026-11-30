@@ -22,6 +22,8 @@ const {
   getGlobalConfig,
   getBackupConfig,
   getDefaultPair,
+  getUpDownConfig,
+  setUpDownPriceSource,
 } = require('./src/config-utils');
 const {
   normalizeConfig,
@@ -53,6 +55,8 @@ const { performBackup } = require('./src/backup-coordinator');
 const { drainPendingWrites, trackPendingWrite } = require('./src/pending-writes');
 const { maintenanceGuard, isMaintenanceActive } = require('./src/restore-maintenance');
 const { createUpDownService } = require('./src/updown/updown-service');
+const { createPriceSources } = require('./src/updown/price-source');
+const { createCryptocomCandles } = require('./src/updown/cryptocom-candles');
 const { createUpDipPaper } = require('./src/updown/up-dip-paper');
 const { createUpDipHeld } = require('./src/updown/up-dip-held');
 const { createUpDipCandles } = require('./src/updown/up-dip-candles');
@@ -174,6 +178,7 @@ const gatewayShutdown = createGatewayShutdown({
       ['UpDown paper book', () => upDipPaper.stop()],
       ['UpDown shadow book', () => upDipShadow.stop()],
       ['Up dip candles', () => upDipCandles.stop()],
+      ['Crypto.com candles', () => cryptocomCandles.stop()],
       ['BTC feed', () => btcFeedService.stop()],
       ['log streams', () => activeLogStreams.stopAll()],
     ]) {
@@ -262,7 +267,7 @@ const runBackup = (kind, create, { stopGatewayWriters = true } = {}) => performB
   }), ...[{ name: 'UpDown paper book', book: upDipPaper }, { name: 'UpDown shadow book', book: upDipShadow }].map(({ name, book }) => {
     const wasRunning = book.isRunning();
     return { name, stop: () => book.stop(), resume: () => wasRunning ? book.start() : undefined };
-  }), { name: 'BTC index history', stop: () => btcFeedService.pauseHistory(), resume: () => btcFeedService.resumeHistory() }] : [],
+  }), { name: 'BTC index history', stop: () => btcFeedService.pauseHistory(), resume: () => btcFeedService.resumeHistory() }, { name: 'BTC second recorder', stop: () => btcFeedService.pauseSeconds(), resume: () => btcFeedService.resumeSeconds() }] : [],
   logger: createContextLogger({ module: 'backup-coordinator' }),
 });
 
@@ -384,7 +389,28 @@ const btcFeedService = createBtcFeedService(io, { DATA_DIR });
 
 // ============ UpDown Service ============
 
-const updownService = createUpDownService(io, { exchangeIPCMap, readJSON, writeJSON, DATA_DIR, candleCache });
+// UpDown prices from Coinbase (the shared candle cache) or the Crypto.com index with
+// BTC_USD trade volume; the other venue is the chart overlay, never a fallback.
+const cryptocomCandles = createCryptocomCandles({
+  subscribeIndex: btcFeedService.subscribeIndex,
+  subscribeTrades: btcFeedService.subscribeTrades,
+  getTradeCoverage: btcFeedService.getTradeCoverage,
+  DATA_DIR,
+  logger: createContextLogger({ module: 'cryptocom-candles' }),
+});
+const updownService = createUpDownService(io, {
+  exchangeIPCMap, readJSON, writeJSON, DATA_DIR,
+  priceSources: createPriceSources({ candleCache, cryptocomCandles }),
+  // An unreadable setting throws its reason, so UpDown can log and report why it holds.
+  getPriceSource: () => {
+    const { priceSource, error } = getUpDownConfig();
+    if (error) throw new Error(error);
+    return priceSource;
+  },
+  setPriceSource: setUpDownPriceSource,
+  isMaintenanceActive,
+});
+btcFeedService.subscribeIndex(({ value, timestamp }) => updownService.handlePriceTick(value, timestamp, 'cryptocom'));
 
 // Paper-only Up dip recommendations (no order paths): Crypto.com index candles, the app's
 // spread and listed contracts, with Coinbase as a second witness for bound touches.
@@ -456,7 +482,7 @@ ipcEventListeners.push((name, msg) => {
     if (market?.lastPrice) {
       const price = parseFloat(market.lastPrice);
       if (!Number.isFinite(price) || price <= 0) return;
-      updownService.handlePriceTick(price, Date.now());
+      updownService.handlePriceTick(price, Date.now(), 'coinbase');
     }
   }
 });
@@ -719,6 +745,7 @@ const startGatewayServices = () => {
   arbitrageService.start();
   btcFeedService.start();
   upDipCandles.start();
+  cryptocomCandles.start();
   upDipPaper.start();
   upDipShadow.start();
 

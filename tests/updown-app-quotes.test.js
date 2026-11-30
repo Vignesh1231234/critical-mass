@@ -29,7 +29,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-quotes-'));
   statePath = path.join(dir, 'app-quotes.json');
   clock = NOW;
-  latest = { coinbase: { value: 61140, at: NOW - 400 }, index: { value: 61136, at: NOW - 900 } };
+  latest = { coinbase: { value: 61140, at: NOW - 400 }, index: { value: 61136, at: NOW - 900 }, btcUsd: { value: 61149, at: NOW - 200 } };
   logs = [];
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -41,7 +41,7 @@ describe('recording a quote', () => {
     const [first] = JSON.parse(fs.readFileSync(statePath, 'utf8')).quotes;
     assert.deepEqual(first, {
       capturedAt: NOW, recordedAt: NOW, source: 'screenshot', range: 2000, shown: 61118.69, up: 61172, down: 61074,
-      floor: 60200, ceiling: 62200, expiry: EXPIRY, halfSpread: 49, coinbase: 61140, index: 61136,
+      floor: 60200, ceiling: 62200, expiry: EXPIRY, halfSpread: 49, coinbase: 61140, index: 61136, btcUsd: 61149,
     });
   });
 
@@ -116,11 +116,20 @@ describe('refusing a quote', () => {
 describe('captured time and expiry', () => {
   it('accepts an older screenshot with its captured time, and compares it with nothing', () => {
     const { quote } = make().record({ ...MANUAL, shown: 60500, up: 60549, down: 60451, floor: 59400, capturedAt: NOW - 2 * HOUR });
-    assert.deepEqual([quote.coinbase, quote.index], [null, null]);
+    assert.deepEqual([quote.coinbase, quote.index, quote.btcUsd], [null, null, null]);
   });
   it('snaps a countdown expiry to the Saturday settlement', () => {
     assert.equal(make().check({ ...SHOT1, expiry: EXPIRY + 25_000 }).quote.expiry, EXPIRY);
     assert.equal(make().check({ ...SHOT1, expiry: EXPIRY - 11 * HOUR }).quote.expiry, EXPIRY);
+  });
+  it('quote stores btcUsd when fresh, null when stale', () => {
+    assert.equal(make().check(MANUAL).quote.btcUsd, 61149);
+    latest.btcUsd.at = NOW - 5_000;
+    assert.equal(make().check(MANUAL).quote.btcUsd, 61149);
+    latest.btcUsd.at = NOW - 5_001;
+    assert.equal(make().check(MANUAL).quote.btcUsd, null);
+    latest.btcUsd = null;
+    assert.equal(make().check(MANUAL).quote.btcUsd, null);
   });
   it('drops a source that is more than 5s old', () => {
     latest.index.at = NOW - 5_001;
@@ -201,16 +210,16 @@ describe('status', () => {
   });
   it('compares sources only from ten quotes', () => {
     const quotes = make();
-    for (let i = 0; i < 9; i++) { clock = NOW + i * 60_000; latest = { coinbase: { value: 61120 + i, at: clock }, index: null }; quotes.record(MANUAL); }
-    assert.deepEqual(quotes.getStatus().comparison, { coinbase: { n: 9 }, index: { n: 0 } });
-    clock = NOW + 9 * 60_000; latest = { coinbase: { value: 61129, at: clock }, index: null };
+    for (let i = 0; i < 9; i++) { clock = NOW + i * 60_000; latest = { coinbase: { value: 61120 + i, at: clock }, index: null, btcUsd: { value: 61130 + i, at: clock } }; quotes.record(MANUAL); }
+    assert.deepEqual(quotes.getStatus().comparison, { coinbase: { n: 9 }, index: { n: 0 }, btcUsd: { n: 9 } });
+    clock = NOW + 9 * 60_000; latest = { coinbase: { value: 61129, at: clock }, index: null, btcUsd: { value: 61139, at: clock } };
     quotes.record(MANUAL);
-    assert.deepEqual(quotes.getStatus().comparison, { coinbase: { n: 10, median: -5.31, p90: 10.31 }, index: { n: 0 } });
+    assert.deepEqual(quotes.getStatus().comparison, { coinbase: { n: 10, median: -5.31, p90: 10.31 }, index: { n: 0 }, btcUsd: { n: 10, median: -15.31, p90: 20.31 } });
   });
   it('does not count quotes that had nothing to compare with', () => {
     const quotes = make();
     for (let i = 0; i < 12; i++) quotes.record({ ...MANUAL, capturedAt: NOW - (2 + i) * 60_000 });
-    assert.deepEqual(quotes.getStatus().comparison, { coinbase: { n: 0 }, index: { n: 0 } });
+    assert.deepEqual(quotes.getStatus().comparison, { coinbase: { n: 0 }, index: { n: 0 }, btcUsd: { n: 0 } });
   });
   it('reports the newest $2,000 quote as the one costs are shown for, and the last one recorded for removal', () => {
     const quotes = make();

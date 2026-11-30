@@ -13,7 +13,7 @@ function main(args) {
   const result = walkForward(Array.isArray(input) ? input : input.candles, {
     feePerContract: Number(fee), slippageBps: Number(slippage), warmup: Number(warmup), folds: Number(folds),
   })
-  console.log(JSON.stringify({ inputSha256: crypto.createHash('sha256').update(bytes).digest('hex'), ...result }, null, 2))
+  console.log(JSON.stringify({ priceSource: 'Coinbase BTC-USD', inputSha256: crypto.createHash('sha256').update(bytes).digest('hex'), ...result }, null, 2))
 }
 if (require.main === module) {
   try { main(process.argv.slice(2)) } catch (err) { console.error(err.message); process.exitCode = 1 }

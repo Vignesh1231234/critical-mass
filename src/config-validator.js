@@ -7,7 +7,7 @@
 const { validateConfigUpdate } = require('./config-validation');
 const { DEFAULT_AGGRESSIVENESS_PRESETS, PRESET_FIELD_RULES, LEGACY_PRESET_FIELD_RULES } = require('./regime-preset-contract');
 const { validateBaseSizeUsdc, validateMaxUsdcDeployed } = require('./regime-sizing-contract');
-const { REGIME_DEFAULTS, NOTIFICATION_DEFAULTS, BACKUP_INTERVAL_BOUNDS, SENTINEL_POLL_INTERVAL_BOUNDS, SENTINEL_MAX_ALERTS_BOUNDS } = require('./config-utils');
+const { REGIME_DEFAULTS, NOTIFICATION_DEFAULTS, BACKUP_INTERVAL_BOUNDS, SENTINEL_POLL_INTERVAL_BOUNDS, SENTINEL_MAX_ALERTS_BOUNDS, UPDOWN_PRICE_SOURCES } = require('./config-utils');
 
 const REGIME_ALLOWED_KEYS = new Set(Object.keys(REGIME_DEFAULTS));
 
@@ -475,6 +475,11 @@ const SENTINEL_CONFIG_SCHEMA = {
   maxAlerts: { type: 'number', ...SENTINEL_MAX_ALERTS_BOUNDS, integer: true },
 };
 
+// ── UpDown config schema ─────────────────────────────────────────
+const UPDOWN_CONFIG_SCHEMA = {
+  priceSource: { type: 'string', enum: [...UPDOWN_PRICE_SOURCES] },
+};
+
 // ── Notification config validation ───────────────────────────────
 const isIntegerInRange = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -639,4 +644,5 @@ module.exports = {
   validateNotificationConfigUpdate,
   SENTINEL_CONFIG_SCHEMA,
   validateSentinelConfigUpdate,
+  UPDOWN_CONFIG_SCHEMA,
 };

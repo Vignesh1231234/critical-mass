@@ -102,6 +102,7 @@ export const TIME_RANGES_BY_INTERVAL = {
 }
 
 const SYNC_INTERVAL_MS = 5_000
+const NO_CLOSES = []
 let observationSeq = 0
 const stampHistory = () => ({ startedAt: Date.now(), seq: ++observationSeq })
 const readHistory = createSharedGet({ stamp: stampHistory })
@@ -200,7 +201,7 @@ const pruneRetention = (sourceMap, displayMap, bucketMs, sourceCandleMs, maxBuck
 
 /**
  * Shared hook for candle data management.
- * Fetches from /api/candles/:exchange, accumulates live ticks into buckets,
+ * Fetches from /api/candles/:exchange (or options.historyUrl), accumulates live ticks into buckets,
  * syncs to React state on a 5s interval.
  *
  * Two modes:
@@ -216,6 +217,10 @@ const pruneRetention = (sourceMap, displayMap, bucketMs, sourceCandleMs, maxBuck
  * @param {string} [options.defaultInterval] - initial bar interval for interval/range mode
  * @param {string} [options.defaultRange] - initial time range for interval/range mode
  * @param {number} [options.maxBucketsOverride] - override maxBuckets (candle count) for display
+ * @param {string} [options.historyUrl] - history endpoint in place of /api/candles/:exchange; its
+ *   `overlay.closes[tf]` is returned as overlayCloses and its `source` as historySource
+ * @param {string} [options.expectedSource] - the venue the history must be on: a reply on another
+ *   venue (a switch raced the load) is fetched once more, then shown as an error and not drawn
  */
 /**
  * Merge signal change annotations into bucket map by matching timestamps to nearest bucket key.
@@ -318,6 +323,8 @@ export default function useCandleData(exchange, tickPrice, tickTimestamp, option
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState(null)
   const [retryNonce, setRetryNonce] = useState(0)
+  const [overlayCloses, setOverlayCloses] = useState(NO_CLOSES)
+  const [historySource, setHistorySource] = useState(null)
   const retry = useCallback(() => setRetryNonce(n => n + 1), [])
 
   const sourceCandlesMapRef = useRef(new Map())
@@ -596,7 +603,8 @@ export default function useCandleData(exchange, tickPrice, tickTimestamp, option
   const mergeHistoricalCandlesRef = useRef(mergeHistoricalCandles)
   mergeHistoricalCandlesRef.current = mergeHistoricalCandles
 
-  const seriesKey = `${exchange}:${candleTf}`
+  const { historyUrl, expectedSource } = options
+  const seriesKey = `${historyUrl ?? exchange}:${candleTf}`
 
   // Fetch historical candles on mount or timeframe/exchange change.
   // Retries once after 5s if the requested candleTf is missing (derived TFs may not be ready yet)
@@ -616,11 +624,13 @@ export default function useCandleData(exchange, tickPrice, tickTimestamp, option
       lastTickWallClockRef.current = null
       lastProcessedTickRef.current = { price: null, timestamp: null, seriesKey: null }
       liveObservationsMapRef.current = new Map()
+      setOverlayCloses(NO_CLOSES)
+      setHistorySource(null)
     }
 
     setIsLoading(true)
     setError(null)
-    const url = `/api/candles/${exchange}`
+    const url = historyUrl ?? `/api/candles/${exchange}`
     const read = async (get) => {
       const clockOffset = getNow() - Date.now()
       const result = await get(url, { signal })
@@ -629,15 +639,25 @@ export default function useCandleData(exchange, tickPrice, tickTimestamp, option
       // as observed at subscription time. Later ticks cannot move that boundary.
       return { ...result, requestTime: result.startedAt + clockOffset }
     }
+    const offSource = (result) => Boolean(expectedSource && result.data?.source && result.data.source !== expectedSource)
     const load = async () => {
       try {
         let result = await read(readHistory)
         if (signal.aborted) return
+        if (offSource(result)) {
+          result = await read(readHistory)
+          if (signal.aborted) return
+        }
         if (result.data?.candles && !result.data.candles[candleTf]?.length) {
           result = await read(retryHistory)
           if (signal.aborted) return
         }
+        if (offSource(result)) throw new Error(`Chart history is on ${result.data.source}, not ${expectedSource}; reload the page`)
         const candles = result.data?.candles?.[candleTf]
+        if (historyUrl) {
+          setOverlayCloses(result.data?.overlay?.closes?.[candleTf] ?? NO_CLOSES)
+          setHistorySource(result.data?.source ?? null)
+        }
         if (candles?.length) {
           mergeHistoricalCandlesRef.current(candles, result.requestTime, result.seq)
           dirtyRef.current = true
@@ -651,7 +671,7 @@ export default function useCandleData(exchange, tickPrice, tickTimestamp, option
     }
     load()
     return () => controller.abort()
-  }, [exchange, candleTf, retryNonce, seriesKey, getNow])
+  }, [exchange, historyUrl, expectedSource, candleTf, retryNonce, seriesKey, getNow])
 
   // Derive projection on display limit / range / bucket aggregation / annotations change
   useEffect(() => {
@@ -805,6 +825,8 @@ export default function useCandleData(exchange, tickPrice, tickTimestamp, option
 
   return {
     chartData,
+    overlayCloses,
+    historySource,
     view,
     setView,
     isLoading,

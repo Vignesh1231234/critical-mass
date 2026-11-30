@@ -2,9 +2,15 @@
 const { describe, it } = require('node:test')
 const assert = require('node:assert/strict')
 const { createUpDownService, isFreshPrice, PRICE_STALE_MS } = require('../src/updown/updown-service')
+const { createPriceSources } = require('../src/updown/price-source')
 
 const io = { to: () => ({ emit: () => {} }) }
 const candleCache = { getCandles: () => [], isSeeded: () => true }
+/** Coinbase selected, read through the shared candle cache (the pre-source behavior). */
+const coinbase = (cache = candleCache) => ({
+  priceSources: createPriceSources({ candleCache: cache, cryptocomCandles: null }),
+  getPriceSource: () => 'coinbase',
+})
 
 const signalResult = (type) => ({
   type,
@@ -49,7 +55,7 @@ describe('UpDown stale-price and lifecycle safety', () => {
       readJSON: () => null,
       writeJSON: () => {},
       DATA_DIR: '/tmp/updown-service-lifecycle',
-      candleCache,
+      ...coinbase(),
       createSignalEngine: engineFactory(() => signalResult('HOLD')),
       createScorecard: () => scorecardStub({
         start: () => deferredStart,
@@ -73,7 +79,7 @@ describe('UpDown stale-price and lifecycle safety', () => {
       readJSON: () => null,
       writeJSON: () => {},
       DATA_DIR: '/tmp/updown-service-state-events',
-      candleCache,
+      ...coinbase(),
       createSignalEngine: engineFactory(() => signalResult('HOLD')),
       createScorecard: () => scorecardStub(),
     })
@@ -91,7 +97,7 @@ describe('UpDown stale-price and lifecycle safety', () => {
       readJSON: () => null,
       writeJSON: (_path, state) => calls.push({ persisted: structuredClone(state) }),
       DATA_DIR: '/tmp/updown-service-change-events',
-      candleCache,
+      ...coinbase(),
       createSignalEngine: engineFactory(() => signalResult('HOLD')),
       createScorecard: () => scorecardStub(),
     })
@@ -116,7 +122,7 @@ describe('UpDown stale-price and lifecycle safety', () => {
       readJSON: () => null,
       writeJSON: () => { throw new Error('disk unavailable') },
       DATA_DIR: '/tmp/updown-service-failed-change-events',
-      candleCache,
+      ...coinbase(),
       createSignalEngine: engineFactory(() => signalResult('HOLD')),
       createScorecard: () => scorecardStub(),
     })
@@ -135,7 +141,7 @@ describe('UpDown stale-price and lifecycle safety', () => {
       readJSON: () => null,
       writeJSON: () => {},
       DATA_DIR: '/tmp/updown-service-stale',
-      candleCache,
+      ...coinbase(),
       createSignalEngine: engineFactory(() => {
         computeCalls++
         return signalResult(Date.now() - startedAt >= 40_000 ? 'BUY' : 'HOLD')
@@ -144,7 +150,7 @@ describe('UpDown stale-price and lifecycle safety', () => {
     })
 
     await service.start()
-    service.handlePriceTick(100, startedAt)
+    service.handlePriceTick(100, startedAt, 'coinbase')
     t.mock.timers.tick(35_000)
     const callsAtStale = computeCalls
     assert.equal(service.getStatus().priceFresh, false)
@@ -153,9 +159,10 @@ describe('UpDown stale-price and lifecycle safety', () => {
 
     t.mock.timers.tick(5_000)
     assert.equal(computeCalls, callsAtStale, 'stale cycles must not run the model')
+    assert.equal(service.getStatus().pauseReason, 'stale-price')
     assert.equal(service.getStatus().perp.contracts, 0, 'stale marks must not fill the paper book')
 
-    service.handlePriceTick(101, Date.now())
+    service.handlePriceTick(101, Date.now(), 'coinbase')
     t.mock.timers.tick(5_000)
     assert.equal(service.getStatus().priceFresh, true)
     assert.equal(service.getStatus().perp.contracts, 1)
@@ -171,7 +178,7 @@ describe('UpDown stale-price and lifecycle safety', () => {
       readJSON: () => null,
       writeJSON: () => {},
       DATA_DIR: '/tmp/updown-service-unseeded',
-      candleCache: { getCandles: () => [], isSeeded: () => seeded },
+      ...coinbase({ getCandles: () => [], isSeeded: () => seeded }),
       createSignalEngine: engineFactory(() => {
         computeCalls++
         return signalResult('BUY')
@@ -182,14 +189,15 @@ describe('UpDown stale-price and lifecycle safety', () => {
     })
 
     await service.start()
-    service.handlePriceTick(100, Date.now())
+    service.handlePriceTick(100, Date.now(), 'coinbase')
     t.mock.timers.tick(5_000)
     assert.equal(computeCalls, 0, 'empty history must not be scored')
+    assert.equal(service.getStatus().pauseReason, 'candles-not-seeded')
     assert.equal(sampler(), null, 'the scorecard sampler must not journal an unseeded prediction')
     assert.equal(service.getStatus().perp.contracts, 0)
 
     seeded = true
-    service.handlePriceTick(100, Date.now())
+    service.handlePriceTick(100, Date.now(), 'coinbase')
     t.mock.timers.tick(5_000)
     assert.ok(computeCalls > 0)
     assert.equal(service.getStatus().perp.contracts, 1)
@@ -219,7 +227,7 @@ const cycleHarness = async (t, { saved = null, metrics = { adaptiveWeights: null
     readJSON: () => structuredClone(saved),
     writeJSON: (file, state) => record('persist', state),
     DATA_DIR: '/tmp/updown-cycle-in-memory',
-    candleCache,
+    ...coinbase(),
     createSignalEngine: () => {
       const index = engineIndex++
       return {
@@ -251,7 +259,7 @@ const cycleHarness = async (t, { saved = null, metrics = { adaptiveWeights: null
   t.after(() => { failAt = undefined; service.stop() })
   const cycle = (result = {}, prices = [100]) => {
     next = result
-    prices.forEach((price, index) => service.handlePriceTick(price, Date.now() + index * 100))
+    prices.forEach((price, index) => service.handlePriceTick(price, Date.now() + index * 100, 'coinbase'))
     calls.length = 0 // tick emissions precede the signal cycle
     t.mock.timers.tick(5_000)
     return calls
@@ -268,7 +276,7 @@ describe('UpDown cycle momentum characterization', () => {
   it('marks the open paper position using a numeric-string tick', async t => {
     const { service, calls, cycle } = await cycleHarness(t)
     cycle({ type: 'BUY', score: 30 })
-    service.handlePriceTick('120', Date.now())
+    service.handlePriceTick('120', Date.now(), 'coinbase')
     const tick = calls.find(c => c.name === 'updown:tick').payload
     assert.equal(tick.price, 120)
     assert.equal(tick.perp.contracts, 1)
@@ -329,7 +337,8 @@ describe('UpDown cycle history and side-effect characterization', () => {
     const row = { type: 'BUY', action: 'OPEN', filled: true, score: 30, confidence: 0.5, timestamp: ts, price: 100 }
     const writes = calls.filter(c => c.name === 'persist').map(c => c.payload)
     const state = {
-      formatVersion: 1,
+      formatVersion: 2,
+      priceSource: 'coinbase',
       contract: { expiry: null, target: null, stop: null, range: null, direction: null },
       position: null, signalHistory: [], stability: { publishedType: 'NEUTRAL' },
       perpBook: { contractSizeBtc: 0.01, lots: book.lots, realizedPnl: 0, hasLegacyRealizedPnl: false, closedTrades: [], maxContracts: 1, lastSide: 'BUY', open: true },
@@ -475,7 +484,7 @@ describe('UpDown reload replaces in-memory state', () => {
       readJSON: () => file,
       writeJSON: (_p, data) => writes.push(structuredClone(data)),
       DATA_DIR: '/tmp/updown-service-reload',
-      candleCache,
+      ...coinbase(),
       createSignalEngine: engineFactory(() => signalResult('HOLD')),
       createScorecard: () => scorecardStub(),
     })

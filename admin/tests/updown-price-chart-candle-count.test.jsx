@@ -13,6 +13,7 @@ vi.mock('../src/components/charts/BTCPriceChart', () => ({
         data-max-buckets-override={props.maxBucketsOverride ?? 'null'}
       >
         BTCPriceChart {props.defaultInterval} ({props.maxBucketsOverride ?? 'auto'})
+        <span data-testid={`header-${props.defaultInterval}`}>{props.headerLabel}</span>
       </div>
     )
   },
@@ -84,5 +85,30 @@ describe('PriceChart contract levels', () => {
     expect(linesOn5m({ expiry: Date.now() + 60_000 })).toHaveLength(2)
     cleanup()
     expect(linesOn5m({ expiry: null })).toHaveLength(2)
+  })
+})
+
+describe('PriceChart source', () => {
+  const INTERVALS = ['1m', '3m', '5m', '10m', '15m', '30m', '1h', '2h', '4h', '1d', '1w']
+
+  it('chart headers carry a short source label, with the full name as its title', () => {
+    render(<PriceChart priceSource="cryptocom" />)
+    for (const interval of INTERVALS) {
+      const header = screen.getByTestId(`header-${interval}`)
+      expect(header.textContent).toContain('· CDC idx')
+      expect(header.textContent).not.toContain('Crypto.com index')
+      expect(header.querySelector('[title="Crypto.com index"]').textContent).toBe('· CDC idx')
+    }
+    expect(new Set(lastProps.instances.map(p => p.historyUrl))).toEqual(new Set(['/api/updown/candles']))
+    expect(new Set(lastProps.instances.map(p => p.expectedSource))).toEqual(new Set(['cryptocom']))
+    cleanup()
+    lastProps.instances = []
+    render(<PriceChart priceSource="coinbase" />)
+    for (const interval of INTERVALS) {
+      const header = screen.getByTestId(`header-${interval}`)
+      expect(header.textContent).toContain('· CB')
+      expect(header.textContent).not.toContain('CDC')
+      expect(header.querySelector('[title="Coinbase"]').textContent).toBe('· CB')
+    }
   })
 })

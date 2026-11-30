@@ -37,7 +37,7 @@ function SourceGap({ label, gap }) {
 function Costs({ quotes }) {
   const spread = quotes.spread[2000]
   const roundTrip = 2 * (spread.value * SLOPE + FEE_PER_SIDE)
-  const { last, comparison: { coinbase, index } } = quotes
+  const { last, comparison: { coinbase, index, btcUsd = { n: 0 } } } = quotes
   return (
     <div data-testid="up-dip-costs" className="text-2xs text-gray-300 mb-2 space-y-0.5">
       <div>
@@ -46,7 +46,7 @@ function Costs({ quotes }) {
       </div>
       {!quotes.listingSeen && <div className="text-amber-300">No contract seen this week: record a quote to paper-trade</div>}
       <div className="text-gray-400">
-        App price against: <SourceGap label="Coinbase" gap={coinbase} /> · <SourceGap label="Crypto.com index" gap={index} /> (late uploads are noisy)
+        App price against: <SourceGap label="Coinbase" gap={coinbase} /> · <SourceGap label="Crypto.com index" gap={index} /> · <SourceGap label="Crypto.com BTC_USD" gap={btcUsd} /> (late uploads are noisy)
       </div>
     </div>
   )

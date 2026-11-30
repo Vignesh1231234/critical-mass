@@ -56,6 +56,10 @@ const HISTORY_LOCK_WAIT_MS = 120_000
 const MAX_EVAL_LAG_MS = 60_000
 
 const BASE_WEIGHTS = INDICATOR_WEIGHTS
+/** A journal record or state file with no `priceSource` predates stamping and is Coinbase. */
+const DEFAULT_PRICE_SOURCE = 'coinbase'
+/** @param {{priceSource?: string}|null} record */
+const recordSource = (record) => record?.priceSource ?? DEFAULT_PRICE_SOURCE
 
 /**
  * Compute adaptive indicator weights based on recent accuracy
@@ -598,9 +602,14 @@ const computeByHour = (outcomes) => {
  * @param {number} [opts.pruneLockWaitMs] - How long retention waits for the maintenance lock before skipping
  * @param {number} [opts.historyLockWaitMs] - How long hydration waits for a replay before reading unlocked
  * @param {{snapshot: Function, hydrate: Function, isLong: Function, serialize: Function}|null} [opts.perpBook] - Shared 0.01-BTC-per-contract paper book
- * @returns {{recordPrediction: Function, recordPerpFill: Function, observePrice: (price: number, ts: number) => void, getMetrics: Function, start: Function, stop: Function}}
+ * @param {string | (() => string | null)} [opts.priceSource] - Venue the scorecard runs on (or a getter for it). Every
+ *   journal record is stamped with it, and hydration skips records from another venue. Defaults to 'coinbase'.
+ * @param {() => boolean} [opts.isSubstituteLatest] - True while the newest 1m bar is a stand-in; flags predictions and perp fills
+ * @returns {{recordPrediction: Function, recordPerpFill: Function, observePrice: (price: number, ts: number) => void, getMetrics: Function, start: Function, stop: Function, resetHistory: () => void}}
  */
-const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => [], journalWriter = appendRecord, scorecardDir = SCORECARD_DIR, unlinkFile = unlink, retentionLogger = scorecardLogger, perpBook = null, pruneLockWaitMs = PRUNE_LOCK_WAIT_MS, historyLockWaitMs = HISTORY_LOCK_WAIT_MS }) => {
+const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => [], journalWriter = appendRecord, scorecardDir = SCORECARD_DIR, unlinkFile = unlink, retentionLogger = scorecardLogger, perpBook = null, pruneLockWaitMs = PRUNE_LOCK_WAIT_MS, historyLockWaitMs = HISTORY_LOCK_WAIT_MS, priceSource = DEFAULT_PRICE_SOURCE, isSubstituteLatest = () => false }) => {
+  const currentSource = () => (typeof priceSource === 'function' ? priceSource() : priceSource) ?? DEFAULT_PRICE_SOURCE
+  const substituteFlag = () => (isSubstituteLatest() ? { substitute: true } : {})
   /** @type {Array<Object>} Ring buffer of evaluated outcomes */
   const outcomeBuffer = []
 
@@ -634,9 +643,13 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
     lastSuccessAt: null,
   }
 
-  const persistRecord = (record) => {
+  const persistRecord = (unstamped) => {
     // Bind now: a stop()+start() before the deferred write runs swaps lockWaits.
     const { signal } = lockWaits
+    // Every journal record names the venue whose prices produced it.
+    const source = currentSource()
+    const stamp = (r) => ({ ...r, priceSource: source })
+    const record = Array.isArray(unstamped) ? unstamped.map(stamp) : stamp(unstamped)
     return trackPendingWrite(JOURNAL_WRITE_LABEL, () => journalWriter(record, { signal }))
       .then(() => {
         journal.healthy = true
@@ -716,6 +729,7 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
       timeframes,
       regime,
       contract,
+      ...substituteFlag(),
     }
   }
 
@@ -1112,6 +1126,7 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
       type: 'perp_fill',
       ts: new Date((record.ts || Date.now())).toISOString(),
       ...record,
+      ...substituteFlag(),
     })
   }
 
@@ -1148,7 +1163,10 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
     }
 
     if (!running || generation !== lifecycleGeneration) return
-    allRecords = dedupeScorecardRecords(allRecords)
+    // One scorecard never mixes venues: records priced on another source (an
+    // unstamped record is Coinbase) are skipped for the tally and the recovery.
+    const source = currentSource()
+    allRecords = dedupeScorecardRecords(allRecords.filter(record => record != null && recordSource(record) === source))
     const tally = tallyHistory(allRecords)
     const loaded = tally.outcomes.length
     const predictions = tally.totalPredictions
@@ -1392,11 +1410,31 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
     })
   }
 
-  return { recordPrediction, recordPerpFill, observePrice, getMetrics, start, stop }
+  /**
+   * Forget every outcome, tally and pending prediction, and start the adaptive
+   * weights from the engine defaults again: a price source switch archived the
+   * journal this history came from.
+   */
+  const resetHistory = () => {
+    for (const t of pendingTimeouts) clearTimeout(t)
+    pendingTimeouts.clear()
+    pendingContracts.clear()
+    knockedOutContracts.clear()
+    outcomeBuffer.length = 0
+    totalPredictions = 0
+    totalSkipped = 0
+    lastSampleTs = 0
+    lastEmitTs = 0
+    adaptiveWeights = { ...BASE_WEIGHTS }
+  }
+
+  return { recordPrediction, recordPerpFill, observePrice, getMetrics, start, stop, resetHistory }
 }
 
 module.exports = {
   createScorecard,
+  SCORECARD_DIR,
+  recordSource,
   computeAdaptiveWeights,
   computeTrainingMetrics,
   evaluateContractOutcome,

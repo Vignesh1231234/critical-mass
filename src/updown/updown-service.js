@@ -10,13 +10,17 @@
 const path = require('path');
 const { createSignalEngine, scoreToSignalDynamic, resolveNoTradeZoneType, applyUpOnlyGate } = require('./signal-engine');
 const { clampScoreToExistingType, preventTickCreatedSignal, alignJournalType } = require('./signal-stability');
-const { createScorecard } = require('./scorecard');
+const { createScorecard, SCORECARD_DIR, JOURNAL_WRITE_LABEL } = require('./scorecard');
+const { archiveAndReset } = require('./source-switch');
+const { INDICATOR_WEIGHTS } = require('./indicator-config');
 const { createPerpBook, livePerpCosts } = require('./perp-book');
 const { UPDOWN_STATE_FORMAT_VERSION } = require('../persisted-payload-validation');
 const { PERP_CONTRACT_SIZE_BTC, calculatePerpPnl } = require('./perp-contract');
 const { labelHistoryActions } = require('./signal-actions');
 const { createContextLogger } = require('../logger');
 const { quarantineIfUnreadable } = require('../state-file-quarantine');
+const { drainPendingWrites } = require('../pending-writes');
+const { TIMEFRAME_KEYS } = require('../candle-aggregator');
 
 /**
  * UpDown runs a single paper-traded BTC perp book with no exchange behind it,
@@ -38,6 +42,15 @@ const TICK_THROTTLE_MS = 1_000;
 const PRICE_STALE_MS = 30_000;
 const MAX_SIGNAL_HISTORY = 100;
 const SIGNAL_DEBOUNCE_MS = 5 * 60 * 1000; // 5 min minimum between same-type history entries
+/** getStatus().candleCounts keys, in their published order. */
+const CANDLE_COUNT_TIMEFRAMES = ['1m', '3m', '5m', '10m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'];
+/** Each source's overlay partner: the other venue. */
+const OTHER_SOURCE = { coinbase: 'cryptocom', cryptocom: 'coinbase' };
+/** How long a switch lets in-flight journal appends finish before it takes the lock. */
+const JOURNAL_DRAIN_MS = 5_000;
+
+/** @param {string} message @param {string} code */
+const codedError = (message, code) => Object.assign(new Error(message), { code });
 
 const isFreshPrice = (price, lastTickAt, now = Date.now(), maxAgeMs = PRICE_STALE_MS) =>
   Number.isFinite(price) && price > 0 && Number.isFinite(lastTickAt) &&
@@ -79,16 +92,55 @@ const applyTickMomentumAdjustment = (result, tickMomentum, position) => {
  * @param {Function} deps.readJSON - Read JSON file
  * @param {Function} deps.writeJSON - Write JSON file
  * @param {string} deps.DATA_DIR - Data directory path
- * @param {Object} deps.candleCache - Shared candle cache instance
+ * @param {{get: (name: string) => import('./price-source').PriceSource | undefined}} deps.priceSources - price-source.js
+ * @param {() => string | null} deps.getPriceSource - selected source name; throws (with the reason) or returns null when the setting is unreadable
+ * @param {(name: string) => void} [deps.setPriceSource] - persist the selected source (config-utils setUpDownPriceSource)
+ * @param {() => boolean} [deps.isMaintenanceActive] - true while a gateway backup or restore holds the maintenance lock
+ * @param {string} [deps.scorecardDir] - scorecard journal directory a switch archives
  * @returns {Object}
  */
 const createUpDownService = (io, deps) => {
-  const { readJSON, writeJSON, DATA_DIR, candleCache } = deps;
+  const { readJSON, writeJSON, DATA_DIR, priceSources, getPriceSource, setPriceSource, scorecardDir = SCORECARD_DIR, isMaintenanceActive = () => false } = deps;
   const stateFilePath = path.join(DATA_DIR, STATE_FILE);
 
-  // Signal engine uses a thin adapter over the shared candle cache (coinbase BTC data)
+  const TICK_BUFFER_SIZE = 60;
+  const tickBuffer = []; // { price, timestamp }
+  let lastPrice = 0;
+  let lastTickAt = 0;
+
+  // The selected venue, read at construction and again at start(). Null means the
+  // setting is unreadable: no cycle runs, and the other venue is never a fallback.
+  /** @type {import('./price-source').PriceSource | null} */
+  let active = null;
+  /** Why the setting can't be read, while it can't; each new reason is logged once. @type {string | null} */
+  let settingError = null;
+  const readActiveSource = () => {
+    let name = null;
+    let error = null;
+    try {
+      name = getPriceSource();
+      if (name && !priceSources.get(name)) error = `Unknown UpDown price source ${JSON.stringify(name)}`;
+    } catch (err) {
+      error = err.message;
+    }
+    if (error && error !== settingError) {
+      updownLogger.warn(`⚠️ 📊 UpDown price source setting unreadable err=${error}`, { action: 'price-source', error });
+    }
+    settingError = error;
+    const previous = active?.name ?? null;
+    active = (name && priceSources.get(name)) || null;
+    // The last price belongs to the venue that produced it: never show it under another.
+    if (previous && previous !== (active?.name ?? null)) {
+      lastPrice = 0;
+      lastTickAt = 0;
+      tickBuffer.length = 0;
+    }
+  };
+  readActiveSource();
+
+  // Both signal engines read candles through the active source.
   const candleAdapter = {
-    getCandles: (tf) => candleCache.getCandles('coinbase', tf),
+    getCandles: (tf) => active?.getCandles(tf) ?? [],
   };
   const signalEngineFactory = deps.createSignalEngine ?? createSignalEngine;
   const signalEngine = signalEngineFactory(candleAdapter);
@@ -102,29 +154,37 @@ const createUpDownService = (io, deps) => {
     contractFn: () => contract,
     recentTicksFn: () => tickBuffer,
     perpBook,
+    scorecardDir,
+    priceSource: () => active?.name ?? null,
+    isSubstituteLatest: () => active?.isSubstituteLatest() ?? false,
   });
-
-  const TICK_BUFFER_SIZE = 60;
-  const tickBuffer = []; // { price, timestamp }
 
   /** @type {NodeJS.Timeout | null} */
   let signalInterval = null;
   let lastTickEmit = 0;
-  let lastPrice = 0;
-  let lastTickAt = 0;
+  /** @type {Record<string, {price: number, at: number}>} latest tick from each venue, active or not */
+  let lastBySource = {};
   let lastStaleLogAt = 0;
   let lastUnseededLogAt = 0;
+  let lastSourceHoldLogAt = 0;
   let lastSignal = null;
   let lastSignalResult = null;
   let running = false;
   let lifecycleGeneration = 0;
   let startPromise = null;
+  let switching = false;
 
   // State
   let contract = { expiry: null, target: null, stop: null, range: null, direction: null, version: 1 };
   let position = null;
   /** @type {Array<Object>} */
   const signalHistory = [];
+  /**
+   * The venue the persisted paper history was built on: the file's `priceSource`
+   * ('coinbase' for a v1 or unstamped file). Null until a file is loaded or written.
+   * @type {string | null}
+   */
+  let stateSource = null;
 
   /**
    * Load persisted state from disk
@@ -135,6 +195,7 @@ const createUpDownService = (io, deps) => {
     if (Number(saved?.formatVersion) > STATE_FORMAT_VERSION) {
       throw new Error(`UpDown state at ${stateFilePath} was written by a newer build (format v${saved.formatVersion}; this build supports up to v${STATE_FORMAT_VERSION}). Running an older build over newer trading data is not supported — upgrade to the build that wrote it, or restore a backup taken before the upgrade (see UPGRADE.md).`);
     }
+    stateSource = saved ? (saved.priceSource ?? 'coinbase') : null;
     // A reload is a replacement, not a merge: after a restore, fields absent from
     // the restored file must not keep pre-restore in-memory values.
     contract = { expiry: null, target: null, stop: null, range: null, direction: null };
@@ -190,12 +251,35 @@ const createUpDownService = (io, deps) => {
   loadState();
 
   /**
+   * Why the paper history cannot run on the selected source: the setting is
+   * unreadable, or the saved state was built on the other venue. Nothing cycles
+   * and nothing is saved until the setting matches (or the archive-and-switch runs).
+   * @returns {null|'setting-unreadable'|'source-mismatch'}
+   */
+  const getSourceHold = () => {
+    if (!active) return 'setting-unreadable';
+    if (stateSource && stateSource !== active.name) return 'source-mismatch';
+    return null;
+  };
+
+  /** Throw before a state change that could not be saved under the current hold. */
+  const assertStateWritable = () => {
+    const hold = getSourceHold();
+    if (hold) {
+      throw codedError(`UpDown is paused (${hold}): paper history is on ${stateSource ?? 'no source yet'}, the setting says ${active?.name ?? 'unreadable'}. State is not saved until the source is resolved.`, 'UPDOWN_HELD');
+    }
+  };
+
+  /**
    * Persist current state to disk
    */
   const persistState = () => {
+    assertStateWritable();
     const flushSetup = signalEngine.getFlushSetupState?.();
+    const priceSource = /** @type {import('./price-source').PriceSource} */ (active).name;
     writeJSON(stateFilePath, {
       formatVersion: STATE_FORMAT_VERSION,
+      priceSource,
       contract,
       position,
       signalHistory: signalHistory.slice(-MAX_SIGNAL_HISTORY),
@@ -203,6 +287,7 @@ const createUpDownService = (io, deps) => {
       ...(flushSetup ? { flushSetup } : {}),
       perpBook: perpBook.serialize(),
     });
+    stateSource = priceSource;
   };
 
   /**
@@ -251,15 +336,43 @@ const createUpDownService = (io, deps) => {
   };
 
   /**
-   * Handle a price tick from the exchange IPC stream
-   * @param {number} price - Current BTC price
-   * @param {number} timestamp - Tick timestamp (ms)
+   * The other venue's latest tick, for the chart overlay.
+   * @returns {{source: string, price: number, at: number} | null}
    */
-  const handlePriceTick = (price, timestamp) => {
+  const getOverlay = () => {
+    const source = active ? OTHER_SOURCE[active.name] : null;
+    const last = source ? lastBySource[source] : null;
+    return last ? { source, ...last } : null;
+  };
+
+  /**
+   * Why a running service is not cycling, or null when it is.
+   * @param {number} [now]
+   * @returns {null|'stale-price'|'candles-not-seeded'|'setting-unreadable'|'source-mismatch'}
+   */
+  const getPauseReason = (now = Date.now()) => {
+    const hold = getSourceHold();
+    if (hold) return hold;
+    if (!isFreshPrice(lastPrice, lastTickAt, now)) return 'stale-price';
+    if (!active?.isSeeded()) return 'candles-not-seeded';
+    return null;
+  };
+
+  /**
+   * Handle a BTC price tick. Every venue's tick feeds the overlay; only the active
+   * venue's drives the price, the scorecard and the paper book.
+   * @param {number|string} price - Current BTC price
+   * @param {number} timestamp - Tick timestamp (ms)
+   * @param {string} source - 'coinbase' or 'cryptocom'
+   */
+  const handlePriceTick = (price, timestamp, source) => {
     if (!running) return;
+    if (!Object.hasOwn(OTHER_SOURCE, source)) return;
     const numericPrice = Number(price);
     if (!Number.isFinite(numericPrice) || numericPrice <= 0) return;
     const now = Date.now();
+    lastBySource[source] = { price: numericPrice, at: now };
+    if (source !== active?.name) return;
     lastPrice = numericPrice;
     lastTickAt = now;
     const tickTimestamp = Number.isFinite(Number(timestamp)) ? Number(timestamp) : now;
@@ -285,6 +398,8 @@ const createUpDownService = (io, deps) => {
         contract: contract.expiry ? contract : null,
         tickMomentum,
         perp: perpBook.snapshot(numericPrice),
+        priceSource: active.name,
+        overlay: getOverlay(),
       });
     }
   };
@@ -322,14 +437,30 @@ const createUpDownService = (io, deps) => {
    * Run signal computation and emit results
    */
   const runSignalCycle = () => {
-    if (!isFreshPrice(lastPrice, lastTickAt)) {
-      const now = Date.now();
+    const now = Date.now();
+    const pauseReason = getPauseReason(now);
+    if (pauseReason === 'setting-unreadable' || pauseReason === 'source-mismatch') {
+      if (now - lastSourceHoldLogAt >= PRICE_STALE_MS) {
+        lastSourceHoldLogAt = now;
+        updownLogger.warn(`⚠️ 📊 UpDown signal cycle paused — ${pauseReason} stateSource=${stateSource} setting=${active?.name ?? 'unreadable'}`, {
+          action: 'signal-cycle',
+          reason: pauseReason,
+          stateSource,
+          priceSource: active?.name ?? null,
+        });
+      }
+      return;
+    }
+
+    // A stale selected venue pauses: the other venue's ticks are overlay only.
+    if (pauseReason === 'stale-price') {
       if (now - lastStaleLogAt >= PRICE_STALE_MS) {
         lastStaleLogAt = now;
         const age = lastTickAt > 0 ? now - lastTickAt : null;
-        updownLogger.warn(`⚠️ 📊 UpDown signal cycle paused — BTC price feed stale ageMs=${age ?? 'unavailable'}`, {
+        updownLogger.warn(`⚠️ 📊 UpDown signal cycle paused — ${active.label} BTC price stale ageMs=${age ?? 'unavailable'}`, {
           action: 'signal-cycle',
-          reason: 'stale-price',
+          reason: pauseReason,
+          source: active.name,
           ageMs: age,
           staleAfterMs: PRICE_STALE_MS,
         });
@@ -337,16 +468,16 @@ const createUpDownService = (io, deps) => {
       return;
     }
 
-    // The candle cache is memory-only and reseeds after every gateway restart
+    // Both venues' candles are memory-only and reseed after every gateway restart
     // or restore. Scoring empty history reads as NEUTRAL, which would close a
     // restored long and book a trade the market never produced.
-    if (!candleCache.isSeeded('coinbase')) {
-      const now = Date.now();
+    if (pauseReason === 'candles-not-seeded') {
       if (now - lastUnseededLogAt >= PRICE_STALE_MS) {
         lastUnseededLogAt = now;
-        updownLogger.warn('⚠️ 📊 UpDown signal cycle paused — coinbase candle history not seeded yet', {
+        updownLogger.warn(`⚠️ 📊 UpDown signal cycle paused — ${active.label} candle history not seeded yet`, {
           action: 'signal-cycle',
-          reason: 'candles-not-seeded',
+          reason: pauseReason,
+          source: active.name,
         });
       }
       return;
@@ -489,7 +620,7 @@ const createUpDownService = (io, deps) => {
   /**
    * Start the service
    */
-  const start = async () => {
+  const startService = async () => {
     if (running) return startPromise;
     const generation = ++lifecycleGeneration;
     loadState();
@@ -497,19 +628,35 @@ const createUpDownService = (io, deps) => {
     running = true;
     io.to('updown').emit('updown:state', { running });
     lastTickAt = 0;
+    lastBySource = {};
     tickBuffer.length = 0;
+    readActiveSource();
 
-    // Set lastPrice from most recent candle if available
-    const candles1m = candleCache.getCandles('coinbase', '1m');
+    // Set lastPrice from the active source's most recent candle if available
+    const candles1m = active?.getCandles('1m') ?? [];
     if (candles1m.length > 0) {
       lastPrice = candles1m[candles1m.length - 1].close;
+    }
+
+    // A mismatched or unreadable source holds: no sampler, no cycle, no save.
+    // getStatus().pauseReason reports it; the archive-and-switch resolves it.
+    const hold = getSourceHold();
+    if (hold) {
+      updownLogger.warn(`⚠️ 📊 UpDown paused at start reason=${hold} stateSource=${stateSource} setting=${active?.name ?? 'unreadable'}${settingError ? ` err=${settingError}` : ''}`, {
+        action: 'start',
+        reason: hold,
+        stateSource,
+        priceSource: active?.name ?? null,
+        error: settingError,
+      });
+      return null;
     }
 
     // Start scorecard auto-sampling (every 60s) — awaits JSONL history hydration.
     // Uses scorecardSignalEngine (issue #212C), a dedicated instance, so the sampler's
     // reads don't advance the live cycle's crossover-detection memory.
     startPromise = Promise.resolve(scorecard.start(() => {
-      if (!candleCache.isSeeded('coinbase')) return null;
+      if (!active?.isSeeded()) return null;
       const sampled = scorecardSignalEngine.computeSignals(contract.expiry, scorecard.getMetrics());
       const aligned = alignJournalType(sampled, lastSignalResult?.type);
       if (aligned && lastSignalResult) {
@@ -554,6 +701,12 @@ const createUpDownService = (io, deps) => {
     return startPromise;
   };
 
+  /** A switch owns the lifecycle until it restarts on the new source. */
+  const start = async () => {
+    if (switching) throw codedError('A price source switch is running; it restarts UpDown when it finishes', 'UPDOWN_SWITCH_BUSY');
+    return startService();
+  };
+
   /**
    * Stop the service
    */
@@ -567,7 +720,8 @@ const createUpDownService = (io, deps) => {
       signalInterval = null;
     }
     scorecard.stop();
-    persistState();
+    // A source hold never saves: the file keeps the stamp and history it was loaded with.
+    if (!getSourceHold()) persistState();
     updownLogger.info('ℹ️ 📊 UpDown service stopped', { action: 'stop' });
   };
 
@@ -596,19 +750,13 @@ const createUpDownService = (io, deps) => {
       scorecard: scorecard.getMetrics(),
       action: latestSignal?.action || perpBook.actionFor(latestSignal?.type),
       perp: perpSnap,
-      candleCounts: {
-        '1m': candleCache.getCandles('coinbase', '1m').length,
-        '3m': candleCache.getCandles('coinbase', '3m').length,
-        '5m': candleCache.getCandles('coinbase', '5m').length,
-        '10m': candleCache.getCandles('coinbase', '10m').length,
-        '15m': candleCache.getCandles('coinbase', '15m').length,
-        '30m': candleCache.getCandles('coinbase', '30m').length,
-        '1h': candleCache.getCandles('coinbase', '1h').length,
-        '2h': candleCache.getCandles('coinbase', '2h').length,
-        '4h': candleCache.getCandles('coinbase', '4h').length,
-        '1d': candleCache.getCandles('coinbase', '1d').length,
-        '1w': candleCache.getCandles('coinbase', '1w').length,
-      },
+      priceSource: active?.name ?? null,
+      stateSource,
+      settingError,
+      overlay: getOverlay(),
+      pauseReason: running ? getPauseReason(now) : null,
+      substitutesLastHour: active?.substitutesLastHour() ?? 0,
+      candleCounts: Object.fromEntries(CANDLE_COUNT_TIMEFRAMES.map((tf) => [tf, candleAdapter.getCandles(tf).length])),
     };
   };
 
@@ -622,6 +770,7 @@ const createUpDownService = (io, deps) => {
    * @param {string | null} config.direction - 'up' or 'down'
    */
   const setContract = (config) => {
+    assertStateWritable();
     const nextVersion = (contract.version || 0) + 1;
     contract = { ...contract, ...config, version: nextVersion };
     persistState();
@@ -643,6 +792,7 @@ const createUpDownService = (io, deps) => {
    * @param {number} [pos.entryTime] - Entry timestamp
    */
   const setPosition = (pos) => {
+    assertStateWritable();
     position = { ...pos, entryTime: pos.entryTime || Date.now() };
     persistState();
     io.to('updown').emit('updown:changed', { field: 'position' });
@@ -656,9 +806,10 @@ const createUpDownService = (io, deps) => {
 
   /**
    * Get current trade context for enriching trade records
-   * @returns {{contract: Object, position: Object|null, lastPrice: number, latestSignal: Object|null, trendFilter: Object|null, volatility: Object|null}}
+   * @returns {{contract: Object, position: Object|null, lastPrice: number, latestSignal: Object|null, trendFilter: Object|null, volatility: Object|null, priceSource: string|null}}
    */
   const getTradeContext = () => ({
+    priceSource: active?.name ?? null,
     contract: { ...contract },
     position: position ? { ...position } : null,
     lastPrice: isFreshPrice(lastPrice, lastTickAt) ? lastPrice : null,
@@ -675,15 +826,36 @@ const createUpDownService = (io, deps) => {
   });
 
   /**
-   * BTC price at a past moment, from the finest cached timeframe that still
+   * Chart history: one venue's candles and the other venue's closes for the overlay.
+   * The active source, else (setting unreadable) the paper history's stamp, else
+   * Coinbase; `source` says which. The two are never mixed.
+   * @returns {{source: string, candles: Record<string, Array<Object>>, overlay: {source: string, closes: Record<string, Array<{timestamp: number, close: number}>>}}}
+   */
+  const getCandleHistory = () => {
+    const fallback = stateSource && Object.hasOwn(OTHER_SOURCE, stateSource) ? stateSource : 'coinbase';
+    const source = active ?? /** @type {import('./price-source').PriceSource} */ (priceSources.get(fallback));
+    const otherName = OTHER_SOURCE[source.name];
+    const other = /** @type {import('./price-source').PriceSource} */ (priceSources.get(otherName));
+    return {
+      source: source.name,
+      candles: Object.fromEntries(TIMEFRAME_KEYS.map((tf) => [tf, source.getCandles(tf)])),
+      overlay: {
+        source: otherName,
+        closes: Object.fromEntries(TIMEFRAME_KEYS.map((tf) => [tf, other.getCandles(tf).map(({ timestamp, close }) => ({ timestamp, close }))])),
+      },
+    };
+  };
+
+  /**
+   * BTC price at a past moment on the active source, from the finest cached timeframe that still
    * covers it (1m ≈ 3h, 1h ≈ 9 days). Null when no buffer reaches back.
    * @param {number} ts - epoch ms
    * @returns {number|null}
    */
   const getPriceAt = (ts) => {
     if (!Number.isFinite(ts)) return null;
-    for (const [tf, intervalMs] of [['1m', 60_000], ['5m', 300_000], ['15m', 900_000], ['1h', 3_600_000]]) {
-      const candle = candleCache.getCandles('coinbase', tf).find(c => ts >= c.timestamp && ts < c.timestamp + intervalMs);
+    for (const [tf, intervalMs] of /** @type {Array<[string, number]>} */ ([['1m', 60_000], ['5m', 300_000], ['15m', 900_000], ['1h', 3_600_000]])) {
+      const candle = candleAdapter.getCandles(tf).find(c => ts >= c.timestamp && ts < c.timestamp + intervalMs);
       if (candle) return candle.close;
     }
     // The forming minute is not in any completed buffer yet.
@@ -696,10 +868,96 @@ const createUpDownService = (io, deps) => {
    * Clear current position
    */
   const clearPosition = () => {
+    assertStateWritable();
     position = null;
     persistState();
     io.to('updown').emit('updown:changed', { field: 'position' });
     updownLogger.info('ℹ️ 📊 UpDown position cleared', { action: 'clear-position' });
+  };
+
+  /** The updown-state.json sections a switch archives and clears. */
+  const paperSections = () => ({
+    signalHistory: signalHistory.slice(),
+    stability: signalEngine.getStabilityState(),
+    flushSetup: signalEngine.getFlushSetupState?.() ?? null,
+    perpBook: perpBook.serialize(),
+  });
+
+  /** Start the paper history over; the contract and position are the operator's and stay. */
+  const clearPaperHistory = () => {
+    signalHistory.length = 0;
+    for (const engine of [signalEngine, scorecardSignalEngine]) {
+      engine.setStabilityState?.({});
+      engine.setFlushSetupState?.({});
+    }
+    perpBook.hydrate({});
+    lastSignal = null;
+    lastSignalResult = null;
+    scorecard.resetHistory?.();
+    signalEngine.setIndicatorWeights({ ...INDICATOR_WEIGHTS });
+    scorecardSignalEngine.setIndicatorWeights({ ...INDICATOR_WEIGHTS });
+  };
+
+  /**
+   * Move UpDown to another price source in-process. The paper history built on the
+   * stamped source (or the current one when nothing is stamped) is archived first,
+   * then cleared, and the cycle restarts on `to`. A held mismatch resolves the same
+   * way; resolving it back to the stamped source archives nothing. Any failure
+   * before the setting is saved restarts the old source with nothing cleared.
+   * @param {string} to
+   * @returns {Promise<{archiveDir: string | null, summary: Object | null}>}
+   */
+  const switchPriceSource = async (to) => {
+    if (!priceSources.get(to)) {
+      throw codedError(`Unknown UpDown price source ${JSON.stringify(to)}; expected one of ${Object.keys(OTHER_SOURCE).join(', ')}`, 'UPDOWN_UNKNOWN_SOURCE');
+    }
+    const from = stateSource ?? active?.name ?? null;
+    if (to === active?.name && (from === null || from === to)) {
+      throw codedError(`UpDown already prices from ${to}`, 'UPDOWN_SAME_SOURCE');
+    }
+    if (switching) throw codedError('A price source switch is already running', 'UPDOWN_SWITCH_BUSY');
+    if (isMaintenanceActive()) {
+      throw codedError('A gateway backup or restore is running; switch the price source when it finishes', 'UPDOWN_MAINTENANCE');
+    }
+    if (typeof setPriceSource !== 'function') throw new Error('UpDown price source setting cannot be saved');
+    switching = true;
+    const wasRunning = running;
+    const restart = () => Promise.resolve(startService()).catch((err) => {
+      updownLogger.error(`❌ 📊 UpDown restart after price source switch failed err=${err.message}`, { action: 'switch-source', error: err.message });
+    });
+    try {
+      if (running) stop();
+      /** @type {{archiveDir: string | null, summary: Object | null}} */
+      let archived = { archiveDir: null, summary: null };
+      try {
+        if (from && from !== to) {
+          // Let appends already in flight land in the journal being archived.
+          await drainPendingWrites(JOURNAL_DRAIN_MS, (entry) => entry.label === JOURNAL_WRITE_LABEL);
+          archived = await archiveAndReset({ from, to, DATA_DIR, state: paperSections(), scorecardDir, now: Date.now() });
+        }
+        setPriceSource(to);
+      } catch (err) {
+        updownLogger.error(`❌ 📊 UpDown price source switch failed from=${from} to=${to} err=${err.message}`, { action: 'switch-source', from, to, error: err.message, code: err.code });
+        if (wasRunning) await restart();
+        throw err;
+      }
+      if (archived.archiveDir) clearPaperHistory();
+      readActiveSource();
+      if (active?.name !== to) {
+        if (wasRunning) await restart();
+        throw new Error(`UpDown price source saved as ${to} but reads back as ${active?.name ?? 'unreadable'}`);
+      }
+      stateSource = to;
+      persistState();
+      updownLogger.info(`ℹ️ 📊 UpDown price source switched from=${from} to=${to} archive=${archived.archiveDir ?? 'none'}`, {
+        action: 'switch-source', from, to, archiveDir: archived.archiveDir,
+      });
+      if (wasRunning) await restart();
+      io.to('updown').emit('updown:changed', { field: 'priceSource' });
+      return archived;
+    } finally {
+      switching = false;
+    }
   };
 
   return {
@@ -711,8 +969,10 @@ const createUpDownService = (io, deps) => {
     setContract,
     setPosition,
     clearPosition,
+    switchPriceSource,
     getTradeContext,
     getPriceAt,
+    getCandleHistory,
   };
 };
 

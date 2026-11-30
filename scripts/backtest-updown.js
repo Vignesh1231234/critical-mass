@@ -492,6 +492,7 @@ async function main() {
   const fetchFromMs = evalStartMs - WARMUP_DAYS * 86_400_000
 
   console.log('=== UpDown Perp Long Backtest ===')
+  console.log('  Price source: Coinbase BTC-USD')
   console.log(`  Period: ${new Date(evalStartMs).toISOString().slice(0, 10)} to ${new Date(evalEndMs).toISOString().slice(0, 10)} (${EVAL_DAYS} days)`)
   console.log(`  Warmup: ${WARMUP_DAYS} days | Size: ${PERP_CONTRACT_SIZE_BTC} BTC per contract`)
   console.log('')
@@ -531,6 +532,7 @@ async function main() {
   // 5. Output results
   const evalCandleCount = candles1m.filter(c => c.timestamp >= evalStartMs).length
   console.log('\n=== UpDown Perp Long Backtest Results ===')
+  console.log('  Price source: Coinbase BTC-USD')
   console.log(`  NOTE: ${PERP_CONTRACT_SIZE_BTC} BTC per Open/Add contract, flatten on Close. Zero fees/funding/spread.`)
   console.log('  BASELINE ONLY: excludes live adaptive-weight training and tick-momentum adjustments.')
   console.log(`  Period: ${new Date(evalStartMs).toISOString().slice(0, 10)} to ${new Date(evalEndMs).toISOString().slice(0, 10)} (${EVAL_DAYS} days)`)

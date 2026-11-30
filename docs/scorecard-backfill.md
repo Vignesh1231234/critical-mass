@@ -5,6 +5,12 @@ for a dry run. It computes and validates replay records and existing daily
 history without writing anything. Add `--apply` to explicitly publish them.
 `--step 5` controls minutes between predictions.
 
+The replay reads Coinbase candle caches, so `--apply` refuses (exit 1) unless
+`global.updown.priceSource` is `coinbase`; a dry run is never blocked. Every
+record it publishes carries `priceSource: 'coinbase'`. After a switch to
+Crypto.com the scorecard directory is archived and starts empty, so a replay
+would mix venues and is not allowed.
+
 Adaptive weights learn from directional indicator scores at matching horizons
 even when the composite signal skips the trade. The live windows are 1m, 5m,
 15m and 1h. The replay uses 5m, 15m and 1h because its source file has 5m

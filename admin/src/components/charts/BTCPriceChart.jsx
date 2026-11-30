@@ -116,6 +116,11 @@ function IndicatorSubChart({ kind, data, timeframe }) {
  *
  * @param {Array<{dataKey: string, stroke: string, label: string}>} [props.exchangeLines]
  * @param {Object} [props.exchangeTickData] - {coinbase: price, gemini: price, cryptocom: price}
+ * @param {{label: string, stroke: string, closes?: Array<{timestamp: number, close: number}>, livePrice?: number}} [props.overlay]
+ *   - another venue drawn as a thin line: each bucket takes the last close inside it (the history's
+ *   overlayCloses, then `closes`), and the forming bucket takes `livePrice`
+ * @param {string} [props.historyUrl] - candle history endpoint (see useCandleData)
+ * @param {string} [props.expectedSource] - the venue the history must come from (see useCandleData)
  *
  * @param {Array<string>} [props.subCharts] - ['rsi', 'stochastic', 'macd']
  *
@@ -143,6 +148,9 @@ function BTCPriceChart({
 
   exchangeLines = EMPTY_ARRAY,
   exchangeTickData,
+  overlay,
+  historyUrl,
+  expectedSource,
 
   subCharts = EMPTY_ARRAY,
 
@@ -160,18 +168,18 @@ function BTCPriceChart({
   const isIntervalMode = !!defaultInterval
   const hookOptions = useMemo(() => {
     if (defaultInterval) {
-      return { defaultInterval, defaultRange, signalAnnotations, maxBucketsOverride, subscribeTicks }
+      return { defaultInterval, defaultRange, signalAnnotations, maxBucketsOverride, subscribeTicks, historyUrl, expectedSource }
     }
-    return { views: customViews || DEFAULT_VIEWS, defaultView, signalAnnotations, maxBucketsOverride, subscribeTicks }
-  }, [defaultInterval, defaultRange, customViews, defaultView, signalAnnotations, maxBucketsOverride, subscribeTicks])
+    return { views: customViews || DEFAULT_VIEWS, defaultView, signalAnnotations, maxBucketsOverride, subscribeTicks, historyUrl, expectedSource }
+  }, [defaultInterval, defaultRange, customViews, defaultView, signalAnnotations, maxBucketsOverride, subscribeTicks, historyUrl, expectedSource])
 
   const {
-    chartData, view, setView, isLoading, error, retry, viewConfig, views,
+    chartData, overlayCloses, view, setView, isLoading, error, retry, viewConfig, views,
     interval, setInterval, timeRange, setTimeRange, availableRanges,
   } = useCandleData(exchange, tickPrice, tickTimestamp, hookOptions)
 
   const viewKeys = useMemo(() => Object.keys(views), [views])
-  const { indicatorTf } = viewConfig
+  const { indicatorTf, bucketMs } = viewConfig
 
   // Merge exchange tick data into the most recent chart data point
   const enrichedData = useMemo(() => {
@@ -189,8 +197,24 @@ function BTCPriceChart({
     return data
   }, [chartData, exchangeTickData, exchangeLines])
 
+  // The other venue per bucket: its last close inside the bucket, and the live price on the forming one.
+  const overlayByBucket = useMemo(() => {
+    if (!overlay) return null
+    const byBucket = new Map()
+    for (const closes of [overlayCloses, overlay.closes]) {
+      for (const { timestamp, close } of closes ?? EMPTY_ARRAY) {
+        if (close > 0) byBucket.set(Math.floor(timestamp / bucketMs) * bucketMs, close)
+      }
+    }
+    return byBucket
+  }, [overlay, overlayCloses, bucketMs])
+
   // A unique category keeps repeated time labels (e.g. across days) aligned.
-  const displayData = useMemo(() => enrichedData.map((point, chartIndex) => ({ ...point, chartIndex })), [enrichedData])
+  const displayData = useMemo(() => enrichedData.map((point, chartIndex) => {
+    if (!overlayByBucket) return { ...point, chartIndex }
+    const live = chartIndex === enrichedData.length - 1 && overlay.livePrice > 0 ? overlay.livePrice : null
+    return { ...point, chartIndex, overlayPrice: live ?? overlayByBucket.get(point.time) ?? null }
+  }), [enrichedData, overlayByBucket, overlay])
 
   const showBollinger = overlays.includes('bollinger')
   const showVwap = overlays.includes('vwap')
@@ -228,6 +252,7 @@ function BTCPriceChart({
       for (const line of exchangeLines) {
         if (d[line.dataKey] > 0) overlayVals.push(d[line.dataKey])
       }
+      if (d.overlayPrice > 0) overlayVals.push(d.overlayPrice)
     }
     for (const ref of referenceLines) {
       if (ref.y > 0) coreVals.push(ref.y)
@@ -281,13 +306,14 @@ function BTCPriceChart({
   const mainTooltip = useMemo(() => {
     const labels = { ...SERIES_LABELS }
     for (const line of exchangeLines) labels[line.dataKey] = line.label
+    if (overlay) labels.overlayPrice = overlay.label
     return {
       labelFormatter: index => displayData[index]?.label ?? '',
       contentStyle: BTC_TOOLTIP_STYLE,
       labelStyle: { color: '#9ca3af' },
       formatter: (value, name) => (value == null || value <= 0 ? [null, null] : [formatBTCPrice(value), labels[name] || name]),
     }
-  }, [displayData, exchangeLines])
+  }, [displayData, exchangeLines, overlay])
 
   // Overlays first, then exchange lines; the price line is transparent under Heikin Ashi
   // candles so it still feeds the tooltip.
@@ -296,8 +322,9 @@ function BTCPriceChart({
     ...(showBollinger ? BOLLINGER_SERIES : []),
     ...(showVwap ? [VWAP_SERIES] : []),
     ...exchangeLines.map(line => ({ dataKey: line.dataKey, stroke: line.stroke, strokeWidth: 1.5, connectNulls: true })),
+    ...(overlay ? [{ dataKey: 'overlayPrice', stroke: overlay.stroke, strokeWidth: 1, connectNulls: true }] : []),
     { dataKey: 'price', stroke: isHA ? 'transparent' : '#3b82f6', strokeWidth: isHA ? 1 : 2 },
-  ], [showAtomoku, showBollinger, showVwap, exchangeLines, isHA])
+  ], [showAtomoku, showBollinger, showVwap, exchangeLines, overlay, isHA])
 
   // Target, stop, strike, entry, SMA... lines.
   const mainReferenceLines = useMemo(() => referenceLines.map(ref => ({

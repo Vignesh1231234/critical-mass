@@ -1,9 +1,10 @@
 // @ts-check
 /**
  * Keyless BTC market feed for the gateway: 1s bars from Coinbase BTC-USD trades
- * and the Crypto.com BTC index. Public data only, independent of which funds are
- * open. It places no orders; the Up dip paper books read the index through
- * subscribeIndex.
+ * and the Crypto.com BTC index, plus the Crypto.com BTC_USD trade stream. Public
+ * data only, independent of which funds are open. It places no orders; the Up dip
+ * paper books read the index through subscribeIndex and trades through
+ * subscribeTrades.
  */
 
 const path = require('path');
@@ -13,6 +14,8 @@ const { createSecondBars } = require('./second-bars');
 const { createIndexSeries } = require('./index-series');
 const indexClient = require('./index-client');
 const indexHistory = require('./index-history');
+const secondRecorder = require('./second-recorder');
+const tradeClient = require('./trade-client');
 
 const ROOM = 'btc-feed';
 const EMIT_INTERVAL_MS = 250;
@@ -23,28 +26,45 @@ const MIN_RECREATE_MS = 60_000;
 const DROPPED_WARN_COUNT = 50;
 /** Drops this soon after connect are the replayed snapshot, not a clock problem. */
 const SNAPSHOT_GRACE_MS = 5_000;
+/** How long a trade-source outage stays queryable through getTradeCoverage. */
+const TRADE_OUTAGE_KEEP_MS = 3_600_000;
+const SECOND_MS = 1000;
+/** A Crypto.com trade older than this on arrival (a replayed snapshot row) is not a price for this second. */
+const STALE_TRADE_MS = 2_000;
+const PRUNE_INTERVAL_MS = 86_400_000;
 
 /**
  * @param {{to: (room: string) => {emit: (event: string, payload: any) => void}}} io - realtime bus
- * @param {{DATA_DIR: string, now?: () => number, createTradeFeed?: Function, createIndexClient?: Function, createIndexHistory?: Function, logger?: any}} deps
+ * @param {{DATA_DIR: string, now?: () => number, createTradeFeed?: Function, createIndexClient?: Function, createTradeClient?: Function, createIndexHistory?: Function, createSecondRecorder?: Function, logger?: any}} deps
  */
 const createBtcFeedService = (io, {
   DATA_DIR,
   now = Date.now,
   createTradeFeed = createWebSocketFeed,
   createIndexClient = indexClient.createIndexClient,
+  createTradeClient = tradeClient.createTradeClient,
   createIndexHistory = indexHistory.createIndexHistory,
+  createSecondRecorder = secondRecorder.createSecondRecorder,
   logger = createContextLogger({ module: 'btc-feed' }),
 }) => {
   const bars = createSecondBars({ now });
   const index = createIndexSeries({ now });
   const history = createIndexHistory({ dir: path.join(DATA_DIR, 'btc-feed'), logger });
+  const seconds = createSecondRecorder({ dir: path.join(DATA_DIR, 'btc-feed'), logger, now });
   let running = false;
   let statusChanged = false;
   /** @type {NodeJS.Timeout[]} */
   let timers = [];
   /** @type {Set<(sample: {value: number, timestamp: number}) => void>} */
   const indexSubscribers = new Set();
+  /** @type {Set<(trade: {price: number, qty: number, side: 'buy'|'sell', timestamp: number, id: string}) => void>} */
+  const tradeSubscribers = new Set();
+  let lastTradePrice;
+  let lastTradeAt = null;
+  /** Exchange time of the newest trade seen: a frame can list trades newest first, so later rows can be older. */
+  let newestTradeTimestamp = -Infinity;
+  /** Spans the trade source was not connected, newest last; `to` is null while still down. */
+  const tradeOutages = [{ from: -Infinity, to: /** @type {number | null} */ (null) }];
   let connectedAt = 0;
   let droppedSinceConnect = 0;
   let acceptedSinceConnect = false;
@@ -107,6 +127,7 @@ const createBtcFeedService = (io, {
     const result = bars.addTrade(trade);
     if (result === 'accepted') {
       acceptedSinceConnect = true;
+      noteAccepted('coinbase', bars.getLastPrice());
       return;
     }
     if (acceptedSinceConnect || now() - connectedAt < SNAPSHOT_GRACE_MS || ++droppedSinceConnect !== DROPPED_WARN_COUNT) return;
@@ -115,6 +136,7 @@ const createBtcFeedService = (io, {
 
   const handleIndex = (sample) => {
     if (!index.add(sample)) return;
+    noteAccepted('index', sample.value);
     try {
       history.add(sample);
     } catch (err) {
@@ -127,6 +149,33 @@ const createBtcFeedService = (io, {
         logger.warn(`⚠️ [btc-feed] Index subscriber failed: ${err.message}`, { error: err.message });
       }
     }
+  };
+
+  const handleCryptoTrade = (trade) => {
+    if (trade.timestamp >= newestTradeTimestamp) {
+      newestTradeTimestamp = trade.timestamp;
+      lastTradePrice = trade.price;
+      lastTradeAt = now();
+      if (now() - trade.timestamp <= STALE_TRADE_MS) noteAccepted('btcUsd', trade.price);
+    }
+    closeTradeOutage();
+    for (const notify of tradeSubscribers) {
+      try {
+        notify(trade);
+      } catch (err) {
+        logger.warn(`⚠️ [btc-feed] Trade subscriber failed: ${err.message}`, { error: err.message });
+      }
+    }
+  };
+
+  /** Backdated to the last trade: a silent stretch before a disconnect or stall is not proven covered. */
+  const openTradeOutage = () => {
+    if (tradeOutages[tradeOutages.length - 1].to !== null) tradeOutages.push({ from: Math.min(now(), lastTradeAt ?? now()), to: null });
+  };
+  const closeTradeOutage = () => {
+    const last = tradeOutages[tradeOutages.length - 1];
+    if (last.to === null) last.to = now();
+    while (tradeOutages.length > 1 && /** @type {number} */ (tradeOutages[0].to) < now() - TRADE_OUTAGE_KEEP_MS) tradeOutages.shift();
   };
 
   const coinbase = createSource({
@@ -148,9 +197,16 @@ const createBtcFeedService = (io, {
     onDisconnect: () => {},
     getLastEventAt: index.getLastAcceptedAt,
   });
-  const sources = [coinbase, indexSource];
+  const tradeSource = createSource({
+    name: 'Crypto.com trades',
+    build: (guard, callbacks) => createTradeClient({ onTrade: guard(handleCryptoTrade), ...callbacks }),
+    onConnect: () => {}, // an open socket is not a subscribed one: the first trade ends the outage
+    onDisconnect: openTradeOutage,
+    getLastEventAt: () => lastTradeAt,
+  });
+  const sources = [coinbase, indexSource, tradeSource];
 
-  const getStatus = () => ({ running, now: now(), coinbase: coinbase.getStatus(), index: indexSource.getStatus() });
+  const getStatus = () => ({ running, now: now(), coinbase: coinbase.getStatus(), index: indexSource.getStatus(), trades: tradeSource.getStatus() });
 
   const emitChanges = () => {
     const changedBars = bars.drainChanged();
@@ -164,6 +220,34 @@ const createBtcFeedService = (io, {
     }
   };
 
+  /** Open seconds, keyed by second start: the last value each source accepted within it. */
+  const openSeconds = new Map();
+  /** @param {'coinbase' | 'index' | 'btcUsd'} source */
+  const noteAccepted = (source, value) => {
+    const t = Math.floor(now() / SECOND_MS) * SECOND_MS;
+    const slot = openSeconds.get(t) ?? { t, coinbase: null, index: null, btcUsd: null };
+    slot[source] = value;
+    openSeconds.set(t, slot);
+  };
+
+  /** Write every second that is fully past, oldest first; the timer may fire late without moving a value. */
+  const flushSeconds = () => {
+    const at = now();
+    for (const slot of [...openSeconds.values()].sort((x, y) => x.t - y.t)) {
+      if (slot.t + SECOND_MS > at) break;
+      openSeconds.delete(slot.t);
+      try {
+        seconds.record(slot);
+      } catch (err) {
+        logger.warn(`⚠️ [btc-feed] Second recorder rejected a row: ${err.message}`, { error: err.message });
+      }
+    }
+  };
+
+  const prune = () => {
+    seconds.prune().catch((err) => logger.warn(`⚠️ [btc-feed] Second record prune failed: ${err.message}`, { error: err.message }));
+  };
+
   const start = () => {
     if (running) return;
     running = true;
@@ -171,7 +255,10 @@ const createBtcFeedService = (io, {
     timers = [
       setInterval(emitChanges, EMIT_INTERVAL_MS),
       setInterval(() => { for (const source of sources) source.check(); }, WATCHDOG_INTERVAL_MS),
+      setInterval(flushSeconds, SECOND_MS),
+      setInterval(prune, PRUNE_INTERVAL_MS),
     ];
+    prune();
     for (const timer of timers) timer.unref?.();
   };
 
@@ -192,12 +279,25 @@ const createBtcFeedService = (io, {
     return () => { indexSubscribers.delete(fn); };
   };
 
+  /** Crypto.com BTC_USD trades as they arrive, unfiltered. @returns {() => void} unsubscribe */
+  const subscribeTrades = (fn) => {
+    tradeSubscribers.add(fn);
+    return () => { tradeSubscribers.delete(fn); };
+  };
+
+  /** True only if trades were flowing (first trade seen after connect, no disconnect or stall) for the whole minute starting at `minuteStart`. */
+  const getTradeCoverage = (minuteStart) => {
+    const end = minuteStart + 60_000;
+    return !tradeOutages.some((o) => o.from < end && (o.to === null || o.to > minuteStart));
+  };
+
   const latest = (value, at) => (value === undefined || at === null ? null : { value, at });
 
   /** The last accepted price of each source and when it arrived, however old. */
   const getLatest = () => ({
     coinbase: latest(bars.getLastPrice(), bars.getLastAcceptedAt()),
     index: latest(index.getLastValue(), index.getLastAcceptedAt()),
+    btcUsd: latest(lastTradePrice, lastTradeAt),
   });
 
   /**
@@ -210,7 +310,7 @@ const createBtcFeedService = (io, {
     return { low: Math.min(...seconds.map((b) => b.low)), high: Math.max(...seconds.map((b) => b.high)), complete: seconds.length === 60 };
   };
 
-  return { start, stop, getStatus, getWindow, subscribeIndex, getLatest, getCoinbaseMinute, pauseHistory: () => history.pause(), resumeHistory: () => history.resume() };
+  return { start, stop, getStatus, getWindow, subscribeIndex, subscribeTrades, getTradeCoverage, getLatest, getCoinbaseMinute, pauseHistory: () => history.pause(), resumeHistory: () => history.resume(), pauseSeconds: () => seconds.pause(), resumeSeconds: () => seconds.resume() };
 };
 
 module.exports = { createBtcFeedService };

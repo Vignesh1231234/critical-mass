@@ -57,6 +57,7 @@ const runStartBlock = ({ stopping = false, host, allowRemote = true } = {}) => {
     arbitrageService: { start: recorder('arbitrage.start') },
     btcFeedService: { start: recorder('btcFeed.start') },
     upDipCandles: { start: recorder('upDipCandles.start') },
+    cryptocomCandles: { start: recorder('cryptocomCandles.start') },
     upDipPaper: { start: recorder('upDipPaper.start') },
     upDipShadow: { start: recorder('upDipShadow.start') },
     rescheduleBackupTimer: recorder('rescheduleBackupTimer'),
@@ -83,7 +84,7 @@ describe('gateway startup order', () => {
     await settle();
     assert.deepEqual(exits, []);
     assert.equal(started[0], 'notifier.start', 'the notifier subscribes before any producer can emit');
-    for (const name of ['ipc.connect:coinbase', 'ipc.connect:gemini', 'candleCache.seedAll', 'updown.start', 'sentinel.start', 'arbitrage.start', 'btcFeed.start', 'upDipCandles.start',
+    for (const name of ['ipc.connect:coinbase', 'ipc.connect:gemini', 'candleCache.seedAll', 'updown.start', 'sentinel.start', 'arbitrage.start', 'btcFeed.start', 'upDipCandles.start', 'cryptocomCandles.start',
       'upDipPaper.start', 'upDipShadow.start', 'rescheduleBackupTimer', 'interval:30000', 'checkAndRunIntervalTrade']) {
       assert.ok(started.includes(name), `${name} starts after the bind`);
     }

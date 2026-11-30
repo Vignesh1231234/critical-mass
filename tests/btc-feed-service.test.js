@@ -16,6 +16,7 @@ const setup = (t, over = {}) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: T0 });
   const trades = [];
   const indexes = [];
+  const tradeClients = [];
   const factory = (list) => (...args) => {
     const callbacks = args[args.length - 1];
     const instance = { args, callbacks, connects: 0, disconnects: 0, connect: () => { instance.connects++; }, disconnect: () => { instance.disconnects++; } };
@@ -27,15 +28,24 @@ const setup = (t, over = {}) => {
   const historySamples = [];
   const historyDirs = [];
   const historyCalls = [];
+  const secondRows = [];
+  const secondCalls = [];
   const io = { to: (room) => ({ emit: (event, payload) => emitted.push({ room, event, payload }) }) };
   const service = createBtcFeedService(over.io || io, {
     DATA_DIR: '/data-root',
     createTradeFeed: factory(trades),
     createIndexClient: factory(indexes),
+    createTradeClient: factory(tradeClients),
     createIndexHistory: ({ dir }) => {
       historyDirs.push(dir);
       return { add: (s) => historySamples.push(s), pause: async () => { historyCalls.push('pause'); }, resume: () => { historyCalls.push('resume'); } };
     },
+    createSecondRecorder: () => ({
+      record: (row) => secondRows.push(row),
+      pause: async () => { secondCalls.push('pause'); },
+      resume: () => { secondCalls.push('resume'); },
+      prune: async () => { secondCalls.push('prune'); return 0; },
+    }),
     logger: { info: () => {}, warn: (m) => logs.warn.push(m), error: (m) => logs.error.push(m) },
     ...over.deps,
   });
@@ -43,17 +53,20 @@ const setup = (t, over = {}) => {
   let id = 1;
   const trade = (feed, { side = 'buy', price = 100, size = 1, timestamp = Date.now(), tradeId = String(id++) } = {}) =>
     feed.callbacks.onTrade({ tradeId, price, size, side, timestamp });
+  const cryptoTrade = (client, { price = 100, qty = 1, side = 'buy', timestamp = Date.now(), tradeId = `c${id++}` } = {}) =>
+    client.callbacks.onTrade({ price, qty, side, timestamp, id: tradeId });
   const index = (client, value = 100, timestamp = Date.now()) => client.callbacks.onValue({ value, timestamp });
   /** Start, connect both sources and move to the first accepted second. */
   const live = () => {
     service.start();
     trades[0].callbacks.onConnect();
     indexes[0].callbacks.onConnect();
+    tradeClients[0].callbacks.onConnect();
     t.mock.timers.tick(1000);
     emitted.length = 0;
   };
   const tick = (ms) => t.mock.timers.tick(ms);
-  return { service, trades, indexes, emitted, logs, historySamples, historyDirs, historyCalls, trade, index, live, tick };
+  return { service, trades, indexes, tradeClients, cryptoTrade, emitted, logs, historySamples, historyDirs, historyCalls, secondRows, secondCalls, trade, index, live, tick };
 };
 
 describe('BTC feed sources', () => {
@@ -154,12 +167,12 @@ describe('BTC feed consumers', () => {
 
   it('reports the latest accepted price of each source', (t) => {
     const { service, trades, indexes, trade, index, live, tick } = setup(t);
-    assert.deepEqual(service.getLatest(), { coinbase: null, index: null });
+    assert.deepEqual(service.getLatest(), { coinbase: null, index: null, btcUsd: null });
     live();
     trade(trades[0], { price: 101 });
     index(indexes[0], 99);
     tick(400);
-    assert.deepEqual(service.getLatest(), { coinbase: { value: 101, at: T0 + 1000 }, index: { value: 99, at: T0 + 1000 } });
+    assert.deepEqual(service.getLatest(), { coinbase: { value: 101, at: T0 + 1000 }, index: { value: 99, at: T0 + 1000 }, btcUsd: null });
   });
 
   it('keeps reporting the age of an old price rather than forgetting it', (t) => {
@@ -168,6 +181,154 @@ describe('BTC feed consumers', () => {
     trade(trades[0], { price: 101 });
     tick(120_000);
     assert.deepEqual(service.getLatest().coinbase, { value: 101, at: T0 + 1000 });
+  });
+});
+
+describe('BTC feed Crypto.com trades', () => {
+  it('subscribeTrades receives accepted trades unchanged, until unsubscribed', (t) => {
+    const { service, tradeClients, cryptoTrade, live } = setup(t);
+    const seen = [];
+    const unsubscribe = service.subscribeTrades((trade) => seen.push(trade));
+    live();
+    cryptoTrade(tradeClients[0], { price: 61000, qty: 0.5, side: 'sell', timestamp: 123, tradeId: 'a' });
+    assert.deepEqual(seen, [{ price: 61000, qty: 0.5, side: 'sell', timestamp: 123, id: 'a' }]);
+    unsubscribe();
+    cryptoTrade(tradeClients[0]);
+    assert.equal(seen.length, 1);
+  });
+
+  it('contains a trade subscriber that throws', (t) => {
+    const { service, tradeClients, cryptoTrade, live, logs } = setup(t);
+    const seen = [];
+    service.subscribeTrades(() => { throw new Error('consumer bug'); });
+    service.subscribeTrades((trade) => seen.push(trade.price));
+    live();
+    cryptoTrade(tradeClients[0], { price: 5 });
+    assert.deepEqual(seen, [5]);
+    assert.match(logs.warn[0], /consumer bug/);
+  });
+
+  it('getLatest reports btcUsd and getStatus reports trades', (t) => {
+    const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
+    live();
+    cryptoTrade(tradeClients[0], { price: 61234.5 });
+    tick(400);
+    assert.deepEqual(service.getLatest().btcUsd, { value: 61234.5, at: T0 + 1000 });
+    assert.deepEqual(service.getStatus().trades, { connected: true, lastEventAt: T0 + 1000 });
+  });
+
+  it('a snapshot frame listed newest first records the newest price', (t) => {
+    const { service, tradeClients, cryptoTrade, secondRows, live, tick } = setup(t);
+    live();
+    secondRows.length = 0;
+    const at = Date.now();
+    cryptoTrade(tradeClients[0], { price: 103, timestamp: at - 200 }); // newest first, as Crypto.com sends them
+    cryptoTrade(tradeClients[0], { price: 102, timestamp: at - 5_000 });
+    cryptoTrade(tradeClients[0], { price: 101, timestamp: at - 40_000 });
+    assert.deepEqual(service.getLatest().btcUsd, { value: 103, at });
+    tick(1000);
+    assert.deepEqual(secondRows.map((r) => r.btcUsd), [103]);
+  });
+
+  it('an older trade arriving after a newer one does not move the last price', (t) => {
+    const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
+    live();
+    cryptoTrade(tradeClients[0], { price: 200, timestamp: Date.now() });
+    const at = Date.now();
+    tick(500);
+    cryptoTrade(tradeClients[0], { price: 150, timestamp: at - 1_000 });
+    assert.deepEqual(service.getLatest().btcUsd, { value: 200, at });
+    cryptoTrade(tradeClients[0], { price: 210, timestamp: at });
+    assert.equal(service.getLatest().btcUsd?.value, 210, 'a trade at the same exchange time still advances');
+  });
+
+  it('a trade more than 2s old is not written to the second file', (t) => {
+    const { service, tradeClients, cryptoTrade, secondRows, live, tick } = setup(t);
+    live();
+    secondRows.length = 0;
+    cryptoTrade(tradeClients[0], { price: 90, timestamp: Date.now() - 2_001 }); // the newest seen, but stale
+    assert.equal(service.getLatest().btcUsd?.value, 90);
+    tick(1000);
+    assert.deepEqual(secondRows.map((r) => r.btcUsd), [], 'no row carries the stale price');
+    cryptoTrade(tradeClients[0], { price: 91, timestamp: Date.now() - 2_000 });
+    tick(1000);
+    assert.deepEqual(secondRows.map((r) => r.btcUsd), [91]);
+  });
+
+  it('coverage is true only for a minute the source was connected for throughout', (t) => {
+    const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
+    const start = Math.ceil((T0 + 1000) / 60_000) * 60_000;
+    live();
+    cryptoTrade(tradeClients[0]);
+    assert.equal(service.getTradeCoverage(start), true, 'trades flowing since before the minute');
+    assert.equal(service.getTradeCoverage(start - 120_000), false, 'not connected yet then');
+    for (let s = 0; s < 150; s++) { cryptoTrade(tradeClients[0]); tick(1000); }
+    assert.equal(service.getTradeCoverage(start), true);
+    tradeClients[0].callbacks.onDisconnect();
+    tick(2000);
+    tradeClients[0].callbacks.onConnect();
+    cryptoTrade(tradeClients[0]);
+    const disconnectedMinute = Math.floor((Date.now() - 2000) / 60_000) * 60_000;
+    assert.equal(service.getTradeCoverage(disconnectedMinute), false);
+    assert.equal(service.getTradeCoverage(disconnectedMinute + 60_000), true);
+    assert.equal(service.getTradeCoverage(start), true, 'earlier minutes are unaffected');
+  });
+
+  it('a minute starting within the subscribe delay after connect is not covered', (t) => {
+    const { service, tradeClients, cryptoTrade, tick } = setup(t);
+    service.start();
+    const start = Math.ceil((Date.now() + 1000) / 60_000) * 60_000;
+    tick(start - 500 - Date.now()); // the silent source may have been recreated meanwhile
+    const client = tradeClients[tradeClients.length - 1];
+    client.callbacks.onConnect(); // socket open, subscribe frame not sent yet
+    tick(500);
+    assert.equal(service.getTradeCoverage(start), false, 'connected but nothing delivered');
+    tick(700);
+    cryptoTrade(client);
+    assert.equal(service.getTradeCoverage(start), false, 'first trade came after the minute began');
+    assert.equal(service.getTradeCoverage(start + 60_000), true);
+  });
+
+  it('a subscribe error leaves coverage false while the socket stays connected', (t) => {
+    const { service, tradeClients, live, tick } = setup(t);
+    live(); // connected, but the subscription failed so no trade ever arrives
+    tick(5_000);
+    assert.equal(tradeClients.length, 1, 'watchdog has not fired yet');
+    assert.equal(service.getTradeCoverage(Math.floor(Date.now() / 60_000) * 60_000), false);
+  });
+
+  it('a stall recreate makes the silent span uncovered, back to the last trade', (t) => {
+    const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
+    live();
+    const start = Math.ceil((Date.now() + 1000) / 60_000) * 60_000;
+    while (Date.now() < start) { cryptoTrade(tradeClients[0]); tick(1000); }
+    for (let s = 0; s < 20; s++) { cryptoTrade(tradeClients[0]); tick(1000); }
+    const lastTradeAt = Date.now() - 1000;
+    tick(30_000); // silent: watchdog recreates the source
+    assert.equal(tradeClients.length, 2);
+    tradeClients[1].callbacks.onConnect();
+    cryptoTrade(tradeClients[1]);
+    assert.equal(service.getTradeCoverage(start), false, 'the minute contains the silent span');
+    assert.equal(service.getTradeCoverage(Math.floor(lastTradeAt / 60_000) * 60_000), false);
+  });
+
+  it('coverage is false while the source is down', (t) => {
+    const { service, tradeClients, live, tick } = setup(t);
+    live();
+    tradeClients[0].callbacks.onDisconnect();
+    tick(1000);
+    assert.equal(service.getTradeCoverage(Math.floor(Date.now() / 60_000) * 60_000), false);
+  });
+
+  it('a silent trade source is recreated after 30s', (t) => {
+    const { trades, indexes, tradeClients, trade, index, live, tick } = setup(t);
+    live();
+    for (let i = 0; i < 7; i++) { trade(trades[0]); index(indexes[0]); tick(5_000); }
+    assert.equal(trades.length, 1);
+    assert.equal(indexes.length, 1);
+    assert.equal(tradeClients.length, 2);
+    assert.equal(tradeClients[0].disconnects, 1);
+    assert.equal(tradeClients[1].connects, 1);
   });
 });
 
@@ -377,6 +538,56 @@ describe('BTC feed lifecycle', () => {
     await service.pauseHistory();
     service.resumeHistory();
     assert.deepEqual(historyCalls, ['pause', 'resume']);
+  });
+
+  it('passes second recorder pause and resume through', async (t) => {
+    const { service, secondCalls } = setup(t);
+    await service.pauseSeconds();
+    service.resumeSeconds();
+    assert.deepEqual(secondCalls, ['pause', 'resume']);
+  });
+
+  it('prunes second records on start', (t) => {
+    const { service, secondCalls } = setup(t);
+    service.start();
+    assert.deepEqual(secondCalls, ['prune']);
+  });
+
+  it('records each source only if it was accepted within the second that ended', (t) => {
+    const { service, indexes, tradeClients, secondRows, trade, trades, index, cryptoTrade, tick } = setup(t);
+    service.start();
+    trades[0].callbacks.onConnect();
+    indexes[0].callbacks.onConnect();
+    tradeClients[0].callbacks.onConnect();
+    tick(1500); // Coinbase accepts from the first whole second after connect; T0+1500
+    secondRows.length = 0;
+    trade(trades[0], { price: 100.5, timestamp: Date.now() });
+    index(indexes[0], 99, Date.now());
+    tick(500); // T0+2000 closes second T0+1000
+    assert.deepEqual(secondRows, [{ t: T0 + 1000, coinbase: 100.5, index: 99, btcUsd: null }]);
+    secondRows.length = 0;
+    cryptoTrade(tradeClients[0], { price: 98, timestamp: Date.now() });
+    tick(1000); // second T0+2000: only BTC_USD ticked
+    assert.deepEqual(secondRows, [{ t: T0 + 2000, coinbase: null, index: null, btcUsd: 98 }]);
+  });
+
+  it('keeps each value in the second it was accepted when the timer fires late', (t) => {
+    let clock = T0 + 1000;
+    const { service, indexes, secondRows, index, tick } = setup(t, { deps: { now: () => clock } });
+    service.start();
+    clock = T0 + 1900;
+    index(indexes[0], 50, clock); // second T0+1000
+    clock = T0 + 2050;
+    index(indexes[0], 51, clock); // second T0+2000, before the timer's late fire
+    clock = T0 + 2100;
+    tick(1000); // the timer fires once, 100ms late for the T0+2000 boundary
+    assert.deepEqual(secondRows, [{ t: T0 + 1000, coinbase: null, index: 50, btcUsd: null }]);
+    clock = T0 + 3100;
+    tick(1000);
+    assert.deepEqual(secondRows, [
+      { t: T0 + 1000, coinbase: null, index: 50, btcUsd: null },
+      { t: T0 + 2000, coinbase: null, index: 51, btcUsd: null },
+    ]);
   });
 
   it('opens nothing before start', (t) => {
