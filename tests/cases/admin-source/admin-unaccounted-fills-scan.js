@@ -18,8 +18,10 @@ before(async () => {
 /** Fake gateway: a queue of responses per URL kind. */
 const fakeGateway = (startBody, statusBodies) => {
   const calls = [];
-  const fetchImpl = async (url) => {
+  const requests = [];
+  const fetchImpl = async (url, options) => {
     calls.push(url);
+    requests.push({ url, options });
     if (url.includes('/unaccounted-fills/jobs/')) {
       const next = statusBodies.shift();
       if (next instanceof Error) throw next;
@@ -28,7 +30,7 @@ const fakeGateway = (startBody, statusBodies) => {
     }
     return { json: async () => startBody };
   };
-  return { calls, fetchImpl };
+  return { calls, requests, fetchImpl };
 };
 
 const sleep = async () => {};
@@ -39,7 +41,12 @@ describe('runUnaccountedFillsScan (issue #966)', () => {
     const out = await mod.runUnaccountedFillsScan({ exchange: 'cryptocom', pairQuery: '?pair=CRO_USD', startDate: '2026-01-01', fetchImpl: gw.fetchImpl, sleep });
     assert.equal(out.status, 'complete');
     assert.deepEqual(out.data.unaccountedOrders, [{ orderId: 'a' }]);
-    assert.deepEqual(gw.calls, ['/api/cryptocom/regime/unaccounted-fills?pair=CRO_USD&startDate=2026-01-01']);
+    assert.deepEqual(gw.calls, ['/api/cryptocom/regime/unaccounted-fills?pair=CRO_USD']);
+    assert.deepEqual(gw.requests[0].options, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startDate: '2026-01-01' }),
+    });
   });
 
   it('polls status only, reports progress, and returns the complete result', async () => {

@@ -15,6 +15,7 @@
 const { IPC_CHANNELS } = require('./ipc-protocol');
 const { parseAggregateQuery } = require('../transactions-regime-query');
 const { hasPendingDcaImport } = require('../dca-conversion-transaction');
+const { validateUnaccountedFillsStartDate } = require('../unaccounted-fills-start-date');
 
 /** Upper bound on joining the standalone consumer before an import; matches the start handover fence. */
 const CONVERSION_FENCE_TIMEOUT_MS = 30_000;
@@ -423,9 +424,9 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
     const { startDate } = payload || {};
     const { getUnaccountedFills } = require('../sync-fills');
 
-    if (!startDate) return { success: false, error: 'startDate is required' };
-    const startTimestampMs = new Date(startDate).getTime();
-    if (isNaN(startTimestampMs)) return { success: false, error: 'Invalid startDate format' };
+    const validatedStart = validateUnaccountedFillsStartDate(startDate);
+    if (!validatedStart.success) return validatedStart;
+    const { startTimestampMs } = validatedStart;
 
     // getActiveLedger → getStandaloneLedger throws on cold-start ledger
     // corruption. Surface as a structured failure rather than letting it

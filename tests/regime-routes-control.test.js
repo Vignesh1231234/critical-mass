@@ -831,14 +831,15 @@ describe('GET /regime/fills paging', () => {
 describe('Manual Trades unaccounted-fills scan routes (issue #966)', () => {
   afterEach(() => mock.restoreAll());
 
-  it('starts a scan with the startDate and passes a pending job status through', async () => {
+  it('starts a scan only by POST with the startDate and passes a pending job status through', async () => {
     const calls = [];
     const app = setupApp((channel, payload, exchange, pair) => {
       calls.push({ channel, payload, exchange, pair });
       return Promise.resolve({ success: true, pending: true, jobId: 'job-1', status: 'running', progress: null });
     });
-    const res = await invoke(app, 'GET /api/:exchange/regime/unaccounted-fills', {
-      params: { exchange: 'cryptocom' }, query: { pair: 'CRO_USD', startDate: '2026-01-01' },
+    assert.equal(app.handlers['GET /api/:exchange/regime/unaccounted-fills'], undefined);
+    const res = await invoke(app, 'POST /api/:exchange/regime/unaccounted-fills', {
+      params: { exchange: 'cryptocom' }, query: { pair: 'CRO_USD' }, body: { startDate: '2026-01-01' },
     });
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.pending, true);

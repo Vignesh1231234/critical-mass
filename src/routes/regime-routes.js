@@ -444,10 +444,10 @@ module.exports = (app, deps) => {
   // Starts (or joins) an engine-owned scan and answers promptly (issue #966):
   // `pending: true` + `jobId` means poll the status route below; otherwise
   // the body is the complete result.
-  app.get('/api/:exchange/regime/unaccounted-fills', proxyRegime(IPC_CHANNELS.REGIME_UNACCOUNTED_FILLS, {
+  app.post('/api/:exchange/regime/unaccounted-fills', proxyRegime(IPC_CHANNELS.REGIME_UNACCOUNTED_FILLS, {
     payload: (req) => {
-      const { startDate } = req.query;
-      return startDate ? { startDate } : rejectRequest('startDate query parameter is required');
+      const { startDate } = req.body || {};
+      return startDate ? { startDate } : rejectRequest('startDate is required');
     },
   }));
 
