@@ -16,6 +16,7 @@ import useUpDip from '../../hooks/useUpDip'
 import UpDipPanel from './UpDipPanel'
 import ScorecardPanel from './ScorecardPanel'
 import TimeWarningBanner from './TimeWarningBanner'
+import PriceSourceControl from './PriceSourceControl'
 import { parseExpiry } from '../../utils/parseExpiry.mjs'
 import { isFreshTick } from './position-tracker-math'
 import { labelHistoryActions } from '../../constants/signals'
@@ -327,6 +328,8 @@ export default function UpDownDashboard() {
           </div>
         </div>
       </div>
+
+      <PriceSourceControl status={status} onSwitched={fetchStatus} />
 
       <TimeWarningBanner timeRemaining={timeRemaining} expiry={status?.contract?.expiry} />
 
