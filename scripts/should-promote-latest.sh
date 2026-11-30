@@ -15,6 +15,8 @@ RELEASE_TAG="${1:?usage: should-promote-latest.sh <release-tag> < tags}"
 SEMVER='^v[0-9]+\.[0-9]+\.[0-9]+$'
 
 if ! printf '%s\n' "$RELEASE_TAG" | grep -Eq "$SEMVER"; then
+  # Drain the producer so it can finish without a broken pipe.
+  cat >/dev/null
   echo "false"
   exit 0
 fi

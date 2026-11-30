@@ -261,6 +261,11 @@ test('latest is promoted only when the released version is the highest stable ta
   assert.equal(promote('v2.20.0-rc.1', ['v2.19.2']), 'false');
 });
 
+test('latest promotion consumes the full tag listing even for prereleases', () => {
+  // Exceed the stdin pipe buffer so an early exit cannot appear to succeed.
+  assert.equal(promote('v2.20.0-rc.1', Array(250_000).fill('v2.19.2')), 'false');
+});
+
 test('release promotes latest through the guard and keeps release creation unconditional', () => {
   const step = releaseWorkflow.slice(releaseWorkflow.indexOf('- name: Decide whether to promote latest'));
   assert.match(step, /if: steps\.tag-check\.outputs\.exists == 'false'/);
