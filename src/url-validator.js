@@ -16,9 +16,13 @@ const dns = require('dns');
 const net = require('net');
 const http = require('http');
 const https = require('https');
-const { promisify } = require('util');
 
-const dnsLookup = promisify(dns.lookup);
+// Resolve through dns.lookup at call time (not a promisified copy captured at
+// load) so the connect-time hook and this pre-flight check share one resolver.
+/** @param {string} hostname @param {import('dns').LookupAllOptions} options @returns {Promise<import('dns').LookupAddress[]>} */
+const dnsLookup = (hostname, options) => new Promise((resolve, reject) => {
+  dns.lookup(hostname, options, (err, addresses) => (err ? reject(err) : resolve(addresses)));
+});
 
 /**
  * Private / reserved IPv4 CIDR ranges to block.
