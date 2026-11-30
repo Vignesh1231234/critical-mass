@@ -17,7 +17,7 @@ const M13 = M12 + MIN;
 /** When a minute is due: 2s after it ends. */
 const due = (t) => t + MIN + 2_000;
 
-let clock, calls, failing, missing, restOhlc, covered, pushIndex, pushTrade, unsubscribed, candles, dataDir;
+let clock, calls, failing, short, missing, restOhlc, covered, pushIndex, pushTrade, unsubscribed, candles, dataDir;
 
 const restBar = (tf, t) => ({ timestamp: t, open: 100, high: 110, low: 90, close: 100, volume: 7, ...(tf === '1m' ? restOhlc.get(t) : {}) });
 const make = (over = {}) => {
@@ -30,6 +30,7 @@ const make = (over = {}) => {
     fetchCandles: async (tf, { count, endTs }) => {
       calls.push({ tf, count, endTs });
       if (failing.has(tf)) return [];
+      if (short.has(tf)) count = short.get(tf);
       const span = TF_MS[tf];
       const last = Math.floor(endTs / span) * span;
       return Array.from({ length: count }, (_, i) => last - (count - 1 - i) * span)
@@ -61,6 +62,7 @@ beforeEach(() => {
   clock = M10 + 20_000;
   calls = [];
   failing = new Set();
+  short = new Map();
   missing = new Set();
   restOhlc = new Map();
   covered = () => true;
@@ -87,6 +89,43 @@ describe('live minutes', () => {
     assert.equal(candles.isSubstituteLatest(), false);
     assert.deepEqual(calls, [], 'no REST candle needed');
     assert.deepEqual(candles.getLastPrice(), { value: 202, at: due(M10) }, 'latest index value and its arrival time');
+  });
+
+  it('a quiet minute is held until the stall watchdog has run, then covered uses trade volume', async () => {
+    await ready();
+    minute(M11, 40);
+    pushTrade({ price: 200, qty: 0.5, side: 'buy', timestamp: M11 + 1_000, id: 'a' });
+    pushTrade({ price: 200, qty: 0.25, side: 'buy', timestamp: M11 + 31_000, id: 'b' });
+    await at(due(M11));
+    assert.equal(last().timestamp, M10, 'last trade 29s before the end: held until 12:12:03');
+    await at(M11 + 31_000 + 32_000);
+    assert.equal(last().volume, 0.75);
+    assert.deepEqual(calls, [], 'no REST candle needed');
+  });
+
+  it('a quiet minute whose coverage turns false after the stall uses REST volume', async () => {
+    await ready();
+    minute(M11, 40);
+    minute(M12, 40);
+    pushTrade({ price: 200, qty: 0.25, side: 'buy', timestamp: M11 + 31_000, id: 'b' });
+    await at(due(M11));
+    assert.equal(last().timestamp, M10);
+    // The watchdog called the stall and backdated it to the last trade.
+    covered = (t) => t < M11;
+    await at(M11 + 31_000 + 32_000);
+    assert.deepEqual(last(), { timestamp: M11, open: 200, high: 205, low: 195, close: 202, volume: 7 });
+  });
+
+  it('a held minute and the next one settle in order', async () => {
+    await ready();
+    minute(M11, 40);
+    minute(M12, 40);
+    pushTrade({ price: 200, qty: 0.25, side: 'buy', timestamp: M11 + 31_000, id: 'b' });
+    pushTrade({ price: 200, qty: 0.5, side: 'buy', timestamp: M12 + 59_000, id: 'c' });
+    await at(M11 + 31_000 + 32_000 - 1);
+    assert.equal(last().timestamp, M10);
+    await at(due(M12));
+    assert.deepEqual(candles.getCandles('1m').slice(-2).map((c) => [c.timestamp, c.volume]), [[M11, 0.25], [M12, 0.5]]);
   });
 
   it('a replayed trade counts once', async () => {
@@ -215,10 +254,13 @@ describe('seeding', () => {
       urls.push(url);
       const q = new URL(url).searchParams;
       const count = Number(q.get('count'));
+      const start = Number(q.get('start_ts'));
       const end = Number(q.get('end_ts'));
       const newest = Math.floor(end / TF_MS['1d']) * TF_MS['1d'];
-      // Newest first, as strings, like the exchange.
-      const data = Array.from({ length: count }, (_, i) => ({ t: newest - i * TF_MS['1d'], o: '1', h: '2', l: '0.5', c: '1.5', v: '3' }));
+      // The bars inside [start_ts, end_ts], newest first, as strings, like the exchange.
+      const data = Array.from({ length: count + 1 }, (_, i) => newest - i * TF_MS['1d'])
+        .filter((t) => t >= start && t <= end).slice(0, count)
+        .map((t) => ({ t, o: '1', h: '2', l: '0.5', c: '1.5', v: '3' }));
       return { ok: true, json: async () => ({ result: { data } }) };
     });
     try {
@@ -227,6 +269,8 @@ describe('seeding', () => {
       const pages = urls.map((u) => new URL(u).searchParams);
       assert.deepEqual(pages.map((q) => [q.get('instrument_name'), q.get('timeframe'), q.get('count')]), [['BTC_USD', '1D', '300'], ['BTC_USD', '1D', '65']]);
       assert.equal(Number(pages[0].get('end_ts')), endTs);
+      for (const q of pages) assert.equal(Number(q.get('start_ts')), Number(q.get('end_ts')) - Number(q.get('count')) * TF_MS['1d'], 'start_ts = end_ts - n x span');
+      assert.ok(Number(pages[1].get('end_ts')) < Number(pages[0].get('start_ts')) + TF_MS['1d'], 'the second window ends before the first one begins');
       assert.equal(bars.length, 365);
       assert.equal(new Set(bars.map((b) => b.timestamp)).size, 365, 'no bar twice');
       assert.ok(bars.every((b, i) => i === 0 || b.timestamp - bars[i - 1].timestamp === TF_MS['1d']), 'oldest first, contiguous');
@@ -281,6 +325,19 @@ describe('seeding', () => {
     minute(M10, 40, {}, M10 + 20_000);
     await at(due(M10));
     assert.equal(last().timestamp, M10);
+  });
+
+  it('a short 1d history fails the attempt', async () => {
+    const warnings = [];
+    short.set('1d', 300);
+    make({ logger: { info() {}, warn: (msg) => warnings.push(msg) } });
+    candles.start({ timer: false });
+    await candles.poll();
+    assert.equal(candles.isSeeded(), false, '300 of 365 is under 90%');
+    assert.ok(warnings.some((w) => w.includes('1d 300/365')), 'the warning names the timeframe and the count');
+    short.set('1d', 329);
+    await at(clock + 30_000);
+    assert.equal(candles.isSeeded(), true, '329 of 365 is at least 90%');
   });
 
   it('isSeeded waits for all five', async () => {

@@ -43,10 +43,19 @@ const MIN_VALUES = 30;
 /** Values and trades can arrive a moment after their second. */
 const FINALIZE_DELAY_MS = 2_000;
 const GIVE_UP_MS = 120_000;
+/**
+ * The btc-feed watchdog calls the trade socket stalled 30s after its last trade and backdates
+ * the outage. A minute whose last trade came more than 28s before its end is held until that
+ * verdict is in (last trade + 30s + 2s) before its coverage is trusted.
+ */
+const QUIET_MS = 28_000;
+const STALL_MS = 30_000;
 const SEED_RETRY_MS = 30_000;
 const FETCH_INTERVAL_MS = 20_000;
 const POLL_MS = 1_000;
 const MAX_PAGE = 300;
+/** A seeded timeframe needs at least this share of its bars, or the attempt fails. */
+const MIN_SEED_SHARE = 0.9;
 const STATUS_MINUTES = 60;
 /** Index and trades kept before seeding; the seed covers anything older. */
 const UNSEEDED_KEEP_MS = 5 * MINUTE_MS;
@@ -61,30 +70,31 @@ const CANDLE_URL = 'https://api.crypto.com/exchange/v1/public/get-candlestick?in
 const floorMinute = (ms) => Math.floor(ms / MINUTE_MS) * MINUTE_MS;
 
 /**
- * Crypto.com BTC_USD candles, oldest first, paged back by `end_ts`. Throws on a failed page.
+ * Crypto.com BTC_USD candles, oldest first: windows of up to 300 bars walked back from
+ * `endTs`, each with `start_ts = end_ts - n × span`. Throws on a failed page; a short
+ * history comes back short, for the caller to judge.
  * @param {keyof typeof SEEDED} tf
  * @param {{count: number, endTs?: number}} opts
  * @returns {Promise<Candle[]>}
  */
 const fetchBtcUsd = async (tf, { count, endTs = Date.now() }) => {
+  const span = SEEDED[tf][0];
   /** @type {Map<number, Candle>} */
   const byTime = new Map();
-  let end = endTs;
-  while (byTime.size < count) {
-    const n = Math.min(MAX_PAGE, count - byTime.size);
-    const res = await fetch(`${CANDLE_URL}&timeframe=${SEEDED[tf][2]}&count=${n}&end_ts=${end}`, { signal: AbortSignal.timeout(CANDLE_FETCH_TIMEOUT_MS) });
+  for (let left = count, end = endTs; left > 0; left -= MAX_PAGE) {
+    const n = Math.min(MAX_PAGE, left);
+    const start = end - n * span;
+    const res = await fetch(`${CANDLE_URL}&timeframe=${SEEDED[tf][2]}&count=${n}&start_ts=${start}&end_ts=${end}`, { signal: AbortSignal.timeout(CANDLE_FETCH_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`BTC_USD ${tf} candles: HTTP ${res.status}`);
     const data = (await res.json())?.result?.data;
-    const page = (Array.isArray(data) ? data : [])
-      .map((c) => ({ timestamp: c.t, open: parseFloat(c.o), high: parseFloat(c.h), low: parseFloat(c.l), close: parseFloat(c.c), volume: parseFloat(c.v) }))
-      .filter((c) => [c.timestamp, c.open, c.high, c.low, c.close, c.volume].every(Number.isFinite));
-    const before = byTime.size;
-    for (const c of page) byTime.set(c.timestamp, c);
-    if (byTime.size === before) break;
-    // One ms before the oldest bar, so an inclusive or exclusive end_ts both page strictly back.
-    end = Math.min(...page.map((c) => c.timestamp)) - 1;
+    for (const c of Array.isArray(data) ? data : []) {
+      const bar = { timestamp: c.t, open: parseFloat(c.o), high: parseFloat(c.h), low: parseFloat(c.l), close: parseFloat(c.c), volume: parseFloat(c.v) };
+      if (Object.values(bar).every(Number.isFinite)) byTime.set(bar.timestamp, bar);
+    }
+    // The next window ends 1ms before this one's oldest whole bucket, so windows never overlap.
+    end = Math.floor(start / span) * span + span - 1;
   }
-  return [...byTime.values()].sort((a, b) => a.timestamp - b.timestamp).slice(-count);
+  return [...byTime.values()].sort((x, y) => x.timestamp - y.timestamp).slice(-count);
 };
 
 /**
@@ -149,7 +159,7 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
   let agg = null;
   /** @type {Map<number, IndexMinute>} */
   const live = new Map();
-  /** @type {Map<number, {qty: number, ids: Set<string>}>} trade volume by minute; ids drop replayed trades */
+  /** @type {Map<number, {qty: number, ids: Set<string>, last: number}>} trade volume by minute; ids drop replayed trades */
   const trades = new Map();
   /** @type {Map<number, Candle>} REST 1m candles fetched for minutes still waiting */
   const rest = new Map();
@@ -164,6 +174,8 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
   let subscribedAt = 0;
   let lastSeedAt = -Infinity;
   let lastFetchAt = -Infinity;
+  /** Exchange time of the last trade in minutes already settled or dropped. */
+  let lastTradeTs = -Infinity;
   let running = false;
   let generation = 0;
   /** @type {NodeJS.Timeout | null} */
@@ -195,16 +207,25 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
     const t = floorMinute(timestamp);
     if (agg && t < next) return;
     let m = trades.get(t);
-    if (!m) trades.set(t, m = { qty: 0, ids: new Set() });
+    if (!m) trades.set(t, m = { qty: 0, ids: new Set(), last: -Infinity });
     // The socket replays recent trades after every (re)connect.
     if (m.ids.has(id)) return;
     m.ids.add(id);
     m.qty += qty;
+    m.last = Math.max(m.last, timestamp);
+  };
+
+  /** @param {number} t */
+  const forgetTrades = (t) => {
+    const m = trades.get(t);
+    if (m) lastTradeTs = Math.max(lastTradeTs, m.last);
+    trades.delete(t);
   };
 
   /** Forget index, trades and REST candles for minutes before `t`. */
   const dropBefore = (t) => {
-    for (const map of [live, trades, rest]) for (const key of map.keys()) if (key < t) map.delete(key);
+    for (const key of trades.keys()) if (key < t) forgetTrades(key);
+    for (const map of [live, rest]) for (const key of map.keys()) if (key < t) map.delete(key);
   };
 
   /** @param {() => Promise<Candle[]>} request */
@@ -224,9 +245,10 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
     lastSeedAt = startedAt;
     const fetched = await Promise.all(SEED_TFS.map((tf) => quietly(() => fetchCandles(tf, { count: SEEDED[tf][1], endTs: startedAt }))));
     if (mine !== generation) return;
-    const empty = SEED_TFS.filter((_, i) => !fetched[i].length);
-    if (empty.length) {
-      logger.warn(`⚠️ 🕯️ Crypto.com candles: ${empty.join(',')} empty, retrying in ${SEED_RETRY_MS / 1000}s`, { action: 'cryptocom-candles-seed', missing: empty });
+    const short = SEED_TFS.map((tf, i) => ({ tf, got: fetched[i].length, wanted: SEEDED[tf][1] }))
+      .filter(({ got, wanted }) => got < wanted * MIN_SEED_SHARE);
+    if (short.length) {
+      logger.warn(`⚠️ 🕯️ Crypto.com candles short: ${short.map(({ tf, got, wanted }) => `${tf} ${got}/${wanted}`).join(', ')}; retrying in ${SEED_RETRY_MS / 1000}s`, { action: 'cryptocom-candles-seed', short });
       return;
     }
     const at = now();
@@ -261,7 +283,7 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
     outcomes.push(outcome);
     if (outcomes.length > STATUS_MINUTES) outcomes.shift();
     live.delete(t);
-    trades.delete(t);
+    forgetTrades(t);
     rest.delete(t);
     next = t + MINUTE_MS;
     const oldest = /** @type {ReturnType<typeof createCandleAggregator>} */ (agg).getCandles('1m')[0]?.timestamp ?? next;
@@ -277,6 +299,9 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
       const index = live.get(t);
       const fromIndex = Boolean(index && index.n >= MIN_VALUES);
       const covered = t >= subscribedAt && getTradeCoverage(t);
+      // A quiet minute may be a stall the watchdog has not called yet: ask again once it has.
+      const lastTrade = trades.get(t)?.last ?? lastTradeTs;
+      if (covered && lastTrade < t + MINUTE_MS - QUIET_MS && at < lastTrade + STALL_MS + FINALIZE_DELAY_MS) return false;
       const candle = rest.get(t);
       if (!(fromIndex && covered) && !candle) {
         if (at < t + MINUTE_MS + GIVE_UP_MS) return true;
@@ -359,6 +384,7 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
     lastPrice = null;
     lastSeedAt = -Infinity;
     lastFetchAt = -Infinity;
+    lastTradeTs = -Infinity;
   };
 
   /** @param {string} tf @returns {Candle[]} completed candles, oldest first */
