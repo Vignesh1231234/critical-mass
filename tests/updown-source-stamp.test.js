@@ -36,12 +36,17 @@ const priceSources = () => createPriceSources({
 const harness = (t, { setting = 'coinbase', state } = {}) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: T0 })
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'updown-source-stamp-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  /** @type {any} */
+  let service = null
+  // One hook, stop first: stop() saves, and saving into a removed directory recreates it.
+  t.after(() => {
+    try { service?.stop() } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  })
   const statePath = path.join(dir, 'updown-state.json')
   if (state !== undefined) fs.writeFileSync(statePath, JSON.stringify(state, null, 2))
   const calls = { compute: 0, scorecardStart: 0, writes: 0 }
   let selected = setting
-  const service = createUpDownService(io, {
+  service = createUpDownService(io, {
     readJSON,
     writeJSON: (file, data) => { calls.writes++; writeJSON(file, data) },
     DATA_DIR: dir,
@@ -68,7 +73,6 @@ const harness = (t, { setting = 'coinbase', state } = {}) => {
       recordPerpFill: () => {},
     }),
   })
-  t.after(() => service.stop())
   return {
     service,
     statePath,

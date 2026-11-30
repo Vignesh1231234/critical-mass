@@ -10,13 +10,16 @@
 const path = require('path');
 const { createSignalEngine, scoreToSignalDynamic, resolveNoTradeZoneType, applyUpOnlyGate } = require('./signal-engine');
 const { clampScoreToExistingType, preventTickCreatedSignal, alignJournalType } = require('./signal-stability');
-const { createScorecard } = require('./scorecard');
+const { createScorecard, SCORECARD_DIR, JOURNAL_WRITE_LABEL } = require('./scorecard');
+const { archiveAndReset } = require('./source-switch');
+const { INDICATOR_WEIGHTS } = require('./indicator-config');
 const { createPerpBook, livePerpCosts } = require('./perp-book');
 const { UPDOWN_STATE_FORMAT_VERSION } = require('../persisted-payload-validation');
 const { PERP_CONTRACT_SIZE_BTC, calculatePerpPnl } = require('./perp-contract');
 const { labelHistoryActions } = require('./signal-actions');
 const { createContextLogger } = require('../logger');
 const { quarantineIfUnreadable } = require('../state-file-quarantine');
+const { drainPendingWrites } = require('../pending-writes');
 
 /**
  * UpDown runs a single paper-traded BTC perp book with no exchange behind it,
@@ -42,6 +45,11 @@ const SIGNAL_DEBOUNCE_MS = 5 * 60 * 1000; // 5 min minimum between same-type his
 const CANDLE_COUNT_TIMEFRAMES = ['1m', '3m', '5m', '10m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'];
 /** Each source's overlay partner: the other venue. */
 const OTHER_SOURCE = { coinbase: 'cryptocom', cryptocom: 'coinbase' };
+/** How long a switch lets in-flight journal appends finish before it takes the lock. */
+const JOURNAL_DRAIN_MS = 5_000;
+
+/** @param {string} message @param {string} code */
+const codedError = (message, code) => Object.assign(new Error(message), { code });
 
 const isFreshPrice = (price, lastTickAt, now = Date.now(), maxAgeMs = PRICE_STALE_MS) =>
   Number.isFinite(price) && price > 0 && Number.isFinite(lastTickAt) &&
@@ -85,10 +93,12 @@ const applyTickMomentumAdjustment = (result, tickMomentum, position) => {
  * @param {string} deps.DATA_DIR - Data directory path
  * @param {{get: (name: string) => import('./price-source').PriceSource | undefined}} deps.priceSources - price-source.js
  * @param {() => string | null} deps.getPriceSource - selected source name; null when the setting is unreadable
+ * @param {(name: string) => void} [deps.setPriceSource] - persist the selected source (config-utils setUpDownPriceSource)
+ * @param {string} [deps.scorecardDir] - scorecard journal directory a switch archives
  * @returns {Object}
  */
 const createUpDownService = (io, deps) => {
-  const { readJSON, writeJSON, DATA_DIR, priceSources, getPriceSource } = deps;
+  const { readJSON, writeJSON, DATA_DIR, priceSources, getPriceSource, setPriceSource, scorecardDir = SCORECARD_DIR } = deps;
   const stateFilePath = path.join(DATA_DIR, STATE_FILE);
 
   // The selected venue, read at construction and again at start(). Null means the
@@ -102,7 +112,14 @@ const createUpDownService = (io, deps) => {
     } catch (err) {
       updownLogger.warn(`⚠️ 📊 UpDown price source setting unreadable err=${err.message}`, { action: 'price-source', error: err.message });
     }
+    const previous = active?.name ?? null;
     active = (name && priceSources.get(name)) || null;
+    // The last price belongs to the venue that produced it: never show it under another.
+    if (previous && previous !== (active?.name ?? null)) {
+      lastPrice = 0;
+      lastTickAt = 0;
+      tickBuffer.length = 0;
+    }
   };
   readActiveSource();
 
@@ -122,6 +139,7 @@ const createUpDownService = (io, deps) => {
     contractFn: () => contract,
     recentTicksFn: () => tickBuffer,
     perpBook,
+    scorecardDir,
     priceSource: () => active?.name ?? null,
     isSubstituteLatest: () => active?.isSubstituteLatest() ?? false,
   });
@@ -144,6 +162,7 @@ const createUpDownService = (io, deps) => {
   let running = false;
   let lifecycleGeneration = 0;
   let startPromise = null;
+  let switching = false;
 
   // State
   let contract = { expiry: null, target: null, stop: null, range: null, direction: null, version: 1 };
@@ -237,7 +256,7 @@ const createUpDownService = (io, deps) => {
   const assertStateWritable = () => {
     const hold = getSourceHold();
     if (hold) {
-      throw new Error(`UpDown is paused (${hold}): paper history is on ${stateSource ?? 'no source yet'}, the setting says ${active?.name ?? 'unreadable'}. State is not saved until the source is resolved.`);
+      throw codedError(`UpDown is paused (${hold}): paper history is on ${stateSource ?? 'no source yet'}, the setting says ${active?.name ?? 'unreadable'}. State is not saved until the source is resolved.`, 'UPDOWN_HELD');
     }
   };
 
@@ -591,7 +610,7 @@ const createUpDownService = (io, deps) => {
   /**
    * Start the service
    */
-  const start = async () => {
+  const startService = async () => {
     if (running) return startPromise;
     const generation = ++lifecycleGeneration;
     loadState();
@@ -669,6 +688,12 @@ const createUpDownService = (io, deps) => {
       if (generation === lifecycleGeneration) startPromise = null;
     });
     return startPromise;
+  };
+
+  /** A switch owns the lifecycle until it restarts on the new source. */
+  const start = async () => {
+    if (switching) throw codedError('A price source switch is running; it restarts UpDown when it finishes', 'UPDOWN_SWITCH_BUSY');
+    return startService();
   };
 
   /**
@@ -817,6 +842,88 @@ const createUpDownService = (io, deps) => {
     updownLogger.info('ℹ️ 📊 UpDown position cleared', { action: 'clear-position' });
   };
 
+  /** The updown-state.json sections a switch archives and clears. */
+  const paperSections = () => ({
+    signalHistory: signalHistory.slice(),
+    stability: signalEngine.getStabilityState(),
+    flushSetup: signalEngine.getFlushSetupState?.() ?? null,
+    perpBook: perpBook.serialize(),
+  });
+
+  /** Start the paper history over; the contract and position are the operator's and stay. */
+  const clearPaperHistory = () => {
+    signalHistory.length = 0;
+    for (const engine of [signalEngine, scorecardSignalEngine]) {
+      engine.setStabilityState?.({});
+      engine.setFlushSetupState?.({});
+    }
+    perpBook.hydrate({});
+    lastSignal = null;
+    lastSignalResult = null;
+    scorecard.resetHistory?.();
+    signalEngine.setIndicatorWeights({ ...INDICATOR_WEIGHTS });
+    scorecardSignalEngine.setIndicatorWeights({ ...INDICATOR_WEIGHTS });
+  };
+
+  /**
+   * Move UpDown to another price source in-process. The paper history built on the
+   * stamped source (or the current one when nothing is stamped) is archived first,
+   * then cleared, and the cycle restarts on `to`. A held mismatch resolves the same
+   * way; resolving it back to the stamped source archives nothing. Any failure
+   * before the setting is saved restarts the old source with nothing cleared.
+   * @param {string} to
+   * @returns {Promise<{archiveDir: string | null, summary: Object | null}>}
+   */
+  const switchPriceSource = async (to) => {
+    if (!priceSources.get(to)) {
+      throw codedError(`Unknown UpDown price source ${JSON.stringify(to)}; expected one of ${Object.keys(OTHER_SOURCE).join(', ')}`, 'UPDOWN_UNKNOWN_SOURCE');
+    }
+    const from = stateSource ?? active?.name ?? null;
+    if (to === active?.name && (from === null || from === to)) {
+      throw codedError(`UpDown already prices from ${to}`, 'UPDOWN_SAME_SOURCE');
+    }
+    if (switching) throw codedError('A price source switch is already running', 'UPDOWN_SWITCH_BUSY');
+    if (typeof setPriceSource !== 'function') throw new Error('UpDown price source setting cannot be saved');
+    switching = true;
+    const wasRunning = running;
+    const restart = () => Promise.resolve(startService()).catch((err) => {
+      updownLogger.error(`❌ 📊 UpDown restart after price source switch failed err=${err.message}`, { action: 'switch-source', error: err.message });
+    });
+    try {
+      if (running) stop();
+      /** @type {{archiveDir: string | null, summary: Object | null}} */
+      let archived = { archiveDir: null, summary: null };
+      try {
+        if (from && from !== to) {
+          // Let appends already in flight land in the journal being archived.
+          await drainPendingWrites(JOURNAL_DRAIN_MS, (entry) => entry.label === JOURNAL_WRITE_LABEL);
+          archived = await archiveAndReset({ from, to, DATA_DIR, state: paperSections(), scorecardDir, now: Date.now() });
+        }
+        setPriceSource(to);
+      } catch (err) {
+        updownLogger.error(`❌ 📊 UpDown price source switch failed from=${from} to=${to} err=${err.message}`, { action: 'switch-source', from, to, error: err.message, code: err.code });
+        if (wasRunning) await restart();
+        throw err;
+      }
+      if (archived.archiveDir) clearPaperHistory();
+      readActiveSource();
+      if (active?.name !== to) {
+        if (wasRunning) await restart();
+        throw new Error(`UpDown price source saved as ${to} but reads back as ${active?.name ?? 'unreadable'}`);
+      }
+      stateSource = to;
+      persistState();
+      updownLogger.info(`ℹ️ 📊 UpDown price source switched from=${from} to=${to} archive=${archived.archiveDir ?? 'none'}`, {
+        action: 'switch-source', from, to, archiveDir: archived.archiveDir,
+      });
+      if (wasRunning) await restart();
+      io.to('updown').emit('updown:changed', { field: 'priceSource' });
+      return archived;
+    } finally {
+      switching = false;
+    }
+  };
+
   return {
     start,
     stop,
@@ -826,6 +933,7 @@ const createUpDownService = (io, deps) => {
     setContract,
     setPosition,
     clearPosition,
+    switchPriceSource,
     getTradeContext,
     getPriceAt,
   };

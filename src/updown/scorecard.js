@@ -605,7 +605,7 @@ const computeByHour = (outcomes) => {
  * @param {string | (() => string | null)} [opts.priceSource] - Venue the scorecard runs on (or a getter for it). Every
  *   journal record is stamped with it, and hydration skips records from another venue. Defaults to 'coinbase'.
  * @param {() => boolean} [opts.isSubstituteLatest] - True while the newest 1m bar is a stand-in; flags predictions and perp fills
- * @returns {{recordPrediction: Function, recordPerpFill: Function, observePrice: (price: number, ts: number) => void, getMetrics: Function, start: Function, stop: Function}}
+ * @returns {{recordPrediction: Function, recordPerpFill: Function, observePrice: (price: number, ts: number) => void, getMetrics: Function, start: Function, stop: Function, resetHistory: () => void}}
  */
 const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => [], journalWriter = appendRecord, scorecardDir = SCORECARD_DIR, unlinkFile = unlink, retentionLogger = scorecardLogger, perpBook = null, pruneLockWaitMs = PRUNE_LOCK_WAIT_MS, historyLockWaitMs = HISTORY_LOCK_WAIT_MS, priceSource = DEFAULT_PRICE_SOURCE, isSubstituteLatest = () => false }) => {
   const currentSource = () => (typeof priceSource === 'function' ? priceSource() : priceSource) ?? DEFAULT_PRICE_SOURCE
@@ -1410,11 +1410,31 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
     })
   }
 
-  return { recordPrediction, recordPerpFill, observePrice, getMetrics, start, stop }
+  /**
+   * Forget every outcome, tally and pending prediction, and start the adaptive
+   * weights from the engine defaults again: a price source switch archived the
+   * journal this history came from.
+   */
+  const resetHistory = () => {
+    for (const t of pendingTimeouts) clearTimeout(t)
+    pendingTimeouts.clear()
+    pendingContracts.clear()
+    knockedOutContracts.clear()
+    outcomeBuffer.length = 0
+    totalPredictions = 0
+    totalSkipped = 0
+    lastSampleTs = 0
+    lastEmitTs = 0
+    adaptiveWeights = { ...BASE_WEIGHTS }
+  }
+
+  return { recordPrediction, recordPerpFill, observePrice, getMetrics, start, stop, resetHistory }
 }
 
 module.exports = {
   createScorecard,
+  SCORECARD_DIR,
+  recordSource,
   computeAdaptiveWeights,
   computeTrainingMetrics,
   evaluateContractOutcome,
