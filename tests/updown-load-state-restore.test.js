@@ -3,6 +3,7 @@ const { describe, it } = require('node:test')
 const assert = require('node:assert/strict')
 const { createUpDownService } = require('../src/updown/updown-service')
 const { scorecardDirection } = require('../src/updown/scorecard')
+const { createPriceSources } = require('../src/updown/price-source')
 
 const io = { to: () => ({ emit: () => {} }) }
 
@@ -11,7 +12,8 @@ const makeService = (files) => createUpDownService(io, {
   readJSON: (file, fallback) => (file in files ? structuredClone(files[file]) : fallback),
   writeJSON: (file, state) => { files[file] = structuredClone(state) },
   DATA_DIR: '/tmp/updown-load-state-restore',
-  candleCache: { getCandles: () => [], isSeeded: () => true },
+  priceSources: createPriceSources({ candleCache: { getCandles: () => [], isSeeded: () => true }, cryptocomCandles: null }),
+  getPriceSource: () => 'coinbase',
   createScorecard: () => ({
     start: () => Promise.resolve(),
     stop: () => {},
@@ -35,7 +37,8 @@ describe('UpDown loadState replaces in-memory state (restore reload)', () => {
       readJSON: () => state,
       writeJSON: () => {},
       DATA_DIR: '/tmp/updown-load-state-restore',
-      candleCache: { getCandles: () => [], isSeeded: () => true },
+      priceSources: createPriceSources({ candleCache: { getCandles: () => [], isSeeded: () => true }, cryptocomCandles: null }),
+      getPriceSource: () => 'coinbase',
       createSignalEngine: () => {
         const i = flushStates.push({}) - 1
         return {

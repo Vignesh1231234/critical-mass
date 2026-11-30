@@ -8,6 +8,7 @@ const path = require('path');
 
 const { quarantineIfUnreadable } = require('../src/state-file-quarantine');
 const { createUpDownService } = require('../src/updown/updown-service');
+const { createPriceSources } = require('../src/updown/price-source');
 const { createSentinelService } = require('../src/sentinel/sentinel-service');
 const { createOperatorAuth } = require('../src/operator-auth');
 const { readJSON, writeJSON } = require('../src/shared-utils');
@@ -71,7 +72,7 @@ describe('UpDown and Sentinel loadState', () => {
     const file = path.join(dir, 'updown-state.json');
     fs.writeFileSync(file, BAD);
     const writes = [];
-    createUpDownService(io, { readJSON, writeJSON: (f) => writes.push(f), DATA_DIR: dir, candleCache: {} });
+    createUpDownService(io, { readJSON, writeJSON: (f) => writes.push(f), DATA_DIR: dir, priceSources: createPriceSources({ candleCache: {}, cryptocomCandles: null }), getPriceSource: () => 'coinbase' });
     assert.equal(fs.existsSync(file), false);
     const [moved] = corruptFiles(dir, 'updown-state.json');
     assert.equal(fs.readFileSync(path.join(dir, moved), 'utf8'), BAD);
@@ -80,7 +81,7 @@ describe('UpDown and Sentinel loadState', () => {
 
   it('UpDown with a missing file starts empty without quarantine', () => {
     const dir = tmpDir();
-    createUpDownService(io, { readJSON, writeJSON, DATA_DIR: dir, candleCache: {} });
+    createUpDownService(io, { readJSON, writeJSON, DATA_DIR: dir, priceSources: createPriceSources({ candleCache: {}, cryptocomCandles: null }), getPriceSource: () => 'coinbase' });
     assert.deepEqual(fs.readdirSync(dir), []);
   });
 

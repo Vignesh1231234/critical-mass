@@ -38,6 +38,10 @@ const TICK_THROTTLE_MS = 1_000;
 const PRICE_STALE_MS = 30_000;
 const MAX_SIGNAL_HISTORY = 100;
 const SIGNAL_DEBOUNCE_MS = 5 * 60 * 1000; // 5 min minimum between same-type history entries
+/** getStatus().candleCounts keys, in their published order. */
+const CANDLE_COUNT_TIMEFRAMES = ['1m', '3m', '5m', '10m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'];
+/** Each source's overlay partner: the other venue. */
+const OTHER_SOURCE = { coinbase: 'cryptocom', cryptocom: 'coinbase' };
 
 const isFreshPrice = (price, lastTickAt, now = Date.now(), maxAgeMs = PRICE_STALE_MS) =>
   Number.isFinite(price) && price > 0 && Number.isFinite(lastTickAt) &&
@@ -79,16 +83,32 @@ const applyTickMomentumAdjustment = (result, tickMomentum, position) => {
  * @param {Function} deps.readJSON - Read JSON file
  * @param {Function} deps.writeJSON - Write JSON file
  * @param {string} deps.DATA_DIR - Data directory path
- * @param {Object} deps.candleCache - Shared candle cache instance
+ * @param {{get: (name: string) => import('./price-source').PriceSource | undefined}} deps.priceSources - price-source.js
+ * @param {() => string | null} deps.getPriceSource - selected source name; null when the setting is unreadable
  * @returns {Object}
  */
 const createUpDownService = (io, deps) => {
-  const { readJSON, writeJSON, DATA_DIR, candleCache } = deps;
+  const { readJSON, writeJSON, DATA_DIR, priceSources, getPriceSource } = deps;
   const stateFilePath = path.join(DATA_DIR, STATE_FILE);
 
-  // Signal engine uses a thin adapter over the shared candle cache (coinbase BTC data)
+  // The selected venue, read at construction and again at start(). Null means the
+  // setting is unreadable: no cycle runs, and the other venue is never a fallback.
+  /** @type {import('./price-source').PriceSource | null} */
+  let active = null;
+  const readActiveSource = () => {
+    let name = null;
+    try {
+      name = getPriceSource();
+    } catch (err) {
+      updownLogger.warn(`⚠️ 📊 UpDown price source setting unreadable err=${err.message}`, { action: 'price-source', error: err.message });
+    }
+    active = (name && priceSources.get(name)) || null;
+  };
+  readActiveSource();
+
+  // Both signal engines read candles through the active source.
   const candleAdapter = {
-    getCandles: (tf) => candleCache.getCandles('coinbase', tf),
+    getCandles: (tf) => active?.getCandles(tf) ?? [],
   };
   const signalEngineFactory = deps.createSignalEngine ?? createSignalEngine;
   const signalEngine = signalEngineFactory(candleAdapter);
@@ -112,8 +132,11 @@ const createUpDownService = (io, deps) => {
   let lastTickEmit = 0;
   let lastPrice = 0;
   let lastTickAt = 0;
+  /** @type {Record<string, {price: number, at: number}>} latest tick from each venue, active or not */
+  let lastBySource = {};
   let lastStaleLogAt = 0;
   let lastUnseededLogAt = 0;
+  let lastUnreadableLogAt = 0;
   let lastSignal = null;
   let lastSignalResult = null;
   let running = false;
@@ -251,15 +274,42 @@ const createUpDownService = (io, deps) => {
   };
 
   /**
-   * Handle a price tick from the exchange IPC stream
-   * @param {number} price - Current BTC price
-   * @param {number} timestamp - Tick timestamp (ms)
+   * The other venue's latest tick, for the chart overlay.
+   * @returns {{source: string, price: number, at: number} | null}
    */
-  const handlePriceTick = (price, timestamp) => {
+  const getOverlay = () => {
+    const source = active ? OTHER_SOURCE[active.name] : null;
+    const last = source ? lastBySource[source] : null;
+    return last ? { source, ...last } : null;
+  };
+
+  /**
+   * Why a running service is not cycling, or null when it is.
+   * @param {number} [now]
+   * @returns {null|'stale-price'|'candles-not-seeded'|'setting-unreadable'}
+   */
+  const getPauseReason = (now = Date.now()) => {
+    if (!active) return 'setting-unreadable';
+    if (!isFreshPrice(lastPrice, lastTickAt, now)) return 'stale-price';
+    if (!active.isSeeded()) return 'candles-not-seeded';
+    return null;
+  };
+
+  /**
+   * Handle a BTC price tick. Every venue's tick feeds the overlay; only the active
+   * venue's drives the price, the scorecard and the paper book.
+   * @param {number|string} price - Current BTC price
+   * @param {number} timestamp - Tick timestamp (ms)
+   * @param {string} source - 'coinbase' or 'cryptocom'
+   */
+  const handlePriceTick = (price, timestamp, source) => {
     if (!running) return;
+    if (!Object.hasOwn(OTHER_SOURCE, source)) return;
     const numericPrice = Number(price);
     if (!Number.isFinite(numericPrice) || numericPrice <= 0) return;
     const now = Date.now();
+    lastBySource[source] = { price: numericPrice, at: now };
+    if (source !== active?.name) return;
     lastPrice = numericPrice;
     lastTickAt = now;
     const tickTimestamp = Number.isFinite(Number(timestamp)) ? Number(timestamp) : now;
@@ -285,6 +335,8 @@ const createUpDownService = (io, deps) => {
         contract: contract.expiry ? contract : null,
         tickMomentum,
         perp: perpBook.snapshot(numericPrice),
+        priceSource: active.name,
+        overlay: getOverlay(),
       });
     }
   };
@@ -322,14 +374,28 @@ const createUpDownService = (io, deps) => {
    * Run signal computation and emit results
    */
   const runSignalCycle = () => {
-    if (!isFreshPrice(lastPrice, lastTickAt)) {
-      const now = Date.now();
+    const now = Date.now();
+    const pauseReason = getPauseReason(now);
+    if (pauseReason === 'setting-unreadable') {
+      if (now - lastUnreadableLogAt >= PRICE_STALE_MS) {
+        lastUnreadableLogAt = now;
+        updownLogger.warn('⚠️ 📊 UpDown signal cycle paused — price source setting unreadable', {
+          action: 'signal-cycle',
+          reason: pauseReason,
+        });
+      }
+      return;
+    }
+
+    // A stale selected venue pauses: the other venue's ticks are overlay only.
+    if (pauseReason === 'stale-price') {
       if (now - lastStaleLogAt >= PRICE_STALE_MS) {
         lastStaleLogAt = now;
         const age = lastTickAt > 0 ? now - lastTickAt : null;
-        updownLogger.warn(`⚠️ 📊 UpDown signal cycle paused — BTC price feed stale ageMs=${age ?? 'unavailable'}`, {
+        updownLogger.warn(`⚠️ 📊 UpDown signal cycle paused — ${active.label} BTC price stale ageMs=${age ?? 'unavailable'}`, {
           action: 'signal-cycle',
-          reason: 'stale-price',
+          reason: pauseReason,
+          source: active.name,
           ageMs: age,
           staleAfterMs: PRICE_STALE_MS,
         });
@@ -337,16 +403,16 @@ const createUpDownService = (io, deps) => {
       return;
     }
 
-    // The candle cache is memory-only and reseeds after every gateway restart
+    // Both venues' candles are memory-only and reseed after every gateway restart
     // or restore. Scoring empty history reads as NEUTRAL, which would close a
     // restored long and book a trade the market never produced.
-    if (!candleCache.isSeeded('coinbase')) {
-      const now = Date.now();
+    if (pauseReason === 'candles-not-seeded') {
       if (now - lastUnseededLogAt >= PRICE_STALE_MS) {
         lastUnseededLogAt = now;
-        updownLogger.warn('⚠️ 📊 UpDown signal cycle paused — coinbase candle history not seeded yet', {
+        updownLogger.warn(`⚠️ 📊 UpDown signal cycle paused — ${active.label} candle history not seeded yet`, {
           action: 'signal-cycle',
-          reason: 'candles-not-seeded',
+          reason: pauseReason,
+          source: active.name,
         });
       }
       return;
@@ -497,10 +563,12 @@ const createUpDownService = (io, deps) => {
     running = true;
     io.to('updown').emit('updown:state', { running });
     lastTickAt = 0;
+    lastBySource = {};
     tickBuffer.length = 0;
+    readActiveSource();
 
-    // Set lastPrice from most recent candle if available
-    const candles1m = candleCache.getCandles('coinbase', '1m');
+    // Set lastPrice from the active source's most recent candle if available
+    const candles1m = active?.getCandles('1m') ?? [];
     if (candles1m.length > 0) {
       lastPrice = candles1m[candles1m.length - 1].close;
     }
@@ -509,7 +577,7 @@ const createUpDownService = (io, deps) => {
     // Uses scorecardSignalEngine (issue #212C), a dedicated instance, so the sampler's
     // reads don't advance the live cycle's crossover-detection memory.
     startPromise = Promise.resolve(scorecard.start(() => {
-      if (!candleCache.isSeeded('coinbase')) return null;
+      if (!active?.isSeeded()) return null;
       const sampled = scorecardSignalEngine.computeSignals(contract.expiry, scorecard.getMetrics());
       const aligned = alignJournalType(sampled, lastSignalResult?.type);
       if (aligned && lastSignalResult) {
@@ -596,19 +664,11 @@ const createUpDownService = (io, deps) => {
       scorecard: scorecard.getMetrics(),
       action: latestSignal?.action || perpBook.actionFor(latestSignal?.type),
       perp: perpSnap,
-      candleCounts: {
-        '1m': candleCache.getCandles('coinbase', '1m').length,
-        '3m': candleCache.getCandles('coinbase', '3m').length,
-        '5m': candleCache.getCandles('coinbase', '5m').length,
-        '10m': candleCache.getCandles('coinbase', '10m').length,
-        '15m': candleCache.getCandles('coinbase', '15m').length,
-        '30m': candleCache.getCandles('coinbase', '30m').length,
-        '1h': candleCache.getCandles('coinbase', '1h').length,
-        '2h': candleCache.getCandles('coinbase', '2h').length,
-        '4h': candleCache.getCandles('coinbase', '4h').length,
-        '1d': candleCache.getCandles('coinbase', '1d').length,
-        '1w': candleCache.getCandles('coinbase', '1w').length,
-      },
+      priceSource: active?.name ?? null,
+      overlay: getOverlay(),
+      pauseReason: running ? getPauseReason(now) : null,
+      substitutesLastHour: active?.substitutesLastHour() ?? 0,
+      candleCounts: Object.fromEntries(CANDLE_COUNT_TIMEFRAMES.map((tf) => [tf, candleAdapter.getCandles(tf).length])),
     };
   };
 
@@ -675,15 +735,15 @@ const createUpDownService = (io, deps) => {
   });
 
   /**
-   * BTC price at a past moment, from the finest cached timeframe that still
+   * BTC price at a past moment on the active source, from the finest cached timeframe that still
    * covers it (1m ≈ 3h, 1h ≈ 9 days). Null when no buffer reaches back.
    * @param {number} ts - epoch ms
    * @returns {number|null}
    */
   const getPriceAt = (ts) => {
     if (!Number.isFinite(ts)) return null;
-    for (const [tf, intervalMs] of [['1m', 60_000], ['5m', 300_000], ['15m', 900_000], ['1h', 3_600_000]]) {
-      const candle = candleCache.getCandles('coinbase', tf).find(c => ts >= c.timestamp && ts < c.timestamp + intervalMs);
+    for (const [tf, intervalMs] of /** @type {Array<[string, number]>} */ ([['1m', 60_000], ['5m', 300_000], ['15m', 900_000], ['1h', 3_600_000]])) {
+      const candle = candleAdapter.getCandles(tf).find(c => ts >= c.timestamp && ts < c.timestamp + intervalMs);
       if (candle) return candle.close;
     }
     // The forming minute is not in any completed buffer yet.
