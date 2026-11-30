@@ -68,17 +68,15 @@ const resolveListenHosts = (envHost, tailscale = tailscaleIpv4s(), { allowRemote
 }
 
 /**
- * Browser Origin allowed for the gateway: explicit list, *.ts.net, or 100.64/10.
+ * Browser Origin allowed for credentialed gateway CORS. Origins must be valid,
+ * serialized origins explicitly listed with their scheme, hostname, and port.
  * @param {string|undefined} origin
  * @param {string[]} allowlist
  */
 const isGatewayOrigin = (origin, allowlist = []) => {
   if (!origin) return true
-  if (allowlist.includes(origin)) return true
   if (!URL.canParse(origin)) return false
-  const { hostname } = new URL(origin)
-  if (hostname.endsWith('.ts.net')) return true
-  return isTailscaleIpv4(hostname)
+  return new URL(origin).origin === origin && allowlist.includes(origin)
 }
 
 /**

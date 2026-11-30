@@ -291,10 +291,10 @@ describe('operator authentication bootstrap', () => {
   it('rejects cross-origin bootstrap enrollment without bootstrap secret, even when CORS preflight is allowed', async () => {
     const authFile = tmpAuthFile();
     const foreignOrigin = 'https://void.taile8179.ts.net';
-    const corsMiddleware = createCorsMiddleware(['http://localhost:5570', 'http://localhost:5571']);
+    const corsMiddleware = createCorsMiddleware(['http://localhost:5570', 'http://localhost:5571', foreignOrigin]);
 
     await withServer({ authFile, readJSON, writeJSON }, async ({ baseUrl, reached }) => {
-      // 1. CORS preflight succeeds for allowed .ts.net origin
+      // 1. CORS preflight succeeds only because this exact origin is configured.
       const preflight = await fetch(`${baseUrl}/api/auth/password`, {
         method: 'OPTIONS',
         headers: {
@@ -495,6 +495,48 @@ describe('operator authentication boundary', () => {
       assert.equal(providerResponse.status, 200);
       assert.equal(runResponse.status, 202);
       assert.deepEqual(reached, { providers: 1, runs: 1 });
+    });
+  });
+
+  it('rejects cross-origin session reads while preserving same-origin and bearer access', async () => {
+    const authFile = tmpAuthFile();
+    seedPassword(authFile);
+    await withServer({ authFile, readJSON, writeJSON }, async ({ baseUrl, reached }) => {
+      const login = await fetch(`${baseUrl}/api/auth/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: PASSWORD }),
+      });
+      const cookie = login.headers.get('set-cookie').split(';')[0];
+      const gateway = new URL(baseUrl);
+      const hostileOrigins = [
+        'https://sibling.example.ts.net',
+        `${gateway.protocol}//${gateway.hostname}:${Number(gateway.port) + 1}`,
+        `https://${gateway.host}`,
+      ];
+
+      for (const origin of hostileOrigins) {
+        const protectedResponse = await fetch(`${baseUrl}/api/providers`, {
+          headers: { Cookie: cookie, Origin: origin },
+        });
+        assert.equal(protectedResponse.status, 403);
+        assert.deepEqual(await protectedResponse.json(), { error: 'Request origin is not authorized' });
+      }
+      const sessionProbe = await fetch(`${baseUrl}/api/auth/session`, {
+        headers: { Cookie: cookie, Origin: hostileOrigins[0] },
+      });
+      assert.equal(sessionProbe.status, 403);
+      assert.equal(reached.providers, 0);
+
+      const sameOrigin = await fetch(`${baseUrl}/api/providers`, {
+        headers: { Cookie: cookie, Origin: baseUrl },
+      });
+      assert.equal(sameOrigin.status, 200);
+      const bearer = await fetch(`${baseUrl}/api/providers`, {
+        headers: { Authorization: `Bearer ${PASSWORD}`, Origin: hostileOrigins[0] },
+      });
+      assert.equal(bearer.status, 200);
+      assert.equal(reached.providers, 2);
     });
   });
 
@@ -1095,8 +1137,9 @@ describe('operator realtime upgrade origin boundary', () => {
         { name: 'rejects a same-site sibling port', headers: { host, origin: 'http://127.0.0.1:3000' }, allowed: false },
         { name: 'accepts the production page origin', headers: { host, origin: baseUrl }, allowed: true },
         { name: 'accepts the Vite forwarded page host', headers: { host, origin: `http://${devHost}`, 'x-forwarded-host': devHost }, allowed: true },
-        { name: 'accepts a forwarded Tailscale page host', headers: { host, origin: `https://${tailscaleHost}`, 'x-forwarded-host': `${tailscaleHost}, internal:5570` }, allowed: true },
+        { name: 'accepts a forwarded Tailscale page origin', headers: { host, origin: `https://${tailscaleHost}`, 'x-forwarded-host': `${tailscaleHost}, internal:5570`, 'x-forwarded-proto': 'https' }, allowed: true },
         { name: 'rejects a mismatch against the forwarded host', headers: { host, origin: baseUrl, 'x-forwarded-host': devHost }, allowed: false },
+        { name: 'rejects a mismatch against the forwarded scheme', headers: { host, origin: `http://${tailscaleHost}`, 'x-forwarded-host': tailscaleHost, 'x-forwarded-proto': 'https' }, allowed: false },
         { name: 'rejects a malformed origin', headers: { host, origin: 'null' }, allowed: false },
         { name: 'rejects a foreign origin even with bearer credentials', headers: { host, origin: 'https://attacker.invalid', authorization: `Bearer ${PASSWORD}` }, allowed: false, bearerOnly: true },
         { name: 'accepts a session without an Origin header', headers: { host }, allowed: true },

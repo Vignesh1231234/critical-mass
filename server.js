@@ -123,7 +123,8 @@ const operatorAuth = createOperatorAuth({
 const ALLOW_REMOTE_LISTEN = operatorAuth.hasPassword() || operatorAuth.hasRemoteBootstrap();
 const LISTEN_HOSTS = resolveListenHosts(process.env.HOST, undefined, { allowRemote: ALLOW_REMOTE_LISTEN });
 
-// CORS allowlist -- local dev, plus Tailscale 100.x / *.ts.net (see isGatewayOrigin)
+// Exact credentialed CORS origins. Remote gateway pages are same-origin and do
+// not need a CORS grant; any cross-origin UI must be listed in full.
 const CORS_ORIGINS = (process.env.CORS_ORIGINS || `http://localhost:${PORT},http://localhost:5571`).split(',').map(s => s.trim());
 
 // Rooms a client may subscribe to: engine events forwarded over IPC with a

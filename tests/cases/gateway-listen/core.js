@@ -57,17 +57,20 @@ describe('resolveListenHosts', () => {
 describe('isGatewayOrigin', () => {
   const listed = ['http://localhost:5570', 'http://localhost:5571']
 
-  it('allows missing origin, the allowlist, MagicDNS, and 100.x', () => {
+  it('allows missing origin and exact configured origins', () => {
     assert.equal(isGatewayOrigin(undefined, listed), true)
     assert.equal(isGatewayOrigin('http://localhost:5571', listed), true)
-    assert.equal(isGatewayOrigin('http://void.taile8179.ts.net:5571', listed), true)
-    assert.equal(isGatewayOrigin('https://void.taile8179.ts.net', listed), true)
-    assert.equal(isGatewayOrigin('http://100.83.147.46:5570', listed), true)
   })
 
-  it('rejects unrelated origins', () => {
+  it('rejects unlisted, malformed, and non-origin values', () => {
+    assert.equal(isGatewayOrigin('http://void.taile8179.ts.net:5571', listed), false)
+    assert.equal(isGatewayOrigin('https://void.taile8179.ts.net', listed), false)
+    assert.equal(isGatewayOrigin('http://100.83.147.46:5570', listed), false)
+    assert.equal(isGatewayOrigin('http://localhost:5572', listed), false)
     assert.equal(isGatewayOrigin('http://evil.example', listed), false)
     assert.equal(isGatewayOrigin('http://192.168.1.14:5570', listed), false)
+    assert.equal(isGatewayOrigin('null', listed), false)
+    assert.equal(isGatewayOrigin('http://localhost:5571/path', listed), false)
   })
 })
 
@@ -89,7 +92,7 @@ describe('createCorsMiddleware', () => {
     const headers = {}
     let status = null
     let nextCalled = false
-    const req = { method: 'OPTIONS', headers: { origin: 'https://void.taile8179.ts.net', 'access-control-request-method': 'PATCH' } }
+    const req = { method: 'OPTIONS', headers: { origin: 'http://localhost:5571', 'access-control-request-method': 'PATCH' } }
     const res = {
       header: (k, v) => { headers[k] = v },
       vary: (field) => { headers.Vary = field },
@@ -97,28 +100,30 @@ describe('createCorsMiddleware', () => {
     }
     middleware(req, res, () => { nextCalled = true })
     assert.equal(status, 204)
-    assert.equal(headers['Access-Control-Allow-Origin'], 'https://void.taile8179.ts.net')
+    assert.equal(headers['Access-Control-Allow-Origin'], 'http://localhost:5571')
     assert.equal(headers['Access-Control-Allow-Credentials'], 'true')
     assert.ok(headers['Access-Control-Allow-Methods'].split(',').includes('PATCH'))
     assert.equal(headers.Vary, 'Origin')
     assert.equal(nextCalled, false)
   })
 
-  it('passes through OPTIONS for disallowed origin without CORS headers', () => {
-    const headers = {}
-    let status = null
-    let nextCalled = false
-    const req = { method: 'OPTIONS', headers: { origin: 'http://evil.example' } }
-    const res = {
-      header: (k, v) => { headers[k] = v },
-      vary: () => {},
-      sendStatus: (s) => { status = s },
+  it('passes through unlisted Tailscale and sibling-port preflights without CORS headers', () => {
+    for (const origin of ['https://void.taile8179.ts.net', 'http://localhost:5572']) {
+      const headers = {}
+      let status = null
+      let nextCalled = false
+      const req = { method: 'OPTIONS', headers: { origin } }
+      const res = {
+        header: (k, v) => { headers[k] = v },
+        vary: () => {},
+        sendStatus: (s) => { status = s },
+      }
+      middleware(req, res, () => { nextCalled = true })
+      assert.equal(status, null)
+      assert.equal(headers['Access-Control-Allow-Origin'], undefined)
+      assert.equal(headers['Access-Control-Allow-Credentials'], undefined)
+      assert.equal(nextCalled, true)
     }
-    middleware(req, res, () => { nextCalled = true })
-    assert.equal(status, null)
-    assert.equal(headers['Access-Control-Allow-Origin'], undefined)
-    assert.equal(headers['Access-Control-Allow-Credentials'], undefined)
-    assert.equal(nextCalled, true)
   })
 
   it('does not grant credentials when no Origin was sent', () => {
