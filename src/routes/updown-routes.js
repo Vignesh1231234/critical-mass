@@ -16,6 +16,7 @@ const { parseAllowedOrigins } = require('../ai-security');
 const { parsePaging, pagedEnvelope } = require('./route-utils');
 const { createTradeLog } = require('../updown/trade-log');
 const { readLastArchive } = require('../updown/source-switch');
+const { recordSource } = require('../updown/scorecard');
 const { validateConfigUpdate } = require('../config-validation');
 const { UPDOWN_CONFIG_SCHEMA } = require('../config-validator');
 const { createVisionClient, parseFiniteNumber, sanitizeExtractedFields } = require('../updown/vision-client');
@@ -43,6 +44,7 @@ const SWITCH_REFUSAL_STATUS = {
   UPDOWN_UNKNOWN_SOURCE: 400,
   UPDOWN_SAME_SOURCE: 409,
   UPDOWN_SWITCH_BUSY: 409,
+  UPDOWN_MAINTENANCE: 409,
   UPDOWN_HELD: 409,
   SCORECARD_LOCK_BUSY: 409,
 };
@@ -366,11 +368,16 @@ module.exports = (app, deps) => {
       return res.status(400).json({ success: false, error: 'to date is invalid' });
     }
 
+    // One venue's records only: the selected source, else the stamped history's,
+    // else Coinbase (an unstamped record is Coinbase's).
+    const { priceSource: selected, stateSource } = updownService.getStatus?.() ?? {};
+    const priceSource = selected ?? stateSource ?? 'coinbase';
     const { records, signature } = await readJSONLFiles(from, to);
     // buildScorecardAnalysis is pure over the records, and the records are fully
     // determined by the in-range files' names + size + mtime.
-    if (!lastAnalysis || lastAnalysis.key !== signature) {
-      lastAnalysis = { key: signature, result: buildScorecardAnalysis(records) };
+    const key = `${priceSource}|${signature}`;
+    if (!lastAnalysis || lastAnalysis.key !== key) {
+      lastAnalysis = { key, result: { ...buildScorecardAnalysis(records.filter((rec) => recordSource(rec) === priceSource)), priceSource } };
     }
     res.json(lastAnalysis.result);
   });

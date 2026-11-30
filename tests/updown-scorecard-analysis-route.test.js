@@ -17,7 +17,7 @@ const outcome = (predictionId, overrides = {}) => ({
 
 // Load the real route module with storage redirected and fs instrumented so the
 // test can see which reads the handler performs.
-const loadRoute = (dir) => {
+const loadRoute = (dir, updownService = {}) => {
   const counts = { asyncReads: 0, syncReads: 0 }
   const fsSpy = {
     ...fs,
@@ -38,7 +38,7 @@ const loadRoute = (dir) => {
   }, { filename: routePath })
   const handlers = new Map()
   const app = { get: (url, fn) => handlers.set(url, fn), post: () => {}, put: () => {}, delete: () => {} }
-  routeModule.exports(app, { updownService: {}, readJSON: () => ({}), DATA_DIR: dir })
+  routeModule.exports(app, { updownService, readJSON: () => ({}), DATA_DIR: dir })
   const handler = handlers.get('/api/updown/scorecard-analysis')
   const call = async (query = { from: DATE, to: DATE }) => {
     let body
@@ -60,7 +60,7 @@ describe('GET /api/updown/scorecard-analysis journal reads', () => {
 
     const { call, counts } = loadRoute(dir)
     const result = await call()
-    assert.deepEqual(JSON.parse(JSON.stringify(result)), JSON.parse(JSON.stringify(buildScorecardAnalysis(rows))))
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), JSON.parse(JSON.stringify({ ...buildScorecardAnalysis(rows), priceSource: 'coinbase' })))
     assert.equal(counts.syncReads, 0)
     assert.equal(counts.asyncReads, 1)
   })
@@ -102,6 +102,31 @@ describe('GET /api/updown/scorecard-analysis journal reads', () => {
     assert.equal(counts.asyncReads, 7 + 24, 'the long range reads only the days it has not cached')
     await call(recent)
     assert.equal(counts.asyncReads, 7 + 24, 'the recent window must still be served from cache')
+  })
+
+  it('analyses only the active price source records from a mixed journal', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scorecard-route-'))
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    const journalDir = path.join(dir, 'scorecard')
+    fs.mkdirSync(journalDir)
+    const coinbase = [outcome('a'), outcome('b', { priceSource: 'coinbase', compositeCorrect: false, priceChangeBps: -100, perpCorrect: false })]
+    const cryptocom = [outcome('c', { priceSource: 'cryptocom' })]
+    fs.writeFileSync(path.join(journalDir, DATE + '.jsonl'), [...coinbase, ...cryptocom].map(r => JSON.stringify(r)).join('\n') + '\n')
+
+    let status = { priceSource: 'cryptocom', stateSource: 'coinbase' }
+    const { call } = loadRoute(dir, { getStatus: () => status })
+    const onCryptocom = await call()
+    assert.equal(onCryptocom.priceSource, 'cryptocom')
+    assert.equal(onCryptocom.summary.outcomes, 1)
+    assert.deepEqual(JSON.parse(JSON.stringify(onCryptocom)), JSON.parse(JSON.stringify({ ...buildScorecardAnalysis(cryptocom), priceSource: 'cryptocom' })))
+
+    status = { priceSource: null, stateSource: 'coinbase' } // setting unreadable: the stamped history's venue
+    const onCoinbase = await call()
+    assert.equal(onCoinbase.priceSource, 'coinbase')
+    assert.equal(onCoinbase.summary.outcomes, 2, 'unstamped records count as coinbase')
+
+    status = { priceSource: null, stateSource: null }
+    assert.equal((await call()).priceSource, 'coinbase')
   })
 
   it('returns the empty analysis when the scorecard directory does not exist', async (t) => {

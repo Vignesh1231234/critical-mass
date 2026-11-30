@@ -225,6 +225,19 @@ describe('buildRuntimeHealth', () => {
     assert.equal(h.engines.updown.status, 'stopped');
     assert.equal(h.status, 'ok');
   });
+
+  it('an UpDown price source hold degrades with its reason, however fresh the price', async () => {
+    const ipc = makeIPC(() => envelope('ACTIVE'));
+    for (const pauseReason of ['source-mismatch', 'setting-unreadable']) {
+      const h = await run({ coinbase: ipc }, { updown: { running: true, priceFresh: true, priceAgeMs: 10, lastPrice: 5, pauseReason } });
+      assert.equal(h.engines.updown.status, 'degraded', pauseReason);
+      assert.equal(h.engines.updown.reason, pauseReason);
+      assert.equal(h.status, 'degraded');
+    }
+    const ok = await run({ coinbase: ipc }, { updown: { running: true, priceFresh: true, priceAgeMs: 10, lastPrice: 5, pauseReason: 'candles-not-seeded' } });
+    assert.equal(ok.engines.updown.status, 'ok', 'a warm-up pause is not a hold');
+    assert.equal(ok.engines.updown.reason, null);
+  });
 });
 
 const { deferred, until, startEngineIpc } = require('./helpers/ipc-command-harness');

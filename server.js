@@ -401,8 +401,14 @@ const cryptocomCandles = createCryptocomCandles({
 const updownService = createUpDownService(io, {
   exchangeIPCMap, readJSON, writeJSON, DATA_DIR,
   priceSources: createPriceSources({ candleCache, cryptocomCandles }),
-  getPriceSource: () => getUpDownConfig().priceSource,
+  // An unreadable setting throws its reason, so UpDown can log and report why it holds.
+  getPriceSource: () => {
+    const { priceSource, error } = getUpDownConfig();
+    if (error) throw new Error(error);
+    return priceSource;
+  },
   setPriceSource: setUpDownPriceSource,
+  isMaintenanceActive,
 });
 btcFeedService.subscribeIndex(({ value, timestamp }) => updownService.handlePriceTick(value, timestamp, 'cryptocom'));
 
