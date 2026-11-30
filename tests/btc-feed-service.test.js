@@ -217,6 +217,44 @@ describe('BTC feed Crypto.com trades', () => {
     assert.deepEqual(service.getStatus().trades, { connected: true, lastEventAt: T0 + 1000 });
   });
 
+  it('a snapshot frame listed newest first records the newest price', (t) => {
+    const { service, tradeClients, cryptoTrade, secondRows, live, tick } = setup(t);
+    live();
+    secondRows.length = 0;
+    const at = Date.now();
+    cryptoTrade(tradeClients[0], { price: 103, timestamp: at - 200 }); // newest first, as Crypto.com sends them
+    cryptoTrade(tradeClients[0], { price: 102, timestamp: at - 5_000 });
+    cryptoTrade(tradeClients[0], { price: 101, timestamp: at - 40_000 });
+    assert.deepEqual(service.getLatest().btcUsd, { value: 103, at });
+    tick(1000);
+    assert.deepEqual(secondRows.map((r) => r.btcUsd), [103]);
+  });
+
+  it('an older trade arriving after a newer one does not move the last price', (t) => {
+    const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
+    live();
+    cryptoTrade(tradeClients[0], { price: 200, timestamp: Date.now() });
+    const at = Date.now();
+    tick(500);
+    cryptoTrade(tradeClients[0], { price: 150, timestamp: at - 1_000 });
+    assert.deepEqual(service.getLatest().btcUsd, { value: 200, at });
+    cryptoTrade(tradeClients[0], { price: 210, timestamp: at });
+    assert.equal(service.getLatest().btcUsd?.value, 210, 'a trade at the same exchange time still advances');
+  });
+
+  it('a trade more than 2s old is not written to the second file', (t) => {
+    const { service, tradeClients, cryptoTrade, secondRows, live, tick } = setup(t);
+    live();
+    secondRows.length = 0;
+    cryptoTrade(tradeClients[0], { price: 90, timestamp: Date.now() - 2_001 }); // the newest seen, but stale
+    assert.equal(service.getLatest().btcUsd?.value, 90);
+    tick(1000);
+    assert.deepEqual(secondRows.map((r) => r.btcUsd), [], 'no row carries the stale price');
+    cryptoTrade(tradeClients[0], { price: 91, timestamp: Date.now() - 2_000 });
+    tick(1000);
+    assert.deepEqual(secondRows.map((r) => r.btcUsd), [91]);
+  });
+
   it('coverage is true only for a minute the source was connected for throughout', (t) => {
     const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
     const start = Math.ceil((T0 + 1000) / 60_000) * 60_000;

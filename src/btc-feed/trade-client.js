@@ -4,7 +4,8 @@
  * keys, no user channel.
  *
  * Frame shape (confirmed live with scripts/check-cryptocom-trades.js; the first
- * frame after subscribe replays a snapshot of recent trades):
+ * frame after subscribe replays a snapshot of recent trades, listed newest first,
+ * so its last row can be many seconds old; callers must not assume any order):
  *   {"result":{"channel":"trade","subscription":"trade.BTC_USD","data":[{"d":"id","t":ms,"p":"price","q":"qty","s":"BUY|SELL"}]}}
  */
 

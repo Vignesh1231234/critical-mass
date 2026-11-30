@@ -29,6 +29,8 @@ const SNAPSHOT_GRACE_MS = 5_000;
 /** How long a trade-source outage stays queryable through getTradeCoverage. */
 const TRADE_OUTAGE_KEEP_MS = 3_600_000;
 const SECOND_MS = 1000;
+/** A Crypto.com trade older than this on arrival (a replayed snapshot row) is not a price for this second. */
+const STALE_TRADE_MS = 2_000;
 const PRUNE_INTERVAL_MS = 86_400_000;
 
 /**
@@ -59,6 +61,8 @@ const createBtcFeedService = (io, {
   const tradeSubscribers = new Set();
   let lastTradePrice;
   let lastTradeAt = null;
+  /** Exchange time of the newest trade seen: a frame can list trades newest first, so later rows can be older. */
+  let newestTradeTimestamp = -Infinity;
   /** Spans the trade source was not connected, newest last; `to` is null while still down. */
   const tradeOutages = [{ from: -Infinity, to: /** @type {number | null} */ (null) }];
   let connectedAt = 0;
@@ -148,9 +152,12 @@ const createBtcFeedService = (io, {
   };
 
   const handleCryptoTrade = (trade) => {
-    lastTradePrice = trade.price;
-    lastTradeAt = now();
-    noteAccepted('btcUsd', trade.price);
+    if (trade.timestamp >= newestTradeTimestamp) {
+      newestTradeTimestamp = trade.timestamp;
+      lastTradePrice = trade.price;
+      lastTradeAt = now();
+      if (now() - trade.timestamp <= STALE_TRADE_MS) noteAccepted('btcUsd', trade.price);
+    }
     closeTradeOutage();
     for (const notify of tradeSubscribers) {
       try {
