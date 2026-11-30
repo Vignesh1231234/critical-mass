@@ -230,3 +230,63 @@ describe('candle-aggregator seed/live boundary (issue #145)', () => {
     assert.deepEqual(timestamps, [300_000]);
   });
 });
+
+describe('candle-aggregator pushMinute (finished 1m candles)', () => {
+  const minute = (i, open, high, low, close, volume) => ({
+    timestamp: i * 60_000, open, high, low, close, volume,
+  });
+
+  it('pushMinute rolls five minutes into one 5m candle', () => {
+    const agg = createCandleAggregator();
+    const done = [];
+    done.push(agg.pushMinute(minute(0, 10, 12, 9, 11, 1)));
+    done.push(agg.pushMinute(minute(1, 11, 15, 10, 14, 2)));
+    done.push(agg.pushMinute(minute(2, 14, 14, 8, 9, 3)));
+    done.push(agg.pushMinute(minute(3, 9, 13, 7, 12, 4)));
+    done.push(agg.pushMinute(minute(4, 12, 16, 11, 13, 5)));
+    // The 3m bucket [0, 180000) closes when minute 3 arrives; the 5m bucket [0, 300000)
+    // stays open until minute 5 arrives.
+    assert.deepEqual(done, [[], [], [], ['3m'], []]);
+    assert.deepEqual(agg.getCandles('5m'), []);
+
+    assert.deepEqual(agg.pushMinute(minute(5, 13, 13, 13, 13, 1)), ['5m']);
+    const [fiveM] = agg.getCandles('5m');
+    assert.equal(fiveM.timestamp, 0);
+    assert.equal(fiveM.open, 10, 'open from first minute');
+    assert.equal(fiveM.high, 16, 'high across minutes');
+    assert.equal(fiveM.low, 7, 'low across minutes');
+    assert.equal(fiveM.close, 13, 'close from last minute');
+    assert.equal(fiveM.volume, 15, 'volume sum 1+2+3+4+5');
+    assert.deepEqual(agg.getCandles('1m').map(c => c.timestamp), [0, 60_000, 120_000, 180_000, 240_000, 300_000]);
+  });
+
+  it('pushMinute ignores out-of-order minutes', () => {
+    const agg = createCandleAggregator();
+    assert.deepEqual(agg.pushMinute(minute(0, 1, 1, 1, 1, 1)), []);
+    assert.deepEqual(agg.pushMinute(minute(1, 2, 2, 2, 2, 1)), []);
+    // Same timestamp as the last completed 1m candle: ignored.
+    assert.deepEqual(agg.pushMinute(minute(1, 9, 9, 9, 9, 9)), []);
+    // Older than the last completed 1m candle: ignored.
+    assert.deepEqual(agg.pushMinute(minute(0, 9, 9, 9, 9, 9)), []);
+    assert.deepEqual(agg.getCandles('1m').map(c => [c.timestamp, c.volume]), [[0, 1], [60_000, 1]]);
+  });
+
+  it('a missing minute leaves a gap and the higher candle still closes', () => {
+    const agg = createCandleAggregator();
+    agg.pushMinute(minute(0, 10, 10, 10, 10, 1));
+    agg.pushMinute(minute(1, 10, 12, 10, 12, 1));
+    // minute 2 is missing: no bar is synthesised for it.
+    agg.pushMinute(minute(3, 12, 14, 12, 13, 1));
+    agg.pushMinute(minute(4, 13, 13, 9, 9, 1));
+    assert.deepEqual(agg.getCandles('1m').map(c => c.timestamp), [0, 60_000, 180_000, 240_000]);
+
+    // First minute of the next 5m bucket closes the 0 bucket with the four real minutes.
+    assert.deepEqual(agg.pushMinute(minute(5, 9, 9, 9, 9, 1)), ['5m']);
+    const [fiveM] = agg.getCandles('5m');
+    assert.equal(fiveM.timestamp, 0);
+    assert.equal(fiveM.volume, 4);
+    assert.equal(fiveM.high, 14);
+    assert.equal(fiveM.low, 9);
+    assert.equal(fiveM.close, 9);
+  });
+});
