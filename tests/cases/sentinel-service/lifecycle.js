@@ -198,9 +198,10 @@ describe('Sentinel timestamp refresh (issue #695)', () => {
 
       // Verify the persistent item was NOT pruned from seenGuids
       const latestWrite = writes.at(-1);
-      assert.ok(
-        latestWrite?.state?.seenGuids?.['guid-persistent'],
-        'Persistent item should still be in seenGuids after 8+ days (not pruned)'
+      assert.equal(
+        Object.keys(latestWrite?.state?.seenGuids || {}).length,
+        2,
+        'Both persistent items should remain seen after 8+ days'
       );
     } finally {
       // Restore Date.now
@@ -243,7 +244,8 @@ describe('Sentinel seen-item pruning (issue #1403)', () => {
       items: [item('g1', 'A'), item('g2', 'A')], enabled: 1, succeeded: 1, failed: 0, failures: [],
     }));
     service.dismissAlert('a1');
-    assert.deepEqual(Object.keys(writes.at(-1).seenGuids).sort(), ['g1', 'g2']);
+    assert.equal(Object.keys(writes.at(-1).seenGuids).length, 2);
+    assert.equal(writes.at(-1).seenGuidsVersion, 1);
     await service.forcePoll();
     assert.equal(service.getAlerts().length, 1);
     assert.equal(service.getAlerts()[0].id, 'a1');
@@ -256,12 +258,20 @@ describe('Sentinel seen-item pruning (issue #1403)', () => {
       seenGuids: { bad: { ts: old, source: 'B' }, gone: { ts: old, source: 'A' } },
       lastSuccessfulFetchAt: new Date().toISOString(),
     };
-    const { service, writes } = mk([{ name: 'A' }, { name: 'B' }], saved, async () => ({
+    let fetched = {
       items: [], enabled: 2, succeeded: 1, failed: 1, failures: [{ feed: 'B', category: 'network' }],
-    }));
+    };
+    const { service, writes } = mk([{ name: 'A' }, { name: 'B' }], saved, async () => fetched);
     await service.forcePoll();
     const seen = writes.at(-1).seenGuids;
-    assert.ok(seen.bad);
-    assert.equal(seen.gone, undefined);
+    assert.equal(Object.keys(seen).length, 1);
+    assert.equal(service.getStatus().seenItems, 1);
+
+    fetched = {
+      items: [item('bad', 'B'), item('gone', 'A')],
+      enabled: 2, succeeded: 2, failed: 0, failures: [],
+    };
+    await service.forcePoll();
+    assert.deepEqual(service.getAlerts().map(alert => alert.source), ['A']);
   });
 });
