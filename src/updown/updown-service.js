@@ -122,6 +122,8 @@ const createUpDownService = (io, deps) => {
     contractFn: () => contract,
     recentTicksFn: () => tickBuffer,
     perpBook,
+    priceSource: () => active?.name ?? null,
+    isSubstituteLatest: () => active?.isSubstituteLatest() ?? false,
   });
 
   const TICK_BUFFER_SIZE = 60;
@@ -136,7 +138,7 @@ const createUpDownService = (io, deps) => {
   let lastBySource = {};
   let lastStaleLogAt = 0;
   let lastUnseededLogAt = 0;
-  let lastUnreadableLogAt = 0;
+  let lastSourceHoldLogAt = 0;
   let lastSignal = null;
   let lastSignalResult = null;
   let running = false;
@@ -148,6 +150,12 @@ const createUpDownService = (io, deps) => {
   let position = null;
   /** @type {Array<Object>} */
   const signalHistory = [];
+  /**
+   * The venue the persisted paper history was built on: the file's `priceSource`
+   * ('coinbase' for a v1 or unstamped file). Null until a file is loaded or written.
+   * @type {string | null}
+   */
+  let stateSource = null;
 
   /**
    * Load persisted state from disk
@@ -158,6 +166,7 @@ const createUpDownService = (io, deps) => {
     if (Number(saved?.formatVersion) > STATE_FORMAT_VERSION) {
       throw new Error(`UpDown state at ${stateFilePath} was written by a newer build (format v${saved.formatVersion}; this build supports up to v${STATE_FORMAT_VERSION}). Running an older build over newer trading data is not supported — upgrade to the build that wrote it, or restore a backup taken before the upgrade (see UPGRADE.md).`);
     }
+    stateSource = saved ? (saved.priceSource ?? 'coinbase') : null;
     // A reload is a replacement, not a merge: after a restore, fields absent from
     // the restored file must not keep pre-restore in-memory values.
     contract = { expiry: null, target: null, stop: null, range: null, direction: null };
@@ -213,12 +222,35 @@ const createUpDownService = (io, deps) => {
   loadState();
 
   /**
+   * Why the paper history cannot run on the selected source: the setting is
+   * unreadable, or the saved state was built on the other venue. Nothing cycles
+   * and nothing is saved until the setting matches (or the archive-and-switch runs).
+   * @returns {null|'setting-unreadable'|'source-mismatch'}
+   */
+  const getSourceHold = () => {
+    if (!active) return 'setting-unreadable';
+    if (stateSource && stateSource !== active.name) return 'source-mismatch';
+    return null;
+  };
+
+  /** Throw before a state change that could not be saved under the current hold. */
+  const assertStateWritable = () => {
+    const hold = getSourceHold();
+    if (hold) {
+      throw new Error(`UpDown is paused (${hold}): paper history is on ${stateSource ?? 'no source yet'}, the setting says ${active?.name ?? 'unreadable'}. State is not saved until the source is resolved.`);
+    }
+  };
+
+  /**
    * Persist current state to disk
    */
   const persistState = () => {
+    assertStateWritable();
     const flushSetup = signalEngine.getFlushSetupState?.();
+    const priceSource = /** @type {import('./price-source').PriceSource} */ (active).name;
     writeJSON(stateFilePath, {
       formatVersion: STATE_FORMAT_VERSION,
+      priceSource,
       contract,
       position,
       signalHistory: signalHistory.slice(-MAX_SIGNAL_HISTORY),
@@ -226,6 +258,7 @@ const createUpDownService = (io, deps) => {
       ...(flushSetup ? { flushSetup } : {}),
       perpBook: perpBook.serialize(),
     });
+    stateSource = priceSource;
   };
 
   /**
@@ -286,12 +319,13 @@ const createUpDownService = (io, deps) => {
   /**
    * Why a running service is not cycling, or null when it is.
    * @param {number} [now]
-   * @returns {null|'stale-price'|'candles-not-seeded'|'setting-unreadable'}
+   * @returns {null|'stale-price'|'candles-not-seeded'|'setting-unreadable'|'source-mismatch'}
    */
   const getPauseReason = (now = Date.now()) => {
-    if (!active) return 'setting-unreadable';
+    const hold = getSourceHold();
+    if (hold) return hold;
     if (!isFreshPrice(lastPrice, lastTickAt, now)) return 'stale-price';
-    if (!active.isSeeded()) return 'candles-not-seeded';
+    if (!active?.isSeeded()) return 'candles-not-seeded';
     return null;
   };
 
@@ -376,12 +410,14 @@ const createUpDownService = (io, deps) => {
   const runSignalCycle = () => {
     const now = Date.now();
     const pauseReason = getPauseReason(now);
-    if (pauseReason === 'setting-unreadable') {
-      if (now - lastUnreadableLogAt >= PRICE_STALE_MS) {
-        lastUnreadableLogAt = now;
-        updownLogger.warn('⚠️ 📊 UpDown signal cycle paused — price source setting unreadable', {
+    if (pauseReason === 'setting-unreadable' || pauseReason === 'source-mismatch') {
+      if (now - lastSourceHoldLogAt >= PRICE_STALE_MS) {
+        lastSourceHoldLogAt = now;
+        updownLogger.warn(`⚠️ 📊 UpDown signal cycle paused — ${pauseReason} stateSource=${stateSource} setting=${active?.name ?? 'unreadable'}`, {
           action: 'signal-cycle',
           reason: pauseReason,
+          stateSource,
+          priceSource: active?.name ?? null,
         });
       }
       return;
@@ -573,6 +609,19 @@ const createUpDownService = (io, deps) => {
       lastPrice = candles1m[candles1m.length - 1].close;
     }
 
+    // A mismatched or unreadable source holds: no sampler, no cycle, no save.
+    // getStatus().pauseReason reports it; the archive-and-switch resolves it.
+    const hold = getSourceHold();
+    if (hold) {
+      updownLogger.warn(`⚠️ 📊 UpDown paused at start reason=${hold} stateSource=${stateSource} setting=${active?.name ?? 'unreadable'}`, {
+        action: 'start',
+        reason: hold,
+        stateSource,
+        priceSource: active?.name ?? null,
+      });
+      return null;
+    }
+
     // Start scorecard auto-sampling (every 60s) — awaits JSONL history hydration.
     // Uses scorecardSignalEngine (issue #212C), a dedicated instance, so the sampler's
     // reads don't advance the live cycle's crossover-detection memory.
@@ -635,7 +684,8 @@ const createUpDownService = (io, deps) => {
       signalInterval = null;
     }
     scorecard.stop();
-    persistState();
+    // A source hold never saves: the file keeps the stamp and history it was loaded with.
+    if (!getSourceHold()) persistState();
     updownLogger.info('ℹ️ 📊 UpDown service stopped', { action: 'stop' });
   };
 
@@ -665,6 +715,7 @@ const createUpDownService = (io, deps) => {
       action: latestSignal?.action || perpBook.actionFor(latestSignal?.type),
       perp: perpSnap,
       priceSource: active?.name ?? null,
+      stateSource,
       overlay: getOverlay(),
       pauseReason: running ? getPauseReason(now) : null,
       substitutesLastHour: active?.substitutesLastHour() ?? 0,
@@ -682,6 +733,7 @@ const createUpDownService = (io, deps) => {
    * @param {string | null} config.direction - 'up' or 'down'
    */
   const setContract = (config) => {
+    assertStateWritable();
     const nextVersion = (contract.version || 0) + 1;
     contract = { ...contract, ...config, version: nextVersion };
     persistState();
@@ -703,6 +755,7 @@ const createUpDownService = (io, deps) => {
    * @param {number} [pos.entryTime] - Entry timestamp
    */
   const setPosition = (pos) => {
+    assertStateWritable();
     position = { ...pos, entryTime: pos.entryTime || Date.now() };
     persistState();
     io.to('updown').emit('updown:changed', { field: 'position' });
@@ -716,9 +769,10 @@ const createUpDownService = (io, deps) => {
 
   /**
    * Get current trade context for enriching trade records
-   * @returns {{contract: Object, position: Object|null, lastPrice: number, latestSignal: Object|null, trendFilter: Object|null, volatility: Object|null}}
+   * @returns {{contract: Object, position: Object|null, lastPrice: number, latestSignal: Object|null, trendFilter: Object|null, volatility: Object|null, priceSource: string|null}}
    */
   const getTradeContext = () => ({
+    priceSource: active?.name ?? null,
     contract: { ...contract },
     position: position ? { ...position } : null,
     lastPrice: isFreshPrice(lastPrice, lastTickAt) ? lastPrice : null,
@@ -756,6 +810,7 @@ const createUpDownService = (io, deps) => {
    * Clear current position
    */
   const clearPosition = () => {
+    assertStateWritable();
     position = null;
     persistState();
     io.to('updown').emit('updown:changed', { field: 'position' });

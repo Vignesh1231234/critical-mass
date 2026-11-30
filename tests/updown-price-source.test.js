@@ -80,6 +80,7 @@ const harness = async (t, { source = 'coinbase', venueOpts, timers = true } = {}
     service, v, adapters, events, observed,
     computeCalls: () => computeCalls,
     sample: () => sampler(),
+    sampler: () => sampler,
     select: (name) => { selected = name },
   }
 }
@@ -200,7 +201,7 @@ describe('UpDown price sources', () => {
     h.service.handlePriceTick(200, Date.now(), 'cryptocom')
     t.mock.timers.tick(5_000)
     assert.equal(h.computeCalls(), 0)
-    assert.equal(h.sample(), null)
+    assert.equal(h.sampler(), undefined, 'the scorecard sampler is never started')
     const status = h.service.getStatus()
     assert.equal(status.priceSource, null)
     assert.equal(status.pauseReason, 'setting-unreadable')

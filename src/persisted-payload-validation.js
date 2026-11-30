@@ -136,8 +136,12 @@ const findInvalidLedgerReason = (data) => {
   return null;
 };
 
-/** On-disk format revision of updown-state.json (see updown-service.js). */
-const UPDOWN_STATE_FORMAT_VERSION = 1;
+/**
+ * On-disk format revision of updown-state.json (see updown-service.js).
+ * v2 adds `priceSource`, the venue the paper history was built on; a v1 file
+ * has none and counts as Coinbase.
+ */
+const UPDOWN_STATE_FORMAT_VERSION = 2;
 
 /** Top-level directories that never hold per-fund accounting files. */
 const NON_FUND_DIRS = new Set(['backups', 'updown']);

@@ -120,7 +120,8 @@ describe('UpDown state format version (#1397)', () => {
     seed(service)
     service.stop()
     const [key] = Object.keys(files)
-    assert.equal(files[key].formatVersion, 1)
+    assert.equal(files[key].formatVersion, 2)
+    assert.equal(files[key].priceSource, 'coinbase')
     assert.doesNotThrow(() => makeService(files))
   })
 

@@ -631,7 +631,7 @@ module.exports = (app, deps) => {
         direction: body.direction,
         exitTime: body.exitTime != null ? parseTradeTime(body.exitTime).iso : undefined,
         btcPriceAtExit: body.btcPriceAtExit != null ? parseFiniteNumber(body.btcPriceAtExit) : undefined,
-      }, { getPriceAt: (ms) => updownService.getPriceAt?.(ms) });
+      }, { ctx: updownService.getTradeContext?.() ?? {}, getPriceAt: (ms) => updownService.getPriceAt?.(ms) });
       res.json({ success: true, trade });
     } catch (err) {
       next(err);
