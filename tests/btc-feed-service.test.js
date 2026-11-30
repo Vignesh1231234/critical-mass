@@ -28,6 +28,8 @@ const setup = (t, over = {}) => {
   const historySamples = [];
   const historyDirs = [];
   const historyCalls = [];
+  const secondRows = [];
+  const secondCalls = [];
   const io = { to: (room) => ({ emit: (event, payload) => emitted.push({ room, event, payload }) }) };
   const service = createBtcFeedService(over.io || io, {
     DATA_DIR: '/data-root',
@@ -38,6 +40,12 @@ const setup = (t, over = {}) => {
       historyDirs.push(dir);
       return { add: (s) => historySamples.push(s), pause: async () => { historyCalls.push('pause'); }, resume: () => { historyCalls.push('resume'); } };
     },
+    createSecondRecorder: () => ({
+      record: (row) => secondRows.push(row),
+      pause: async () => { secondCalls.push('pause'); },
+      resume: () => { secondCalls.push('resume'); },
+      prune: async () => { secondCalls.push('prune'); return 0; },
+    }),
     logger: { info: () => {}, warn: (m) => logs.warn.push(m), error: (m) => logs.error.push(m) },
     ...over.deps,
   });
@@ -58,7 +66,7 @@ const setup = (t, over = {}) => {
     emitted.length = 0;
   };
   const tick = (ms) => t.mock.timers.tick(ms);
-  return { service, trades, indexes, tradeClients, cryptoTrade, emitted, logs, historySamples, historyDirs, historyCalls, trade, index, live, tick };
+  return { service, trades, indexes, tradeClients, cryptoTrade, emitted, logs, historySamples, historyDirs, historyCalls, secondRows, secondCalls, trade, index, live, tick };
 };
 
 describe('BTC feed sources', () => {
@@ -492,6 +500,37 @@ describe('BTC feed lifecycle', () => {
     await service.pauseHistory();
     service.resumeHistory();
     assert.deepEqual(historyCalls, ['pause', 'resume']);
+  });
+
+  it('passes second recorder pause and resume through', async (t) => {
+    const { service, secondCalls } = setup(t);
+    await service.pauseSeconds();
+    service.resumeSeconds();
+    assert.deepEqual(secondCalls, ['pause', 'resume']);
+  });
+
+  it('prunes second records on start', (t) => {
+    const { service, secondCalls } = setup(t);
+    service.start();
+    assert.deepEqual(secondCalls, ['prune']);
+  });
+
+  it('records each source only if it was accepted within the second that ended', (t) => {
+    const { service, indexes, tradeClients, secondRows, trade, trades, index, cryptoTrade, tick } = setup(t);
+    service.start();
+    trades[0].callbacks.onConnect();
+    indexes[0].callbacks.onConnect();
+    tradeClients[0].callbacks.onConnect();
+    tick(1500); // Coinbase accepts from the first whole second after connect; T0+1500
+    secondRows.length = 0;
+    trade(trades[0], { price: 100.5, timestamp: Date.now() });
+    index(indexes[0], 99, Date.now());
+    tick(500); // T0+2000 closes second T0+1000
+    assert.deepEqual(secondRows, [{ t: T0 + 1000, coinbase: 100.5, index: 99, btcUsd: null }]);
+    secondRows.length = 0;
+    cryptoTrade(tradeClients[0], { price: 98, timestamp: Date.now() });
+    tick(1000); // second T0+2000: only BTC_USD ticked
+    assert.deepEqual(secondRows, [{ t: T0 + 2000, coinbase: null, index: null, btcUsd: 98 }]);
   });
 
   it('opens nothing before start', (t) => {

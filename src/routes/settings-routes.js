@@ -92,6 +92,11 @@ module.exports = (app, deps) => {
       stop: () => btcFeedService.pauseHistory(),
       resume: () => btcFeedService.resumeHistory(),
     },
+    btcFeedService && {
+      name: 'BTC second recorder',
+      stop: () => btcFeedService.pauseSeconds(),
+      resume: () => btcFeedService.resumeSeconds(),
+    },
   ].filter(Boolean);
 
   // ============ Aggressiveness Presets ============

@@ -14,6 +14,7 @@ const { createSecondBars } = require('./second-bars');
 const { createIndexSeries } = require('./index-series');
 const indexClient = require('./index-client');
 const indexHistory = require('./index-history');
+const secondRecorder = require('./second-recorder');
 const tradeClient = require('./trade-client');
 
 const ROOM = 'btc-feed';
@@ -27,10 +28,12 @@ const DROPPED_WARN_COUNT = 50;
 const SNAPSHOT_GRACE_MS = 5_000;
 /** How long a trade-source outage stays queryable through getTradeCoverage. */
 const TRADE_OUTAGE_KEEP_MS = 3_600_000;
+const SECOND_MS = 1000;
+const PRUNE_INTERVAL_MS = 86_400_000;
 
 /**
  * @param {{to: (room: string) => {emit: (event: string, payload: any) => void}}} io - realtime bus
- * @param {{DATA_DIR: string, now?: () => number, createTradeFeed?: Function, createIndexClient?: Function, createTradeClient?: Function, createIndexHistory?: Function, logger?: any}} deps
+ * @param {{DATA_DIR: string, now?: () => number, createTradeFeed?: Function, createIndexClient?: Function, createTradeClient?: Function, createIndexHistory?: Function, createSecondRecorder?: Function, logger?: any}} deps
  */
 const createBtcFeedService = (io, {
   DATA_DIR,
@@ -39,11 +42,13 @@ const createBtcFeedService = (io, {
   createIndexClient = indexClient.createIndexClient,
   createTradeClient = tradeClient.createTradeClient,
   createIndexHistory = indexHistory.createIndexHistory,
+  createSecondRecorder = secondRecorder.createSecondRecorder,
   logger = createContextLogger({ module: 'btc-feed' }),
 }) => {
   const bars = createSecondBars({ now });
   const index = createIndexSeries({ now });
   const history = createIndexHistory({ dir: path.join(DATA_DIR, 'btc-feed'), logger });
+  const seconds = createSecondRecorder({ dir: path.join(DATA_DIR, 'btc-feed'), logger, now });
   let running = false;
   let statusChanged = false;
   /** @type {NodeJS.Timeout[]} */
@@ -205,6 +210,22 @@ const createBtcFeedService = (io, {
     }
   };
 
+  /** Record the second that just ended: each source's latest price if it was accepted within that second. */
+  const recordSecond = () => {
+    const t = Math.floor(now() / SECOND_MS) * SECOND_MS - SECOND_MS;
+    const within = (sample) => (sample && sample.at >= t && sample.at < t + SECOND_MS ? sample.value : null);
+    const latestNow = getLatest();
+    try {
+      seconds.record({ t, coinbase: within(latestNow.coinbase), index: within(latestNow.index), btcUsd: within(latestNow.btcUsd) });
+    } catch (err) {
+      logger.warn(`⚠️ [btc-feed] Second recorder rejected a row: ${err.message}`, { error: err.message });
+    }
+  };
+
+  const prune = () => {
+    seconds.prune().catch((err) => logger.warn(`⚠️ [btc-feed] Second record prune failed: ${err.message}`, { error: err.message }));
+  };
+
   const start = () => {
     if (running) return;
     running = true;
@@ -212,7 +233,10 @@ const createBtcFeedService = (io, {
     timers = [
       setInterval(emitChanges, EMIT_INTERVAL_MS),
       setInterval(() => { for (const source of sources) source.check(); }, WATCHDOG_INTERVAL_MS),
+      setInterval(recordSecond, SECOND_MS),
+      setInterval(prune, PRUNE_INTERVAL_MS),
     ];
+    prune();
     for (const timer of timers) timer.unref?.();
   };
 
@@ -264,7 +288,7 @@ const createBtcFeedService = (io, {
     return { low: Math.min(...seconds.map((b) => b.low)), high: Math.max(...seconds.map((b) => b.high)), complete: seconds.length === 60 };
   };
 
-  return { start, stop, getStatus, getWindow, subscribeIndex, subscribeTrades, getTradeCoverage, getLatest, getCoinbaseMinute, pauseHistory: () => history.pause(), resumeHistory: () => history.resume() };
+  return { start, stop, getStatus, getWindow, subscribeIndex, subscribeTrades, getTradeCoverage, getLatest, getCoinbaseMinute, pauseHistory: () => history.pause(), resumeHistory: () => history.resume(), pauseSeconds: () => seconds.pause(), resumeSeconds: () => seconds.resume() };
 };
 
 module.exports = { createBtcFeedService };

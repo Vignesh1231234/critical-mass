@@ -262,7 +262,7 @@ const runBackup = (kind, create, { stopGatewayWriters = true } = {}) => performB
   }), ...[{ name: 'UpDown paper book', book: upDipPaper }, { name: 'UpDown shadow book', book: upDipShadow }].map(({ name, book }) => {
     const wasRunning = book.isRunning();
     return { name, stop: () => book.stop(), resume: () => wasRunning ? book.start() : undefined };
-  }), { name: 'BTC index history', stop: () => btcFeedService.pauseHistory(), resume: () => btcFeedService.resumeHistory() }] : [],
+  }), { name: 'BTC index history', stop: () => btcFeedService.pauseHistory(), resume: () => btcFeedService.resumeHistory() }, { name: 'BTC second recorder', stop: () => btcFeedService.pauseSeconds(), resume: () => btcFeedService.resumeSeconds() }] : [],
   logger: createContextLogger({ module: 'backup-coordinator' }),
 });
 

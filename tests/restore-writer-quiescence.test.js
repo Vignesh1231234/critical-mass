@@ -541,7 +541,7 @@ describe('settings route is wired to the quiescence gate', () => {
 
   it('holds BTC index history while the archive is applied, even when applying fails', async () => {
     const order = [];
-    const invoke = setup(okIPC(), [], { extraDeps: { btcFeedService: { pauseHistory: async () => { order.push('pause'); }, resumeHistory: () => { order.push('resume'); } } } });
+    const invoke = setup(okIPC(), [], { extraDeps: { btcFeedService: { pauseHistory: async () => { order.push('pause'); }, resumeHistory: () => { order.push('resume'); }, pauseSeconds: async () => {}, resumeSeconds: () => {} } } });
     const res = await invoke();
     assert.equal(res.statusCode, 500, 'this fixture has no archive to apply');
     assert.deepEqual(order, ['pause', 'resume']);
