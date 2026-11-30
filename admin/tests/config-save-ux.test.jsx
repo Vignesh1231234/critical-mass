@@ -91,6 +91,20 @@ describe('config save response handling', () => {
     expect(onSave).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['toggle', 'full save'])('warns on a successful %s that requires a restart before engine status is available', async (action) => {
+    const saved = { ...config, dryRun: true, regime: { ...config.regime, minOrderSizeUsdc: 12 } }
+    stubSave(200, { success: true, persisted: true, applied: false, restartRequired: true, config: saved })
+    const onSave = vi.fn()
+    render(<ConfigEditor config={{ ...config, dryRun: false }} strategy="regime" onSave={onSave} />)
+    if (action === 'full save') fireEvent.change(screen.getByLabelText('Min Order Size ($)'), { target: { value: '12' } })
+    fireEvent.click(action === 'toggle'
+      ? screen.getByRole('switch', { name: 'Dry Run' })
+      : screen.getByRole('button', { name: /Save Configuration/ }))
+    await screen.findByText(/Restart the engine to apply it/)
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('switch', { name: 'Dry Run' }).getAttribute('aria-checked')).toBe('true')
+  })
+
   describe.each([
     ['regime', 'Dry Run'],
     ['regime', 'Enabled'],
