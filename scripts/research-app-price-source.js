@@ -45,6 +45,8 @@ const MINUTE_MS = 60_000
 /** A source that drove a knock-out touched the bound before the app's timestamp (plus slack). */
 const KO_BEFORE_MS = 10 * MINUTE_MS
 const KO_AFTER_MS = MINUTE_MS
+/** Share of the window's seconds a source needs for a second-level "no touch" to count. */
+const MIN_KO_COVERAGE = 0.95
 /** Minutes per candle request: under both venues' 300-row page. */
 const CHUNK_MINUTES = 290
 const MINUTE_NOTE = 'public 1m candles interpolated open→close; no public index history, so coinbase and btcUsd only'
@@ -123,6 +125,7 @@ const secondValue = (seconds, source, t) => {
 }
 
 const koWindow = (t) => ({ from: secondOf(t - KO_BEFORE_MS), to: secondOf(t + KO_AFTER_MS) })
+const windowLength = ({ from, to }) => (to - from) / SECOND_MS + 1
 
 /** Seconds of the window with a value for `source`. */
 const windowSeconds = (seconds, source, { from, to }) => {
@@ -164,7 +167,7 @@ const minutesNeeded = (items, seconds) => {
     for (const item of spread) if (secondValue(seconds, source, item.t) === null) needed[source].add(minuteOf(item.t))
     for (const ko of knockOuts) {
       const win = koWindow(ko.t)
-      if (windowSeconds(seconds, source, win).length) continue
+      if (secondTouch(ko, seconds, source).conclusive) continue
       for (let m = minuteOf(win.from); m <= win.to; m += MINUTE_MS) needed[source].add(m)
     }
   }
@@ -198,42 +201,69 @@ const verdictFor = (second) => {
   if (ranked.length >= 2) {
     const best = second[ranked[0]].residualMad
     const next = second[ranked[1]].residualMad
-    margin = round2(next > 0 ? (next - best) / next : 0)
+    margin = next > 0 ? (next - best) / next : 0
   }
-  const clear = n >= MIN_SECOND_MATCHES && margin >= MIN_MARGIN
+  // The raw ratio is tested; rounding is for display only.
+  const clear = n >= MIN_SECOND_MATCHES && margin !== null && margin >= MIN_MARGIN
   return {
     text: clear ? `consistent with ${ranked[0]}` : `not enough evidence (n=${n})`,
     source: clear ? ranked[0] : null,
     n,
-    margin,
+    margin: margin === null ? null : Math.round(margin * 10_000) / 10_000,
     rule: `≥${MIN_SECOND_MATCHES} second-level matches per source and a residual MAD ≥${MIN_MARGIN * 100}% below the next source's`,
   }
 }
 
+/** @param {Item} ko */
+const koBound = (ko) => {
+  const boundType = Math.abs(ko.price - ko.floor) <= Math.abs(ko.price - ko.ceiling) ? 'floor' : 'ceiling'
+  return { boundType, bound: boundType === 'floor' ? ko.floor : ko.ceiling }
+}
+
 /**
- * Whether each source touched a knock-out's bound in the window before it.
+ * A source's second-level view of a knock-out window. A touch counts at any coverage; a
+ * "no touch" only from MIN_KO_COVERAGE of the seconds, since a gap (or a wick inside a second,
+ * which keeps only its last value) can hide one.
+ * @param {Item} ko
+ * @param {Map<number, SecondRow>} seconds
+ * @param {string} source
+ */
+const secondTouch = (ko, seconds, source) => {
+  const { boundType, bound } = koBound(ko)
+  const win = koWindow(ko.t)
+  const secs = windowSeconds(seconds, source, win)
+  const hit = secs.find(({ v }) => (boundType === 'floor' ? v <= bound : v >= bound)) ?? null
+  const coverage = { seconds: secs.length, of: windowLength(win) }
+  return { hit, coverage, conclusive: Boolean(hit) || secs.length >= MIN_KO_COVERAGE * coverage.of }
+}
+
+/**
+ * Whether each source touched a knock-out's bound in the window before it: from the seconds
+ * when they settle it, else from minute candles (high/low), else `partial` or no data. Only a
+ * definite touch or no touch can make a disagreement.
  * @param {Item} ko
  * @param {Map<number, SecondRow>} seconds
  * @param {Record<string, Map<number, Candle>>} candles
  */
 const knockOutTouches = (ko, seconds, candles) => {
-  const boundType = Math.abs(ko.price - ko.floor) <= Math.abs(ko.price - ko.ceiling) ? 'floor' : 'ceiling'
-  const bound = boundType === 'floor' ? ko.floor : ko.ceiling
+  const { boundType, bound } = koBound(ko)
   const win = koWindow(ko.t)
   const atSec = (t) => Math.round((t - ko.t) / SECOND_MS)
   const sources = {}
   for (const source of SOURCES) {
-    const secs = windowSeconds(seconds, source, win)
-    if (secs.length) {
-      const hit = secs.find(({ v }) => (boundType === 'floor' ? v <= bound : v >= bound))
-      sources[source] = { touched: Boolean(hit), level: 'second', atSec: hit ? atSec(hit.t) : null }
+    const { hit, coverage, conclusive } = secondTouch(ko, seconds, source)
+    if (conclusive) {
+      sources[source] = { touched: Boolean(hit), level: 'second', atSec: hit ? atSec(hit.t) : null, coverage }
       continue
     }
     const bars = []
     for (let m = minuteOf(win.from); m <= win.to; m += MINUTE_MS) { const c = candles[source]?.get(m); if (c) bars.push(c) }
-    if (!bars.length) { sources[source] = { touched: null, level: null, atSec: null }; continue }
-    const hit = bars.find((c) => (boundType === 'floor' ? c.l <= bound : c.h >= bound))
-    sources[source] = { touched: Boolean(hit), level: 'minute', atSec: hit ? atSec(hit.t) : null }
+    if (bars.length) {
+      const bar = bars.find((c) => (boundType === 'floor' ? c.l <= bound : c.h >= bound))
+      sources[source] = { touched: Boolean(bar), level: 'minute', atSec: bar ? atSec(bar.t) : null, coverage }
+      continue
+    }
+    sources[source] = { touched: null, level: coverage.seconds ? 'partial' : null, atSec: null, coverage }
   }
   return { time: new Date(ko.t).toISOString(), price: ko.price, bound, boundType, sources }
 }
@@ -266,7 +296,7 @@ const analyze = ({ items, inputs, seconds, candles, since = null, fetchErrors = 
   })
   return {
     since, range: SPREAD_RANGE, inputs, excluded, second, minute, unmatched, fetchErrors,
-    knockOuts: { checked: checked.length, windowSec: [-KO_BEFORE_MS / SECOND_MS, KO_AFTER_MS / SECOND_MS], disagreements },
+    knockOuts: { checked: checked.length, windowSec: [-KO_BEFORE_MS / SECOND_MS, KO_AFTER_MS / SECOND_MS], minCoverage: MIN_KO_COVERAGE, disagreements, rows: checked },
     verdict: verdictFor(second),
   }
 }
@@ -281,7 +311,9 @@ const HEADER = `  ${'source'.padEnd(24)}${fmt('n', 5)}${fmt('buy med', 10)}${fmt
 /** The compact human table. */
 const formatReport = (report) => {
   const { inputs, excluded, knockOuts, verdict } = report
-  const touch = (s) => (s.touched === null ? 'no data' : s.touched ? `touched ${s.atSec}s (${s.level})` : `no touch (${s.level})`)
+  const touch = (s) => `${s.touched === null ? (s.level ?? 'no data') : s.touched ? `touched ${s.atSec}s (${s.level})` : `no touch (${s.level})`} [${s.coverage.seconds}/${s.coverage.of}s]`
+  const koLine = (k) => `  ${k.time} ${k.boundType} ${k.bound} (app ${k.price}): ${SOURCES.map((s) => `${s} ${touch(k.sources[s])}`).join(', ')}`
+  const others = knockOuts.rows.filter((k) => !knockOuts.disagreements.includes(k))
   const lines = [
     `App price source evidence: $${report.range} ranges${report.since ? `, since ${report.since}` : ''} (price − source, BTC dollars)`,
     `inputs: ${inputs.historyFills} history fills, ${inputs.tradeLogFills} trade-log fills, ${inputs.quoteSides} quote sides; ${inputs.duplicates} duplicates counted once`,
@@ -297,9 +329,10 @@ const formatReport = (report) => {
     `unmatched: ${SOURCES.map((s) => `${s} ${report.unmatched[s]}`).join(', ')}${report.fetchErrors ? `; ${report.fetchErrors} candle request(s) failed` : ''}`,
     '',
     `knock-outs: ${knockOuts.checked} checked (window ${knockOuts.windowSec[0]}s..+${knockOuts.windowSec[1]}s), ${knockOuts.disagreements.length} where the sources disagree on a touch`,
-    ...knockOuts.disagreements.map((k) => `  ${k.time} ${k.boundType} ${k.bound} (app ${k.price}): ${SOURCES.map((s) => `${s} ${touch(k.sources[s])}`).join(', ')}`),
+    ...knockOuts.disagreements.map(koLine),
+    ...(others.length ? ['  agreeing or inconclusive:', ...others.map((k) => `  ${koLine(k)}`)] : []),
     '',
-    `verdict: ${verdict.text}; margin ${verdict.margin == null ? 'n/a' : `${round2(verdict.margin * 100)}%`} (needs ≥${MIN_MARGIN * 100}%); rule: ${verdict.rule}`,
+    `verdict: ${verdict.text}; margin ${verdict.margin == null ? 'n/a' : `${(verdict.margin * 100).toFixed(1)}%`} (needs ≥${MIN_MARGIN * 100}%); rule: ${verdict.rule}`,
   ]
   return lines.join('\n')
 }
