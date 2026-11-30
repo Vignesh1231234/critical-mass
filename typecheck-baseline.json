@@ -59,7 +59,7 @@
   "src/routes/settings-routes.js": 2,
   "src/routes/updown-routes.js": 16,
   "src/sell-fill-correction.js": 11,
-  "src/sentinel/sentinel-service.js": 7,
+  "src/sentinel/sentinel-service.js": 1,
   "src/simulation-policy.js": 16,
   "src/size-optimizer.js": 5,
   "src/stopped-fund-order-tracker.js": 15,

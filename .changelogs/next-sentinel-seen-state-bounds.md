@@ -1,0 +1,1 @@
+- Sentinel now stores fixed-size digests of feed item identifiers and caps its seen-item history, so an oversized or hostile feed cannot grow its state file without bound.
