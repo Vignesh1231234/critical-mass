@@ -16,6 +16,7 @@ const setup = (t, over = {}) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: T0 });
   const trades = [];
   const indexes = [];
+  const tradeClients = [];
   const factory = (list) => (...args) => {
     const callbacks = args[args.length - 1];
     const instance = { args, callbacks, connects: 0, disconnects: 0, connect: () => { instance.connects++; }, disconnect: () => { instance.disconnects++; } };
@@ -32,6 +33,7 @@ const setup = (t, over = {}) => {
     DATA_DIR: '/data-root',
     createTradeFeed: factory(trades),
     createIndexClient: factory(indexes),
+    createTradeClient: factory(tradeClients),
     createIndexHistory: ({ dir }) => {
       historyDirs.push(dir);
       return { add: (s) => historySamples.push(s), pause: async () => { historyCalls.push('pause'); }, resume: () => { historyCalls.push('resume'); } };
@@ -43,17 +45,20 @@ const setup = (t, over = {}) => {
   let id = 1;
   const trade = (feed, { side = 'buy', price = 100, size = 1, timestamp = Date.now(), tradeId = String(id++) } = {}) =>
     feed.callbacks.onTrade({ tradeId, price, size, side, timestamp });
+  const cryptoTrade = (client, { price = 100, qty = 1, side = 'buy', timestamp = Date.now(), tradeId = `c${id++}` } = {}) =>
+    client.callbacks.onTrade({ price, qty, side, timestamp, id: tradeId });
   const index = (client, value = 100, timestamp = Date.now()) => client.callbacks.onValue({ value, timestamp });
   /** Start, connect both sources and move to the first accepted second. */
   const live = () => {
     service.start();
     trades[0].callbacks.onConnect();
     indexes[0].callbacks.onConnect();
+    tradeClients[0].callbacks.onConnect();
     t.mock.timers.tick(1000);
     emitted.length = 0;
   };
   const tick = (ms) => t.mock.timers.tick(ms);
-  return { service, trades, indexes, emitted, logs, historySamples, historyDirs, historyCalls, trade, index, live, tick };
+  return { service, trades, indexes, tradeClients, cryptoTrade, emitted, logs, historySamples, historyDirs, historyCalls, trade, index, live, tick };
 };
 
 describe('BTC feed sources', () => {
@@ -154,12 +159,12 @@ describe('BTC feed consumers', () => {
 
   it('reports the latest accepted price of each source', (t) => {
     const { service, trades, indexes, trade, index, live, tick } = setup(t);
-    assert.deepEqual(service.getLatest(), { coinbase: null, index: null });
+    assert.deepEqual(service.getLatest(), { coinbase: null, index: null, btcUsd: null });
     live();
     trade(trades[0], { price: 101 });
     index(indexes[0], 99);
     tick(400);
-    assert.deepEqual(service.getLatest(), { coinbase: { value: 101, at: T0 + 1000 }, index: { value: 99, at: T0 + 1000 } });
+    assert.deepEqual(service.getLatest(), { coinbase: { value: 101, at: T0 + 1000 }, index: { value: 99, at: T0 + 1000 }, btcUsd: null });
   });
 
   it('keeps reporting the age of an old price rather than forgetting it', (t) => {
@@ -168,6 +173,76 @@ describe('BTC feed consumers', () => {
     trade(trades[0], { price: 101 });
     tick(120_000);
     assert.deepEqual(service.getLatest().coinbase, { value: 101, at: T0 + 1000 });
+  });
+});
+
+describe('BTC feed Crypto.com trades', () => {
+  it('subscribeTrades receives accepted trades unchanged, until unsubscribed', (t) => {
+    const { service, tradeClients, cryptoTrade, live } = setup(t);
+    const seen = [];
+    const unsubscribe = service.subscribeTrades((trade) => seen.push(trade));
+    live();
+    cryptoTrade(tradeClients[0], { price: 61000, qty: 0.5, side: 'sell', timestamp: 123, tradeId: 'a' });
+    assert.deepEqual(seen, [{ price: 61000, qty: 0.5, side: 'sell', timestamp: 123, id: 'a' }]);
+    unsubscribe();
+    cryptoTrade(tradeClients[0]);
+    assert.equal(seen.length, 1);
+  });
+
+  it('contains a trade subscriber that throws', (t) => {
+    const { service, tradeClients, cryptoTrade, live, logs } = setup(t);
+    const seen = [];
+    service.subscribeTrades(() => { throw new Error('consumer bug'); });
+    service.subscribeTrades((trade) => seen.push(trade.price));
+    live();
+    cryptoTrade(tradeClients[0], { price: 5 });
+    assert.deepEqual(seen, [5]);
+    assert.match(logs.warn[0], /consumer bug/);
+  });
+
+  it('getLatest reports btcUsd and getStatus reports trades', (t) => {
+    const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
+    live();
+    cryptoTrade(tradeClients[0], { price: 61234.5 });
+    tick(400);
+    assert.deepEqual(service.getLatest().btcUsd, { value: 61234.5, at: T0 + 1000 });
+    assert.deepEqual(service.getStatus().trades, { connected: true, lastEventAt: T0 + 1000 });
+  });
+
+  it('coverage is true only for a minute the source was connected for throughout', (t) => {
+    const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
+    const start = Math.ceil((T0 + 1000) / 60_000) * 60_000;
+    live();
+    assert.equal(service.getTradeCoverage(start), true, 'connected since before the minute');
+    assert.equal(service.getTradeCoverage(start - 120_000), false, 'not connected yet then');
+    for (let s = 0; s < 150; s++) { cryptoTrade(tradeClients[0]); tick(1000); }
+    assert.equal(service.getTradeCoverage(start), true);
+    tradeClients[0].callbacks.onDisconnect();
+    tick(2000);
+    tradeClients[0].callbacks.onConnect();
+    const disconnectedMinute = Math.floor((Date.now() - 2000) / 60_000) * 60_000;
+    assert.equal(service.getTradeCoverage(disconnectedMinute), false);
+    assert.equal(service.getTradeCoverage(disconnectedMinute + 60_000), true);
+    assert.equal(service.getTradeCoverage(start), true, 'earlier minutes are unaffected');
+  });
+
+  it('coverage is false while the source is down', (t) => {
+    const { service, tradeClients, live, tick } = setup(t);
+    live();
+    tradeClients[0].callbacks.onDisconnect();
+    tick(1000);
+    assert.equal(service.getTradeCoverage(Math.floor(Date.now() / 60_000) * 60_000), false);
+  });
+
+  it('a silent trade source is recreated after 30s', (t) => {
+    const { trades, indexes, tradeClients, trade, index, live, tick } = setup(t);
+    live();
+    for (let i = 0; i < 7; i++) { trade(trades[0]); index(indexes[0]); tick(5_000); }
+    assert.equal(trades.length, 1);
+    assert.equal(indexes.length, 1);
+    assert.equal(tradeClients.length, 2);
+    assert.equal(tradeClients[0].disconnects, 1);
+    assert.equal(tradeClients[1].connects, 1);
   });
 });
 
