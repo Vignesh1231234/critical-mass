@@ -123,6 +123,7 @@ const createBtcFeedService = (io, {
     const result = bars.addTrade(trade);
     if (result === 'accepted') {
       acceptedSinceConnect = true;
+      noteAccepted('coinbase', bars.getLastPrice());
       return;
     }
     if (acceptedSinceConnect || now() - connectedAt < SNAPSHOT_GRACE_MS || ++droppedSinceConnect !== DROPPED_WARN_COUNT) return;
@@ -131,6 +132,7 @@ const createBtcFeedService = (io, {
 
   const handleIndex = (sample) => {
     if (!index.add(sample)) return;
+    noteAccepted('index', sample.value);
     try {
       history.add(sample);
     } catch (err) {
@@ -148,6 +150,7 @@ const createBtcFeedService = (io, {
   const handleCryptoTrade = (trade) => {
     lastTradePrice = trade.price;
     lastTradeAt = now();
+    noteAccepted('btcUsd', trade.price);
     closeTradeOutage();
     for (const notify of tradeSubscribers) {
       try {
@@ -210,15 +213,27 @@ const createBtcFeedService = (io, {
     }
   };
 
-  /** Record the second that just ended: each source's latest price if it was accepted within that second. */
-  const recordSecond = () => {
-    const t = Math.floor(now() / SECOND_MS) * SECOND_MS - SECOND_MS;
-    const within = (sample) => (sample && sample.at >= t && sample.at < t + SECOND_MS ? sample.value : null);
-    const latestNow = getLatest();
-    try {
-      seconds.record({ t, coinbase: within(latestNow.coinbase), index: within(latestNow.index), btcUsd: within(latestNow.btcUsd) });
-    } catch (err) {
-      logger.warn(`⚠️ [btc-feed] Second recorder rejected a row: ${err.message}`, { error: err.message });
+  /** Open seconds, keyed by second start: the last value each source accepted within it. */
+  const openSeconds = new Map();
+  /** @param {'coinbase' | 'index' | 'btcUsd'} source */
+  const noteAccepted = (source, value) => {
+    const t = Math.floor(now() / SECOND_MS) * SECOND_MS;
+    const slot = openSeconds.get(t) ?? { t, coinbase: null, index: null, btcUsd: null };
+    slot[source] = value;
+    openSeconds.set(t, slot);
+  };
+
+  /** Write every second that is fully past, oldest first; the timer may fire late without moving a value. */
+  const flushSeconds = () => {
+    const at = now();
+    for (const slot of [...openSeconds.values()].sort((x, y) => x.t - y.t)) {
+      if (slot.t + SECOND_MS > at) break;
+      openSeconds.delete(slot.t);
+      try {
+        seconds.record(slot);
+      } catch (err) {
+        logger.warn(`⚠️ [btc-feed] Second recorder rejected a row: ${err.message}`, { error: err.message });
+      }
     }
   };
 
@@ -233,7 +248,7 @@ const createBtcFeedService = (io, {
     timers = [
       setInterval(emitChanges, EMIT_INTERVAL_MS),
       setInterval(() => { for (const source of sources) source.check(); }, WATCHDOG_INTERVAL_MS),
-      setInterval(recordSecond, SECOND_MS),
+      setInterval(flushSeconds, SECOND_MS),
       setInterval(prune, PRUNE_INTERVAL_MS),
     ];
     prune();

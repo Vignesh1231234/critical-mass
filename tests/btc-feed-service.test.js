@@ -533,6 +533,25 @@ describe('BTC feed lifecycle', () => {
     assert.deepEqual(secondRows, [{ t: T0 + 2000, coinbase: null, index: null, btcUsd: 98 }]);
   });
 
+  it('keeps each value in the second it was accepted when the timer fires late', (t) => {
+    let clock = T0 + 1000;
+    const { service, indexes, secondRows, index, tick } = setup(t, { deps: { now: () => clock } });
+    service.start();
+    clock = T0 + 1900;
+    index(indexes[0], 50, clock); // second T0+1000
+    clock = T0 + 2050;
+    index(indexes[0], 51, clock); // second T0+2000, before the timer's late fire
+    clock = T0 + 2100;
+    tick(1000); // the timer fires once, 100ms late for the T0+2000 boundary
+    assert.deepEqual(secondRows, [{ t: T0 + 1000, coinbase: null, index: 50, btcUsd: null }]);
+    clock = T0 + 3100;
+    tick(1000);
+    assert.deepEqual(secondRows, [
+      { t: T0 + 1000, coinbase: null, index: 50, btcUsd: null },
+      { t: T0 + 2000, coinbase: null, index: 51, btcUsd: null },
+    ]);
+  });
+
   it('opens nothing before start', (t) => {
     const { trades, indexes } = setup(t, { deps: { DATA_DIR: os.tmpdir() } });
     assert.equal(trades.length + indexes.length, 0);
