@@ -14,6 +14,7 @@
 
 const { IPC_CHANNELS } = require('./ipc-protocol');
 const { parseAggregateQuery } = require('../transactions-regime-query');
+const { hasPendingDcaImport } = require('../dca-conversion-transaction');
 
 /** Upper bound on joining the standalone consumer before an import; matches the start handover fence. */
 const CONVERSION_FENCE_TIMEOUT_MS = 30_000;
@@ -34,7 +35,7 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
     LIFECYCLE, saveRegimeRunningFlag, readBooleanFlag, parseFillsQuery,
     lookupStoppedFundTpOrder, createManualTradeImporter,
     fenceMarketDataService, startMarketDataService, wireMarketDataCallbacks,
-    isStartInFlight, convertingFunds,
+    isStartInFlight, convertingFunds, isDcaImportPending = hasPendingDcaImport,
   } = deps;
 
   // The only write in the regime:status path: the engine process owns
@@ -525,10 +526,10 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
         return { success: false, exchange, pair, error: err.message, recoveryPending: err.recoveryPending === true };
       }
     } finally {
-      // Some files may have been replaced (even by an aborted import) — drop
-      // the cached copy, then let a fresh consumer load what is on disk now.
+      // A retained journal still owns these files. Don't let a fill rewrite
+      // the ledger before recovery verifies the original or published bytes.
       invalidateStandaloneLedger(exchange, pair);
-      restartStandaloneConsumer(exchange, pair);
+      if (!isDcaImportPending(exchange, pair)) restartStandaloneConsumer(exchange, pair);
     }
   };
 

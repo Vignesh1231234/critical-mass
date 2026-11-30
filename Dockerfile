@@ -52,6 +52,8 @@ COPY --chown=1000:1000 shared/ ./shared/
 COPY --chown=1000:1000 engines/ ./engines/
 # Ordered gateway-then-engines stop, run by docker-entrypoint.sh on SIGTERM
 COPY --chown=1000:1000 scripts/pm2-stack.js ./scripts/pm2-stack.js
+# Archive and reset paper books after an operator stops the gateway.
+COPY --chown=1000:1000 scripts/reset-up-dip-paper.js ./scripts/reset-up-dip-paper.js
 
 # Copy built admin UI from builder stage
 COPY --chown=1000:1000 --from=builder /app/admin/dist ./admin/dist

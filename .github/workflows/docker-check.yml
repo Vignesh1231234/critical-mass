@@ -15,6 +15,7 @@ on:
       - shared/**
       - scripts/docker-*.sh
       - scripts/prepare-docker-storage.sh
+      - scripts/reset-up-dip-paper.js
       - .github/workflows/docker-build.yml
       - .github/workflows/docker-check.yml
 

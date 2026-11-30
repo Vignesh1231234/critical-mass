@@ -43,7 +43,7 @@ export default function useBtcSeconds(rangeSeconds) {
     let retryTimer = null
     let abortRead = null
     // Seconds pushed since the pending read began: newer than that read's snapshot.
-    let pushed = { bars: new Set(), index: new Set() }
+    let pushed = null
 
     const apply = ({ bars, index, status }, receivedAt, isRead = false) => {
       setElapsedAt(performance.now())
@@ -57,8 +57,10 @@ export default function useBtcSeconds(rangeSeconds) {
     }
     const onUpdate = (update) => {
       if (!update?.status || !Array.isArray(update.bars) || !Array.isArray(update.index)) return
-      for (const { t } of update.bars) pushed.bars.add(t)
-      for (const { t } of update.index) pushed.index.add(t)
+      if (pushed) {
+        for (const { t } of update.bars) pushed.bars.add(t)
+        for (const { t } of update.index) pushed.index.add(t)
+      }
       apply(update, performance.now())
     }
     const read = async () => {
@@ -68,7 +70,8 @@ export default function useBtcSeconds(rangeSeconds) {
       const controller = new AbortController()
       abortRead = controller
       const timeout = setTimeout(() => controller.abort(), READ_TIMEOUT_MS)
-      pushed = { bars: new Set(), index: new Set() }
+      const overtaking = { bars: new Set(), index: new Set() }
+      pushed = overtaking
       // Stamped at the request: however long the reply takes counts towards the age.
       const requestedAt = performance.now()
       let res
@@ -80,12 +83,13 @@ export default function useBtcSeconds(rangeSeconds) {
         clearTimeout(timeout)
       }
       if (mine !== request) return
+      pushed = null
       if (res.ok && res.data?.status) {
         setError(null)
         const { bars, index, status } = res.data
         apply({
-          bars: bars.filter(({ t }) => !pushed.bars.has(t)),
-          index: index.filter(({ t }) => !pushed.index.has(t)),
+          bars: bars.filter(({ t }) => !overtaking.bars.has(t)),
+          index: index.filter(({ t }) => !overtaking.index.has(t)),
           status,
         }, requestedAt, true)
       } else {

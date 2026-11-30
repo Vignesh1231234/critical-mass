@@ -40,7 +40,7 @@ const createFakeRegistry = () => {
  * Register the real regime IPC handlers with fake collaborators that log
  * every side effect, in order, into `calls`.
  */
-const createHarness = ({ fence = async () => ({ drained: true }), start = async () => ({ success: true }), isStartInFlight = () => false, convertingFunds = new Set(), regimeEngines = new Map() } = {}) => {
+const createHarness = ({ fence = async () => ({ drained: true }), start = async () => ({ success: true }), isStartInFlight = () => false, isDcaImportPending = () => false, convertingFunds = new Set(), regimeEngines = new Map() } = {}) => {
   const calls = [];
   const fenceTimeouts = [];
   const registry = createFakeRegistry();
@@ -58,7 +58,7 @@ const createHarness = ({ fence = async () => ({ drained: true }), start = async 
       return start(exchange, pair);
     },
     wireMarketDataCallbacks: () => calls.push('wire'),
-    isStartInFlight, convertingFunds,
+    isStartInFlight, isDcaImportPending, convertingFunds,
   });
   mock.method(dcaConverter, 'executeConversion', () => {
     calls.push('executeConversion');
@@ -107,10 +107,30 @@ describe('regime:convert-dca standalone fill-consumer fencing (issue #2100)', ()
     assert.equal(h.convertingFunds.size, 0);
   });
 
-  it('restarts the consumer even when the import itself fails', async () => {
+  it('restarts the consumer after an import abort that left no journal', async () => {
     const h = createHarness();
     mock.method(dcaConverter, 'executeConversion', () => {
       h.calls.push('executeConversion');
+      throw new Error('staging aborted');
+    });
+
+    const result = await h.convert({ preview: false }, EXCHANGE, PAIR);
+    await flush();
+
+    assert.deepEqual(result, { success: false, exchange: EXCHANGE, pair: PAIR, error: 'staging aborted', recoveryPending: false });
+    assert.deepEqual(h.calls, ['fence', 'invalidate', 'executeConversion', 'invalidate', 'start-standalone', 'wire']);
+  });
+
+  it('keeps the consumer stopped while an interrupted publication is recoverable, then restarts after recovery', async () => {
+    let journalPresent = false;
+    const h = createHarness({ isDcaImportPending: () => journalPresent });
+    mock.method(dcaConverter, 'executeConversion', () => {
+      h.calls.push('executeConversion');
+      if (journalPresent) {
+        journalPresent = false;
+        return { success: true };
+      }
+      journalPresent = true;
       const err = /** @type {Error & {recoveryPending?: boolean}} */ (new Error('publish interrupted'));
       err.recoveryPending = true;
       throw err;
@@ -120,7 +140,24 @@ describe('regime:convert-dca standalone fill-consumer fencing (issue #2100)', ()
     await flush();
 
     assert.deepEqual(result, { success: false, exchange: EXCHANGE, pair: PAIR, error: 'publish interrupted', recoveryPending: true });
-    assert.deepEqual(h.calls, ['fence', 'invalidate', 'executeConversion', 'invalidate', 'start-standalone', 'wire']);
+    assert.deepEqual(h.calls, ['fence', 'invalidate', 'executeConversion', 'invalidate']);
+    assert.equal(h.convertingFunds.size, 0, 'the fund can be recovered by a retry');
+
+    const retried = await h.convert({ preview: false }, EXCHANGE, PAIR);
+    await flush();
+
+    assert.equal(retried.success, true);
+    assert.deepEqual(h.calls.slice(4), ['fence', 'invalidate', 'executeConversion', 'invalidate', 'start-standalone', 'wire']);
+  });
+
+  it('keeps the consumer stopped when published files still have a journal', async () => {
+    const h = createHarness({ isDcaImportPending: () => true });
+
+    const result = await h.convert({ preview: false }, EXCHANGE, PAIR);
+    await flush();
+
+    assert.equal(result.success, true);
+    assert.deepEqual(h.calls, ['fence', 'invalidate', 'executeConversion', 'invalidate']);
   });
 
   it('does not wire callbacks for a consumer that failed to start', async () => {
@@ -279,7 +316,7 @@ const createEngineProcess = ({ fence }) => {
     regimeEngines, resolvePair: (_exchange, pair) => pair, fundKey, fundLabel, logger: silentLogger,
     readBooleanFlag, invalidateStandaloneLedger: () => {},
     fenceMarketDataService, startMarketDataService, wireMarketDataCallbacks: () => {},
-    isStartInFlight: lifecycle.isStartInFlight, convertingFunds,
+    isStartInFlight: lifecycle.isStartInFlight, isDcaImportPending: () => false, convertingFunds,
   });
   mock.method(dcaConverter, 'executeConversion', () => { calls.push('executeConversion'); return { success: true }; });
   return { calls, regimeEngines, start: registry.handlers.get('regime:start'), convert: registry.handlers.get(CONVERT) };
@@ -355,7 +392,7 @@ describe('regime:convert-dca with the real market-data registry (issue #2100)', 
       fenceMarketDataService: registry.fenceMarketDataService,
       startMarketDataService: registry.startMarketDataService,
       wireMarketDataCallbacks: () => {},
-      isStartInFlight: () => false, convertingFunds: new Set(),
+      isStartInFlight: () => false, isDcaImportPending: () => false, convertingFunds: new Set(),
     });
     mock.method(dcaConverter, 'executeConversion', () => {
       events.push('import');

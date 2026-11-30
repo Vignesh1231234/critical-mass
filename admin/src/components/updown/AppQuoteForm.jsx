@@ -67,7 +67,7 @@ export function ScreenshotQuote({ extracted }) {
       {error && <div role="alert" className="text-red-400">{error}</div>}
       {quote && <div className="text-gray-200">Spread {formatSpread(quote.halfSpread)} a side{recorded && ' recorded'}</div>}
       <label className="block text-2xs text-gray-400">Captured (only if this is an older screenshot)
-        <input type="datetime-local" value={captured} onChange={(e) => setCaptured(e.target.value)} className={FIELD} />
+        <input type="datetime-local" value={captured} disabled={saving} onChange={(e) => setCaptured(e.target.value)} className={FIELD} />
       </label>
       {quote && !recorded && <Button onClick={save} disabled={saving} variant="primary" size="compact-xs" className="w-full">Record quote</Button>}
     </div>
@@ -84,7 +84,12 @@ export default function AppQuoteForm({ last = null, onRecorded }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState(null)
-  const field = (name) => ({ value: form[name], onChange: (e) => setForm((f) => ({ ...f, [name]: e.target.value })), className: FIELD })
+  const field = (name) => ({
+    value: form[name],
+    disabled: saving,
+    onChange: (e) => setForm((f) => ({ ...f, [name]: e.target.value })),
+    className: FIELD,
+  })
 
   const save = async () => {
     setSaving(true)
