@@ -50,7 +50,9 @@ const GIVE_UP_MS = 120_000;
  */
 const QUIET_MS = 28_000;
 const STALL_MS = 30_000;
+/** A failed seed retries after 30s, doubling per failure to 15 min, back to 30s once one succeeds. */
 const SEED_RETRY_MS = 30_000;
+const SEED_RETRY_MAX_MS = 15 * 60_000;
 const FETCH_INTERVAL_MS = 20_000;
 const POLL_MS = 1_000;
 const MAX_PAGE = 300;
@@ -173,6 +175,7 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
   let next = 0;
   let subscribedAt = 0;
   let lastSeedAt = -Infinity;
+  let seedFailures = 0;
   let lastFetchAt = -Infinity;
   /** Exchange time of the last trade in minutes already settled or dropped. */
   let lastTradeTs = -Infinity;
@@ -238,17 +241,26 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
     }
   };
 
+  const seedRetryMs = () => Math.min(SEED_RETRY_MS * 2 ** Math.max(0, seedFailures - 1), SEED_RETRY_MAX_MS);
+
   /** Fetch all five timeframes and seed them against one instant, as candle-cache.js does. */
   const seed = async (mine) => {
     const startedAt = now();
-    if (startedAt - lastSeedAt < SEED_RETRY_MS) return;
+    if (startedAt - lastSeedAt < seedRetryMs()) return;
     lastSeedAt = startedAt;
-    const fetched = await Promise.all(SEED_TFS.map((tf) => quietly(() => fetchCandles(tf, { count: SEEDED[tf][1], endTs: startedAt }))));
+    /** Request failures, collected for one warning per attempt. @type {Set<string>} */
+    const errors = new Set();
+    const fetched = await Promise.all(SEED_TFS.map((tf) => fetchCandles(tf, { count: SEEDED[tf][1], endTs: startedAt }).catch((err) => {
+      errors.add(err.message);
+      return /** @type {Candle[]} */ ([]);
+    })));
     if (mine !== generation) return;
     const short = SEED_TFS.map((tf, i) => ({ tf, got: fetched[i].length, wanted: SEEDED[tf][1] }))
       .filter(({ got, wanted }) => got < wanted * MIN_SEED_SHARE);
     if (short.length) {
-      logger.warn(`⚠️ 🕯️ Crypto.com candles short: ${short.map(({ tf, got, wanted }) => `${tf} ${got}/${wanted}`).join(', ')}; retrying in ${SEED_RETRY_MS / 1000}s`, { action: 'cryptocom-candles-seed', short });
+      seedFailures++;
+      const failed = errors.size ? ` (${[...errors].join('; ')})` : '';
+      logger.warn(`⚠️ 🕯️ Crypto.com candles short: ${short.map(({ tf, got, wanted }) => `${tf} ${got}/${wanted}`).join(', ')}${failed}; retrying in ${seedRetryMs() / 1000}s`, { action: 'cryptocom-candles-seed', short, errors: [...errors] });
       return;
     }
     const at = now();
@@ -273,6 +285,7 @@ const createCryptocomCandles = ({ subscribeIndex, subscribeTrades, getTradeCover
     const recorded = new Set(minutes.map((m) => m.t));
     for (const c of seededMinutes) if (!recorded.has(c.timestamp)) substitutes.add(c.timestamp);
     agg = seeded;
+    seedFailures = 0;
     next = seededMinutes[seededMinutes.length - 1].timestamp + MINUTE_MS;
     dropBefore(next);
     logger.info(`ℹ️ 🕯️ Crypto.com candles seeded; live from ${new Date(next).toISOString()}`, { action: 'cryptocom-candles-seed', next, recordedMinutes: minutes.length });

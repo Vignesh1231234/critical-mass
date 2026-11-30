@@ -187,6 +187,18 @@ describe('UpDown state source stamp', () => {
     }
   })
 
+  it('an unreadable setting reports why in status', async t => {
+    const h = harness(t, { setting: new Error('Invalid global.updown.priceSource "kraken"; expected one of coinbase, cryptocom'), state: coinbaseState })
+    await h.service.start()
+    const status = h.service.getStatus()
+    assert.equal(status.pauseReason, 'setting-unreadable')
+    assert.equal(status.settingError, 'Invalid global.updown.priceSource "kraken"; expected one of coinbase, cryptocom')
+    h.service.stop()
+    h.select('coinbase')
+    await h.service.start()
+    assert.equal(h.service.getStatus().settingError, null, 'cleared once readable')
+  })
+
   it('an older build refuses v2', () => {
     // A build at v2 refuses v3 the way a v1 build refuses v2.
     assert.match(String(findIncompatiblePayloadReason('updown-state', { formatVersion: 3 })), /newer build \(format v3; this build supports up to v2\)/)

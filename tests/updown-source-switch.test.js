@@ -129,6 +129,40 @@ describe('archiveAndReset', () => {
     assert.equal(readLastArchive(DATA_DIR), null, 'an incomplete archive is never the last one')
   })
 
+  it('a failed move puts the moved entries back and throws', async t => {
+    const DATA_DIR = tempDir(t)
+    const scorecardDir = path.join(DATA_DIR, 'updown', 'scorecard')
+    seedScorecard(scorecardDir)
+    const before = readTree(scorecardDir)
+    const contents = before.map(name => [name, fs.statSync(path.join(scorecardDir, name)).isFile() ? fs.readFileSync(path.join(scorecardDir, name), 'utf8') : null])
+    const moves = []
+    const rename = (from, to) => {
+      moves.push([from, to])
+      if (moves.length === 3) throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' })
+      fs.renameSync(from, to)
+    }
+    await assert.rejects(
+      archiveAndReset({ from: 'coinbase', to: 'cryptocom', DATA_DIR, state: sections, scorecardDir, now: T0, rename }),
+      /EXDEV/,
+    )
+    assert.equal(moves.length, 3 + 2, 'the two moved entries came back')
+    assert.deepEqual(readTree(scorecardDir), before, 'every entry is back')
+    for (const [name, text] of contents) {
+      if (text !== null) assert.equal(fs.readFileSync(path.join(scorecardDir, name), 'utf8'), text, name)
+    }
+    assert.equal(fs.existsSync(path.join(DATA_DIR, 'updown', 'archive', ARCHIVE_NAME)), false, 'the incomplete archive is removed')
+    assert.equal(readLastArchive(DATA_DIR), null)
+  })
+
+  it('moves entries rather than copying them', async t => {
+    const DATA_DIR = tempDir(t)
+    const scorecardDir = path.join(DATA_DIR, 'updown', 'scorecard')
+    seedScorecard(scorecardDir)
+    const inode = fs.statSync(path.join(scorecardDir, '2025-12-31.jsonl')).ino
+    const { archiveDir } = await archiveAndReset({ from: 'coinbase', to: 'cryptocom', DATA_DIR, state: sections, scorecardDir, now: T0 })
+    assert.equal(fs.statSync(path.join(archiveDir, 'scorecard', '2025-12-31.jsonl')).ino, inode)
+  })
+
   it('refuses under the maintenance lock with nothing moved', async t => {
     const DATA_DIR = tempDir(t)
     const scorecardDir = path.join(DATA_DIR, 'updown', 'scorecard')
@@ -180,7 +214,7 @@ describe('scorecard.resetHistory', () => {
 })
 
 /** A service over real temp files: state, scorecard, trades and quotes. */
-const harness = (t, { setting = 'coinbase', state, cryptocomCandles = [candle(T0 - 60_000, 200)] } = {}) => {
+const harness = (t, { setting = 'coinbase', state, cryptocomCandles = [candle(T0 - 60_000, 200)], isMaintenanceActive } = {}) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: T0 })
   const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'updown-source-switch-'))
   /** @type {any} */
@@ -228,6 +262,7 @@ const harness = (t, { setting = 'coinbase', state, cryptocomCandles = [candle(T0
     }),
     getPriceSource: () => selected,
     setPriceSource: (name) => { selected = name },
+    isMaintenanceActive,
     createSignalEngine: engine,
     createScorecard: () => ({
       start: () => { calls.scorecardStart++; return Promise.resolve() },
@@ -338,6 +373,22 @@ describe('switchPriceSource', () => {
     assert.equal(h.saved().priceSource, 'coinbase')
     assert.equal(h.saved().perpBook.realizedPnl, 4.25)
     assert.equal(h.calls.resetHistory, 0)
+  })
+
+  it('switch refuses while a gateway backup or restore is running', async t => {
+    let maintenance = true
+    const h = harness(t, { state: coinbaseState, isMaintenanceActive: () => maintenance })
+    await h.service.start()
+    const before = readTree(h.scorecardDir)
+    await assert.rejects(h.service.switchPriceSource('cryptocom'), (err) => err.code === 'UPDOWN_MAINTENANCE' && /backup or restore/.test(err.message))
+    assert.deepEqual(readTree(h.scorecardDir), before, 'nothing archived')
+    assert.equal(fs.existsSync(path.join(h.DATA_DIR, 'updown', 'archive')), false)
+    assert.equal(h.setting(), 'coinbase')
+    assert.equal(h.service.getStatus().running, true, 'never stopped')
+    assert.equal(h.calls.scorecardStart, 1)
+    maintenance = false
+    await h.service.switchPriceSource('cryptocom')
+    assert.equal(h.setting(), 'cryptocom')
   })
 
   it('archive write failure leaves state and scorecard intact', async t => {
@@ -490,7 +541,7 @@ describe('UpDown config routes', () => {
     assert.equal(ok.statusCode, 200)
     assert.deepEqual(ok.body, { success: true, priceSource: 'cryptocom', archiveDir: '/data/updown/archive/x', summary: { from: 'coinbase', to: 'cryptocom' } })
 
-    for (const [code, status] of [['UPDOWN_SAME_SOURCE', 409], ['SCORECARD_LOCK_BUSY', 409], ['UPDOWN_SWITCH_BUSY', 409], ['UPDOWN_UNKNOWN_SOURCE', 400]]) {
+    for (const [code, status] of [['UPDOWN_SAME_SOURCE', 409], ['SCORECARD_LOCK_BUSY', 409], ['UPDOWN_SWITCH_BUSY', 409], ['UPDOWN_MAINTENANCE', 409], ['UPDOWN_UNKNOWN_SOURCE', 400]]) {
       failure = tagged(`refused ${code}`, code)
       const res = await put({ priceSource: 'cryptocom' })
       assert.equal(res.statusCode, status, code)

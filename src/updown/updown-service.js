@@ -93,26 +93,40 @@ const applyTickMomentumAdjustment = (result, tickMomentum, position) => {
  * @param {Function} deps.writeJSON - Write JSON file
  * @param {string} deps.DATA_DIR - Data directory path
  * @param {{get: (name: string) => import('./price-source').PriceSource | undefined}} deps.priceSources - price-source.js
- * @param {() => string | null} deps.getPriceSource - selected source name; null when the setting is unreadable
+ * @param {() => string | null} deps.getPriceSource - selected source name; throws (with the reason) or returns null when the setting is unreadable
  * @param {(name: string) => void} [deps.setPriceSource] - persist the selected source (config-utils setUpDownPriceSource)
+ * @param {() => boolean} [deps.isMaintenanceActive] - true while a gateway backup or restore holds the maintenance lock
  * @param {string} [deps.scorecardDir] - scorecard journal directory a switch archives
  * @returns {Object}
  */
 const createUpDownService = (io, deps) => {
-  const { readJSON, writeJSON, DATA_DIR, priceSources, getPriceSource, setPriceSource, scorecardDir = SCORECARD_DIR } = deps;
+  const { readJSON, writeJSON, DATA_DIR, priceSources, getPriceSource, setPriceSource, scorecardDir = SCORECARD_DIR, isMaintenanceActive = () => false } = deps;
   const stateFilePath = path.join(DATA_DIR, STATE_FILE);
+
+  const TICK_BUFFER_SIZE = 60;
+  const tickBuffer = []; // { price, timestamp }
+  let lastPrice = 0;
+  let lastTickAt = 0;
 
   // The selected venue, read at construction and again at start(). Null means the
   // setting is unreadable: no cycle runs, and the other venue is never a fallback.
   /** @type {import('./price-source').PriceSource | null} */
   let active = null;
+  /** Why the setting can't be read, while it can't; each new reason is logged once. @type {string | null} */
+  let settingError = null;
   const readActiveSource = () => {
     let name = null;
+    let error = null;
     try {
       name = getPriceSource();
+      if (name && !priceSources.get(name)) error = `Unknown UpDown price source ${JSON.stringify(name)}`;
     } catch (err) {
-      updownLogger.warn(`⚠️ 📊 UpDown price source setting unreadable err=${err.message}`, { action: 'price-source', error: err.message });
+      error = err.message;
     }
+    if (error && error !== settingError) {
+      updownLogger.warn(`⚠️ 📊 UpDown price source setting unreadable err=${error}`, { action: 'price-source', error });
+    }
+    settingError = error;
     const previous = active?.name ?? null;
     active = (name && priceSources.get(name)) || null;
     // The last price belongs to the venue that produced it: never show it under another.
@@ -145,14 +159,9 @@ const createUpDownService = (io, deps) => {
     isSubstituteLatest: () => active?.isSubstituteLatest() ?? false,
   });
 
-  const TICK_BUFFER_SIZE = 60;
-  const tickBuffer = []; // { price, timestamp }
-
   /** @type {NodeJS.Timeout | null} */
   let signalInterval = null;
   let lastTickEmit = 0;
-  let lastPrice = 0;
-  let lastTickAt = 0;
   /** @type {Record<string, {price: number, at: number}>} latest tick from each venue, active or not */
   let lastBySource = {};
   let lastStaleLogAt = 0;
@@ -633,11 +642,12 @@ const createUpDownService = (io, deps) => {
     // getStatus().pauseReason reports it; the archive-and-switch resolves it.
     const hold = getSourceHold();
     if (hold) {
-      updownLogger.warn(`⚠️ 📊 UpDown paused at start reason=${hold} stateSource=${stateSource} setting=${active?.name ?? 'unreadable'}`, {
+      updownLogger.warn(`⚠️ 📊 UpDown paused at start reason=${hold} stateSource=${stateSource} setting=${active?.name ?? 'unreadable'}${settingError ? ` err=${settingError}` : ''}`, {
         action: 'start',
         reason: hold,
         stateSource,
         priceSource: active?.name ?? null,
+        error: settingError,
       });
       return null;
     }
@@ -742,6 +752,7 @@ const createUpDownService = (io, deps) => {
       perp: perpSnap,
       priceSource: active?.name ?? null,
       stateSource,
+      settingError,
       overlay: getOverlay(),
       pauseReason: running ? getPauseReason(now) : null,
       substitutesLastHour: active?.substitutesLastHour() ?? 0,
@@ -905,6 +916,9 @@ const createUpDownService = (io, deps) => {
       throw codedError(`UpDown already prices from ${to}`, 'UPDOWN_SAME_SOURCE');
     }
     if (switching) throw codedError('A price source switch is already running', 'UPDOWN_SWITCH_BUSY');
+    if (isMaintenanceActive()) {
+      throw codedError('A gateway backup or restore is running; switch the price source when it finishes', 'UPDOWN_MAINTENANCE');
+    }
     if (typeof setPriceSource !== 'function') throw new Error('UpDown price source setting cannot be saved');
     switching = true;
     const wasRunning = running;

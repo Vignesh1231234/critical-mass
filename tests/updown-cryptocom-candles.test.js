@@ -340,6 +340,49 @@ describe('seeding', () => {
     assert.equal(candles.isSeeded(), true, '329 of 365 is at least 90%');
   });
 
+  it('an unreachable API backs the seed off from 30s to 15 min, one warning per attempt, reset on success', async () => {
+    const warnings = [];
+    let down = true;
+    make({
+      logger: { info() {}, warn: (msg) => warnings.push(msg) },
+      fetchCandles: async (tf, opts) => {
+        calls.push({ tf, ...opts });
+        if (down) throw new Error('getaddrinfo ENOTFOUND api.crypto.com');
+        const span = TF_MS[tf];
+        const lastBucket = Math.floor(opts.endTs / span) * span;
+        return Array.from({ length: opts.count }, (_, i) => restBar(tf, lastBucket - (opts.count - 1 - i) * span));
+      },
+    });
+    candles.start({ timer: false });
+    const attempts = () => new Set(calls.map((c) => c.endTs)).size;
+    const elapsed = [];
+    let attempt = clock;
+    await candles.poll();
+    for (let s = 0; s < 3 * 3600 && attempts() < 9; s++) {
+      const before = attempts();
+      await at(clock + 1_000);
+      if (attempts() > before) { elapsed.push(clock - attempt); attempt = clock; }
+    }
+    assert.deepEqual(elapsed.map((ms) => ms / 1000), [30, 60, 120, 240, 480, 900, 900, 900]);
+    assert.equal(warnings.length, 9, 'one warning per attempt, not one per timeframe');
+    assert.match(warnings[0], /ENOTFOUND/);
+    assert.match(warnings[0], /retrying in 30s/);
+    assert.match(warnings[8], /retrying in 900s/);
+
+    down = false;
+    await at(clock + 900_000);
+    assert.equal(candles.isSeeded(), true);
+    candles.stop();
+    down = true;
+    candles.start({ timer: false });
+    await candles.poll();
+    calls.length = 0;
+    await at(clock + 29_999);
+    assert.deepEqual(calls, []);
+    await at(clock + 1);
+    assert.ok(calls.length > 0, 'success reset the backoff to 30s');
+  });
+
   it('isSeeded waits for all five', async () => {
     failing.add('1h');
     make();
