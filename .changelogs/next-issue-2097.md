@@ -1,1 +1,0 @@
-- DCA order consolidation now re-sells only orders the exchange confirms are cancelled with nothing executed. Sells that are partially filled or no longer live are left out, and if a cancel is still unconfirmed after a few seconds of status checks, consolidation stops and restores the sells it had already cancelled.
