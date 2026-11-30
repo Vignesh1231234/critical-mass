@@ -18,7 +18,6 @@ const MAX_PASSWORD_HASH_JOBS = 16;
 const MIN_BOOTSTRAP_SECRET_LENGTH = 32;
 const BOOTSTRAP_HEADER = 'x-operator-bootstrap';
 const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'via', 'x-real-ip', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server'];
-const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 const parseCookies = (header = '') => Object.fromEntries(
   header.split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
@@ -41,13 +40,18 @@ const timingSafeEqual = (left, right) => {
 };
 
 const requestOriginMatches = (req) => {
-  const origin = (typeof req?.get === 'function' ? req.get('origin') : req?.headers?.origin) || '';
+  const getHeader = (name) => (typeof req?.get === 'function' ? req.get(name) : req?.headers?.[name]) || '';
+  const origin = getHeader('origin');
   if (!origin) return true;
-  const hostHeader = (typeof req?.get === 'function'
-    ? (req.get('x-forwarded-host') || req.get('host'))
-    : (req?.headers?.['x-forwarded-host'] || req?.headers?.host)) || '';
+  const hostHeader = getHeader('x-forwarded-host') || getHeader('host');
   const expectedHost = hostHeader.split(',')[0].trim();
-  return URL.canParse(origin) && new URL(origin).host === expectedHost;
+  const forwardedProto = getHeader('x-forwarded-proto').split(',')[0].trim().toLowerCase();
+  const expectedProtocol = forwardedProto || req?.protocol || (req?.socket?.encrypted ? 'https' : 'http');
+  if (!URL.canParse(origin)) return false;
+  const parsed = new URL(origin);
+  return parsed.origin === origin
+    && parsed.protocol === `${expectedProtocol}:`
+    && parsed.host.toLowerCase() === expectedHost.toLowerCase();
 };
 
 const isLoopbackRequest = (req) => {
@@ -376,7 +380,7 @@ const createOperatorAuth = ({
   const requireAuth = async (req, res, next) => {
     const auth = await authenticate(req.headers, peerOf(req), req.operatorAttemptReserved);
     if (!auth) return res.status(401).json({ error: 'Operator authentication required' });
-    if (auth.source === 'session' && MUTATING_METHODS.has(req.method) && !requestOriginMatches(req)) {
+    if (auth.source === 'session' && !requestOriginMatches(req)) {
       return res.status(403).json({ error: 'Request origin is not authorized' });
     }
     req.operator = { role: 'operator', authSource: auth.source };
@@ -386,7 +390,8 @@ const createOperatorAuth = ({
   // Realtime bus upgrade check (src/realtime-bus.js): the same session cookie
   // or bearer password as requireAuth. A browser always sends Origin on a
   // WebSocket handshake, and it must name this gateway — the same rule as a
-  // session-cookie mutation, so another page cannot ride the operator's cookie.
+  // session-authenticated API request, so another page cannot ride the
+  // operator's cookie.
   const authorizeUpgrade = async (req) => {
     if (!requestOriginMatches(req)) return false;
     return Boolean(await authenticate(req.headers, peerOf(req)));
@@ -407,6 +412,9 @@ const createOperatorAuth = ({
   const registerSessionRoutes = (app) => {
     app.get('/api/auth/session', async (req, res) => {
       const auth = await authenticate(req.headers, peerOf(req), req.operatorAttemptReserved);
+      if (auth?.source === 'session' && !requestOriginMatches(req)) {
+        return res.status(403).json({ error: 'Request origin is not authorized' });
+      }
       if (auth?.source === 'session') setSessionCookie(req, res);
       res.json({
         authenticated: Boolean(auth),
