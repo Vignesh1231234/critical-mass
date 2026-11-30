@@ -76,6 +76,10 @@ describe('PriceChart contract levels', () => {
     expect(linesOn5m({ expiry: Date.now() - 1000 })).toEqual([])
   })
 
+  it('drops levels when a legacy ISO expiry has passed', () => {
+    expect(linesOn5m({ expiry: new Date(Date.now() - 1000).toISOString() })).toEqual([])
+  })
+
   it('keeps them for a live contract or one without an expiry', () => {
     expect(linesOn5m({ expiry: Date.now() + 60_000 })).toHaveLength(2)
     cleanup()

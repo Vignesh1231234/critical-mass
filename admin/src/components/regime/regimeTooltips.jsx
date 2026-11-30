@@ -38,7 +38,7 @@ export const REGIME_TOOLTIPS = {
       <div className="mt-1">• <strong>Health</strong>: Ready / Safe / Paused / Stopped</div>
       <div>• <strong>Regime</strong>: in TREND, buys continue at Trend Scale × base size; a Trend Scale of 0 blocks them</div>
       <div>• <strong>Celestial bodies</strong>: open-position capacity by tier (Sun / Planet / Asteroid)</div>
-      <div>• <strong>Macro</strong>: long-term trend indicator (informational unless macro multipliers are non-zero)</div>
+      <div>• <strong>Macro</strong>: applies the active mode’s sizing, take-profit, and entry-offset settings. A size multiplier of 0 pauses new automatic entries.</div>
     </>
   ),
   entryMode: (

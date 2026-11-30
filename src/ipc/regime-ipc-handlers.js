@@ -267,7 +267,8 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
       } catch (err) {
         return { running: false, success: false, error: err.message };
       }
-      return { running: false, ...ledger.getFillPage(query) };
+      const lastPrice = getMarketDataService(exchange, resolvedPair)?.getMarketState().lastPrice;
+      return { running: false, ...ledger.getFillPage(query, lastPrice) };
     }
     return { running: true, ...engine.getFillPage(query) };
   });

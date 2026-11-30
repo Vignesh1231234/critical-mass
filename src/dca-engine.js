@@ -1543,7 +1543,8 @@ const priorSellRefusal = async (prior, config, adapter, exchange, pair) => {
 
   try {
     const found = await lookupDcaPlacement(prior, config, adapter);
-    if (found === null || (found?.filledSize === 0 && !isAdoptableOrder(found))) return null;
+    // A reported completion percentage can be positive before filled size is populated.
+    if (found === null || (found?.filledSize === 0 && !(found.completionPercentage > 0) && !isAdoptableOrder(found))) return null;
     if (found) {
       const orderId = found.orderId || prior.orderId;
       return refuse(

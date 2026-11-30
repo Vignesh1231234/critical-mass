@@ -1072,8 +1072,18 @@ describe('retryFailedSell (issue #1035)', () => {
         await assertNoDuplicateAfterOperator('buy-a', intent.id, 'adopt');
         const other = await engine.retryFailedSell(EXCHANGE, PAIR, 'buy-b');
         assert.equal(other.orderId, 'sell-live', 'every consolidated row is held');
-        ex.lookup = { orderId: 'sell-live', status: 'FILLED', filledSize: 0.0054 };
-        assert.equal((await engine.retryFailedSell(EXCHANGE, PAIR, 'buy-a')).code, 'placement_unresolved');
+        const getOrder = ex.adapter.getOrder;
+        ex.adapter.getOrder = async (orderId) => orderId === 'sell-live' ? ex.lookup : getOrder(orderId);
+        const attempts = ex.sellAttempts.length;
+        for (const execution of [
+          { status: 'FILLED', filledSize: 0.0054 },
+          { status: 'CANCELLED', filledSize: 0, completionPercentage: 25 },
+        ]) {
+          ex.lookup = { orderId: 'sell-live', ...execution };
+          const retry = await engine.retryFailedSell(EXCHANGE, PAIR, 'buy-a');
+          assert.equal(retry.code, 'placement_unresolved', `Prior sell reported ${execution.status} with execution`);
+        }
+        assert.equal(ex.sellAttempts.length, attempts);
       });
 
       it('an unknown restore sell stays unrepeatable after adoption; the undispatched row remains retryable', async () => {

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import InfoTooltip from '../src/components/InfoTooltip.jsx'
+import EntryStatusCard from '../src/components/regime/EntryStatusCard.jsx'
 import { computeTooltipPosition } from '../src/components/tooltipPosition.mjs'
 
 const rect = (left, top, w = 12, h = 12) => ({ left, top, right: left + w, bottom: top + h, width: w, height: h })
@@ -35,6 +36,11 @@ describe('InfoTooltip', () => {
     for (const button of buttons) assert.match(button, /aria-describedby="[^"]+-description"/)
     assert.match(html, /Configuration help/)
     assert.match(html, /ATR help/)
+  })
+
+  it('explains that a zero macro size multiplier pauses automatic entries', () => {
+    const html = renderToStaticMarkup(React.createElement(EntryStatusCard, { healthMode: 'ACTIVE' }))
+    assert.match(html, /A size multiplier of 0 pauses new automatic entries/)
   })
 
   for (const vw of [360, 768, 1280]) {

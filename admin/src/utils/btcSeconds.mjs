@@ -1,4 +1,5 @@
 // Pure helpers behind the UpDown 1s chart. Times are ms; intervals and ranges are seconds.
+import { parseExpiry } from './parseExpiry.mjs'
 
 export const INTERVALS = [1, 5, 15, 30]
 export const RANGES = [300, 900, 3600]
@@ -72,7 +73,7 @@ export function contractBounds(held, contract, nowMs = 0) {
   if (held?.contract && action !== 'EXPIRED') {
     return { floor: held.contract.floor, ceiling: held.contract.ceiling, label: 'your contract', note: action === 'CHECK_APP' ? 'check the app' : null }
   }
-  const expired = contract?.expiry != null && contract.expiry <= nowMs
+  const expired = parseExpiry(contract?.expiry) <= nowMs
   if (contract?.direction === 'up' && contract.stop && contract.target && !expired) {
     return { floor: contract.stop, ceiling: contract.target, label: 'configured contract', note: null }
   }
