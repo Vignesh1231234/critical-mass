@@ -22,6 +22,7 @@ const {
   getGlobalConfig,
   getBackupConfig,
   getDefaultPair,
+  getUpDownConfig,
 } = require('./src/config-utils');
 const {
   normalizeConfig,
@@ -399,8 +400,7 @@ const cryptocomCandles = createCryptocomCandles({
 const updownService = createUpDownService(io, {
   exchangeIPCMap, readJSON, writeJSON, DATA_DIR,
   priceSources: createPriceSources({ candleCache, cryptocomCandles }),
-  // Placeholder until the global.updown.priceSource setting exists.
-  getPriceSource: () => 'coinbase',
+  getPriceSource: () => getUpDownConfig().priceSource,
 });
 btcFeedService.subscribeIndex(({ value, timestamp }) => updownService.handlePriceTick(value, timestamp, 'cryptocom'));
 
