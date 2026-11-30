@@ -1,6 +1,6 @@
 {
   "name": "critical-mass",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "Multi-exchange BTC accumulation engine with celestial position management",
   "main": "index.js",
   "engines": {

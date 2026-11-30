@@ -1,1 +1,0 @@
-- Manual Trades unaccounted-fills scans now start with a POST request, so another page on the same site cannot trigger a long authenticated exchange-history scan.
