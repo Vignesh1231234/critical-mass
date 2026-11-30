@@ -213,17 +213,57 @@ describe('BTC feed Crypto.com trades', () => {
     const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
     const start = Math.ceil((T0 + 1000) / 60_000) * 60_000;
     live();
-    assert.equal(service.getTradeCoverage(start), true, 'connected since before the minute');
+    cryptoTrade(tradeClients[0]);
+    assert.equal(service.getTradeCoverage(start), true, 'trades flowing since before the minute');
     assert.equal(service.getTradeCoverage(start - 120_000), false, 'not connected yet then');
     for (let s = 0; s < 150; s++) { cryptoTrade(tradeClients[0]); tick(1000); }
     assert.equal(service.getTradeCoverage(start), true);
     tradeClients[0].callbacks.onDisconnect();
     tick(2000);
     tradeClients[0].callbacks.onConnect();
+    cryptoTrade(tradeClients[0]);
     const disconnectedMinute = Math.floor((Date.now() - 2000) / 60_000) * 60_000;
     assert.equal(service.getTradeCoverage(disconnectedMinute), false);
     assert.equal(service.getTradeCoverage(disconnectedMinute + 60_000), true);
     assert.equal(service.getTradeCoverage(start), true, 'earlier minutes are unaffected');
+  });
+
+  it('a minute starting within the subscribe delay after connect is not covered', (t) => {
+    const { service, tradeClients, cryptoTrade, tick } = setup(t);
+    service.start();
+    const start = Math.ceil((Date.now() + 1000) / 60_000) * 60_000;
+    tick(start - 500 - Date.now()); // the silent source may have been recreated meanwhile
+    const client = tradeClients[tradeClients.length - 1];
+    client.callbacks.onConnect(); // socket open, subscribe frame not sent yet
+    tick(500);
+    assert.equal(service.getTradeCoverage(start), false, 'connected but nothing delivered');
+    tick(700);
+    cryptoTrade(client);
+    assert.equal(service.getTradeCoverage(start), false, 'first trade came after the minute began');
+    assert.equal(service.getTradeCoverage(start + 60_000), true);
+  });
+
+  it('a subscribe error leaves coverage false while the socket stays connected', (t) => {
+    const { service, tradeClients, live, tick } = setup(t);
+    live(); // connected, but the subscription failed so no trade ever arrives
+    tick(5_000);
+    assert.equal(tradeClients.length, 1, 'watchdog has not fired yet');
+    assert.equal(service.getTradeCoverage(Math.floor(Date.now() / 60_000) * 60_000), false);
+  });
+
+  it('a stall recreate makes the silent span uncovered, back to the last trade', (t) => {
+    const { service, tradeClients, cryptoTrade, live, tick } = setup(t);
+    live();
+    const start = Math.ceil((Date.now() + 1000) / 60_000) * 60_000;
+    while (Date.now() < start) { cryptoTrade(tradeClients[0]); tick(1000); }
+    for (let s = 0; s < 20; s++) { cryptoTrade(tradeClients[0]); tick(1000); }
+    const lastTradeAt = Date.now() - 1000;
+    tick(30_000); // silent: watchdog recreates the source
+    assert.equal(tradeClients.length, 2);
+    tradeClients[1].callbacks.onConnect();
+    cryptoTrade(tradeClients[1]);
+    assert.equal(service.getTradeCoverage(start), false, 'the minute contains the silent span');
+    assert.equal(service.getTradeCoverage(Math.floor(lastTradeAt / 60_000) * 60_000), false);
   });
 
   it('coverage is false while the source is down', (t) => {

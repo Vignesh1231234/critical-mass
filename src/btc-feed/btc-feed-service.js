@@ -143,6 +143,7 @@ const createBtcFeedService = (io, {
   const handleCryptoTrade = (trade) => {
     lastTradePrice = trade.price;
     lastTradeAt = now();
+    closeTradeOutage();
     for (const notify of tradeSubscribers) {
       try {
         notify(trade);
@@ -152,8 +153,9 @@ const createBtcFeedService = (io, {
     }
   };
 
+  /** Backdated to the last trade: a silent stretch before a disconnect or stall is not proven covered. */
   const openTradeOutage = () => {
-    if (tradeOutages[tradeOutages.length - 1].to !== null) tradeOutages.push({ from: now(), to: null });
+    if (tradeOutages[tradeOutages.length - 1].to !== null) tradeOutages.push({ from: Math.min(now(), lastTradeAt ?? now()), to: null });
   };
   const closeTradeOutage = () => {
     const last = tradeOutages[tradeOutages.length - 1];
@@ -183,7 +185,7 @@ const createBtcFeedService = (io, {
   const tradeSource = createSource({
     name: 'Crypto.com trades',
     build: (guard, callbacks) => createTradeClient({ onTrade: guard(handleCryptoTrade), ...callbacks }),
-    onConnect: closeTradeOutage,
+    onConnect: () => {}, // an open socket is not a subscribed one: the first trade ends the outage
     onDisconnect: openTradeOutage,
     getLastEventAt: () => lastTradeAt,
   });
@@ -237,7 +239,7 @@ const createBtcFeedService = (io, {
     return () => { tradeSubscribers.delete(fn); };
   };
 
-  /** True only if the trade source was connected for the whole minute starting at `minuteStart`. */
+  /** True only if trades were flowing (first trade seen after connect, no disconnect or stall) for the whole minute starting at `minuteStart`. */
   const getTradeCoverage = (minuteStart) => {
     const end = minuteStart + 60_000;
     return !tradeOutages.some((o) => o.from < end && (o.to === null || o.to > minuteStart));
