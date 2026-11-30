@@ -226,7 +226,7 @@ function ConfigEditor({ config: initialConfig, regimeDefaults, onSave, exchange 
     try {
       const res = await apiPut(`/api/${exchange}/config${pairQuery}`, savePayload, { allowEmpty: true })
       const result = res.data || {}
-      if (res.ok) {
+      if (res.ok && result.restartRequired !== true) {
         loadDraft(result.config ?? config)
         dismissRestartWarning()
         notify('success', 'Configuration saved!')
@@ -274,7 +274,7 @@ function ConfigEditor({ config: initialConfig, regimeDefaults, onSave, exchange 
     try {
       const res = await doFetch()
       const result = res.data || {}
-      if (res.ok) {
+      if (res.ok && result.restartRequired !== true) {
         adoptToggle(result.config)
         dismissRestartWarning()
         notify('success', `${label} saved`)

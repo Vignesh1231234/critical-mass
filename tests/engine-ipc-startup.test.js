@@ -246,7 +246,7 @@ describe('IPC bind ownership and exchange startup', () => {
       await settle();
       assert.deepEqual(refusals, Array(6).fill('engine-initializing'));
       assert.equal(mutations, 0);
-      assert.deepEqual(h.calls, ['restore', 'base-config', 'namespace-migration', 'migration', 'funds', 'running-flag', 'state', 'fund-config', 'adapter', 'construct', 'trade']);
+      assert.deepEqual(h.calls, ['restore', 'base-config', 'namespace-migration', 'migration', 'funds', 'running-flag', 'state', 'adapter', 'fund-config', 'construct', 'trade']);
       await done;
       assert.deepEqual(h.exits, []);
       const frames = h.send('request', 'mutate');

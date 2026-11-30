@@ -137,7 +137,6 @@ const registerEngineLifecycleHandlers = (registry, deps) => {
       return { success: false, error: 'Fund is closed — click Reopen in the fund header, then Start', needsOperator: true };
     }
 
-    const fundConfig = getFundConfig(exchange, resolvedPair);
     const adapter = getAdapter(exchange);
 
     if (!adapter.hasValidKeys || !adapter.hasValidKeys()) {
@@ -170,6 +169,8 @@ const registerEngineLifecycleHandlers = (registry, deps) => {
     // absolute ledger path / parser internals across the IPC boundary.
     let engine;
     try {
+      // A config save can finish while the standalone consumer drains.
+      const fundConfig = getFundConfig(exchange, resolvedPair);
       engine = createRegimeEngine(exchange, resolvedPair, fundConfig, createEngineCallbacks(exchange, resolvedPair));
     } catch (err) {
       fundLogger.error(`❌ [${label}] Fill ledger init failed on regime:start: ${err.message}`, { error: err.message });

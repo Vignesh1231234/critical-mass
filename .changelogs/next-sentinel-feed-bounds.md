@@ -1,1 +1,0 @@
-- Sentinel feed polling now caps feed size, XML nodes and items per feed, and polls at most four feeds at once, so one oversized feed fails on its own without exhausting gateway memory.

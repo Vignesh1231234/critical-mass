@@ -1,1 +1,0 @@
-- Credentialed CORS is granted only to origins listed exactly in `CORS_ORIGINS`, and session-cookie API reads must come from the gateway's own origin. Other Tailscale MagicDNS hosts and 100.x addresses no longer get cross-origin access automatically; the admin UI served by the gateway is unaffected.

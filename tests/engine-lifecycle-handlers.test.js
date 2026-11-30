@@ -323,6 +323,28 @@ describe('engine-lifecycle-handlers', () => {
       assert.equal(h.runningFlags.get(fundKey(EXCHANGE, PAIR_A)), true);
     });
 
+    it('uses the latest dry-run setting after the standalone consumer drains', async () => {
+      let dryRun = false;
+      const fenceStarted = Promise.withResolvers();
+      const fenceCompleted = Promise.withResolvers();
+      const h = createHarness({
+        getFundConfig: () => ({ dryRun }),
+        fenceMarketDataService: () => {
+          fenceStarted.resolve();
+          return fenceCompleted.promise;
+        },
+      });
+      h.engineFactories.set(fundKey(EXCHANGE, PAIR_A), () => createFakeEngine(h.calls, EXCHANGE, PAIR_A));
+
+      const start = h.start({}, EXCHANGE, PAIR_A);
+      await fenceStarted.promise;
+      dryRun = true;
+      fenceCompleted.resolve({ drained: true });
+
+      assert.equal((await start).success, true);
+      assert.equal(h.calls.find(({ op }) => op === 'createRegimeEngine').fundConfig.dryRun, true);
+    });
+
     it('builds no engine and starts no writer when the standalone consumer cannot confirm its drain', async () => {
       const h = createHarness();
       h.fenceQueues.set(fundKey(EXCHANGE, PAIR_A), [{ drained: false }]);

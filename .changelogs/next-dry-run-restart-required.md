@@ -1,1 +1,0 @@
-- Turning dry-run on or off for a running regime fund now reports that an engine restart is required, and no longer copies the new mode into the running engine while its previous executor is still active.

@@ -89,7 +89,7 @@ describe('Sentinel poll lifecycle fencing', () => {
     assert.deepEqual(service.getAlerts(), []);
     assert.equal(service.getStatus().seenItems, 0);
     assert.equal(emitted.some(([event]) => event === 'sentinel:alert'), false);
-    assert.equal(writes.at(-1).state.seenGuids['guid-1'], undefined);
+    assert.deepEqual(writes.at(-1).state.seenGuids, {});
   });
 
   it('does not count a stale fetch rejection after stop as a current service error', async () => {
