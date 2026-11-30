@@ -39,6 +39,22 @@ describe('UpDown price source setting', () => {
     assert.equal(make({ updown: { priceSource: 5 } }).settings.getUpDownConfig().priceSource, null);
   });
 
+  it('malformed updown block returns null with error', () => {
+    for (const bad of [null, 'cryptocom', ['cryptocom'], 5]) {
+      const r = make({ updown: bad }).settings.getUpDownConfig();
+      assert.equal(r.priceSource, null);
+      assert.ok(r.error);
+    }
+  });
+
+  it('set replaces a malformed block', () => {
+    for (const bad of [null, 'cryptocom', ['x']]) {
+      const { config, settings } = make({ updown: bad });
+      settings.setUpDownPriceSource('cryptocom');
+      assert.deepEqual(config.global.updown, { priceSource: 'cryptocom' });
+    }
+  });
+
   it('set persists through mutateConfig and keeps other keys', () => {
     const { config, settings } = make({ updown: { other: 1 } });
     settings.setUpDownPriceSource('cryptocom');

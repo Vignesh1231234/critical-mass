@@ -11,6 +11,9 @@ const UPDOWN_DEFAULTS = Object.freeze({ priceSource: 'coinbase' });
 /**
  * @param {{ loadConfig: () => any, mutateConfig: (mutator: (config: any) => void) => any }} deps
  */
+/** @param {unknown} v @returns {v is Record<string, any>} */
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
 const createUpDownSettings = ({ loadConfig, mutateConfig }) => {
   /**
    * A missing block or key means the default. A present but invalid value
@@ -19,7 +22,11 @@ const createUpDownSettings = ({ loadConfig, mutateConfig }) => {
    * @returns {{ priceSource: string|null, error?: string }}
    */
   const getUpDownConfig = () => {
-    const stored = loadConfig()?.global?.updown?.priceSource;
+    const block = loadConfig()?.global?.updown;
+    if (block !== undefined && !isPlainObject(block)) {
+      return { priceSource: null, error: `Invalid global.updown block ${JSON.stringify(block)}; expected an object` };
+    }
+    const stored = block?.priceSource;
     if (stored === undefined) return { priceSource: UPDOWN_DEFAULTS.priceSource };
     if (typeof stored === 'string' && UPDOWN_PRICE_SOURCES.includes(stored)) return { priceSource: stored };
     return { priceSource: null, error: `Invalid global.updown.priceSource ${JSON.stringify(stored)}; expected one of ${UPDOWN_PRICE_SOURCES.join(', ')}` };
@@ -32,7 +39,7 @@ const createUpDownSettings = ({ loadConfig, mutateConfig }) => {
     }
     mutateConfig((config) => {
       config.global = config.global || {};
-      config.global.updown = { ...config.global.updown, priceSource: name };
+      config.global.updown = { ...(isPlainObject(config.global.updown) ? config.global.updown : {}), priceSource: name };
     });
   };
 
