@@ -1,5 +1,5 @@
 import Button from './ui/Button'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { apiGet, apiPost, apiPut, onUnauthorized } from '../utils/apiClient'
 import { pauseRealtimeClient, reconnectRealtimeClient } from '../lib/realtime'
 
@@ -12,6 +12,9 @@ export default function OperatorLogin({ children }) {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const submittingRef = useRef(false)
+  const sessionProbeRef = useRef(null)
 
   // Keep authentication as an application boundary after the initial session
   // check. If a session expires or a password change revokes it, the mounted
@@ -19,13 +22,15 @@ export default function OperatorLogin({ children }) {
   // continuing to render privileged controls.
   useEffect(() => onUnauthorized(() => {
     pauseRealtimeClient()
-    setStatus('anonymous')
+    setError('')
+    checkSession()
   }), [])
 
   const checkSession = async () => {
+    if (sessionProbeRef.current) return sessionProbeRef.current
     setStatus('loading')
     setError('')
-    try {
+    const probeRequest = (async () => { try {
       const probe = await apiGet('/api/auth/session')
       if (!probe.ok) throw new Error(`Session probe failed (HTTP ${probe.status})`)
       const session = probe.data
@@ -43,7 +48,11 @@ export default function OperatorLogin({ children }) {
       }
     } catch {
       setStatus('unreachable')
-    }
+    } finally {
+      sessionProbeRef.current = null
+    } })()
+    sessionProbeRef.current = probeRequest
+    return probeRequest
   }
 
   useEffect(() => {
@@ -52,15 +61,24 @@ export default function OperatorLogin({ children }) {
 
   const login = async (event) => {
     event.preventDefault()
+    if (submittingRef.current) return
     setError('')
     if (bootstrapRequired && password !== confirm) {
       setError('Password and confirmation do not match.')
       return
     }
+    submittingRef.current = true
+    setSubmitting(true)
     const headers = {}
     if (bootstrapRequired && bootstrapSecret) headers['X-Operator-Bootstrap'] = bootstrapSecret
     const send = bootstrapRequired ? apiPut : apiPost
-    const result = await send(bootstrapRequired ? '/api/auth/password' : '/api/auth/session', { password }, { headers, notifyUnauthorized: false })
+    let result
+    try {
+      result = await send(bootstrapRequired ? '/api/auth/password' : '/api/auth/session', { password }, { headers, notifyUnauthorized: false })
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
     if (!result.ok) {
       if (result.status === 0) {
         setError('Could not reach the gateway. Your password was not checked — try again.')
@@ -150,6 +168,7 @@ export default function OperatorLogin({ children }) {
               className="mt-2 w-full rounded-lg border border-gray-600 bg-gray-800 px-3 py-2 text-gray-100 focus:border-blue-500 focus:outline-hidden"
               required
               autoFocus
+              disabled={submitting}
             />
           </>
         )}
@@ -166,6 +185,7 @@ export default function OperatorLogin({ children }) {
           minLength={bootstrapRequired ? 8 : undefined}
           required
           autoFocus={!bootstrapSecretRequired}
+          disabled={submitting}
         />
         {bootstrapRequired && (
           <>
@@ -179,12 +199,13 @@ export default function OperatorLogin({ children }) {
               className="mt-2 w-full rounded-lg border border-gray-600 bg-gray-800 px-3 py-2 text-gray-100 focus:border-blue-500 focus:outline-hidden"
               minLength={8}
               required
+              disabled={submitting}
             />
           </>
         )}
         {error && <p className="mt-3 text-sm text-red-400" role="alert">{error}</p>}
-        <Button type="submit" variant="primary" size="md" className="mt-6 w-full font-medium">
-          {bootstrapRequired ? 'Create operator password' : 'Sign in'}
+        <Button type="submit" variant="primary" size="md" className="mt-6 w-full font-medium" disabled={submitting}>
+          {submitting ? (bootstrapRequired ? 'Creating password…' : 'Signing in…') : (bootstrapRequired ? 'Create operator password' : 'Sign in')}
         </Button>
       </form>
     </main>
