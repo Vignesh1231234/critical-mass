@@ -10,23 +10,19 @@
  */
 
 const fs = require('fs');
-const { BASE_SNAPSHOT_FILENAME, CONFIG_LOCK_DIR } = require('./config-base-drift');
 const path = require('path');
 const { jsonReadError } = require('./json-diagnostics');
 const { spawnSync } = require('child_process');
 const { validatePersistedPayload, classifyPayloadPath } = require('./persisted-payload-validation');
-const { STAGE_PREFIX, ORIGINALS_PREFIX, JOURNAL_FILENAME, OWNER_PREFIX } = require('./restore-apply');
-const { LOCK_FILENAME: LEGACY_MIGRATION_LOCK } = require('./legacy-namespace-migration');
 const { legacyRootArtifactTarget } = require('./migration');
 const { PER_FUND_FILES } = require('./fund-paths');
 const { JOURNAL_FILENAME: DCA_IMPORT_JOURNAL_FILENAME } = require('./dca-conversion-transaction');
 const {
   FUND_STATE_MANIFEST_FILENAME,
-  isKeyCredentialArtifact,
+  isProtectedNonPortableSegment,
   MANIFEST_FILENAME,
   MANIFEST_VERSION,
   ROOT_COMPARE_MAX_BYTES,
-  ROOT_CREDENTIAL_FILES,
   SPAWN_TIMEOUT_MS,
   spawnAsync,
   unzipMember,
@@ -38,18 +34,8 @@ const { archivedDcaImportRefusal, dcaImportJournalPaths } = require('./fund-stat
 // A differently-cased spelling can alias them on a case-insensitive disk
 // without being recognized as accounting, credentials, a journal, or a lock.
 const PROTECTED_ARCHIVE_NAMES = new Set([
-  ...PER_FUND_FILES, ...ROOT_CREDENTIAL_FILES,
-  MANIFEST_FILENAME, FUND_STATE_MANIFEST_FILENAME, BASE_SNAPSHOT_FILENAME,
-  CONFIG_LOCK_DIR, JOURNAL_FILENAME, DCA_IMPORT_JOURNAL_FILENAME,
-  LEGACY_MIGRATION_LOCK, 'config.json', 'updown-state.json', 'backups',
-  '.maintenance-lock',
+  ...PER_FUND_FILES, FUND_STATE_MANIFEST_FILENAME, DCA_IMPORT_JOURNAL_FILENAME, 'updown-state.json',
 ].map((name) => name.normalize('NFC').toLowerCase()));
-const PROTECTED_ARCHIVE_PREFIXES = [
-  ...ROOT_CREDENTIAL_FILES.map((name) => `${name}.`),
-  'config.json.',
-  'placement-intents.json.lock', LEGACY_MIGRATION_LOCK,
-  STAGE_PREFIX, ORIGINALS_PREFIX, OWNER_PREFIX, `${BASE_SNAPSHOT_FILENAME}.`,
-].map((name) => name.normalize('NFC').toLowerCase());
 
 /**
  * Validate member destinations before extraction. unzip collapses dot and
@@ -86,9 +72,7 @@ const parseArchivePaths = (records) => {
     }
     for (const segment of segments) {
       const folded = segment.normalize('NFC').toLowerCase();
-      const protectedName = PROTECTED_ARCHIVE_NAMES.has(folded)
-        || isKeyCredentialArtifact(folded) || folded.endsWith('.restore-tmp')
-        || PROTECTED_ARCHIVE_PREFIXES.some((prefix) => folded.startsWith(prefix));
+      const protectedName = PROTECTED_ARCHIVE_NAMES.has(folded) || isProtectedNonPortableSegment(folded);
       if (protectedName && segment !== folded) return refuse(`ambiguous protected name ${JSON.stringify(name)}`);
     }
     const canonical = segments.join('/');

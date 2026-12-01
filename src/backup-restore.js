@@ -9,7 +9,7 @@
  */
 
 const fs = require('fs');
-const { BASE_SNAPSHOT_FILENAME, CONFIG_LOCK_DIR } = require('./config-base-drift');
+const { BASE_SNAPSHOT_FILENAME } = require('./config-base-drift');
 const path = require('path');
 const { jsonReadError } = require('./json-diagnostics');
 const { spawnSync } = require('child_process');
@@ -24,17 +24,13 @@ const {
 const { invalidateConfigCache, deepMerge } = require('./config-utils');
 const { normalizeExchangeTreeToPairs, normalizeLegacyRootToNamespace } = require('./migration');
 const {
-  isConfigTempArtifact,
-  isKeyCredentialArtifact,
-  isPlacementIntentOwnershipPath,
-  isRootCredentialArtifact,
+  isRestoreSkippedPath,
   MANIFEST_FILENAME,
   MANIFEST_VERSION,
   readEffectiveConfig,
   readJsonFile,
   resolveArchivePath,
   resolvePaths,
-  SCORECARD_MAINTENANCE_LOCK,
   SILENT_LOGGER,
   SPAWN_TIMEOUT_MS,
   spawnAsync,
@@ -666,15 +662,7 @@ const restoreBackup = (filename, { paths: pathOverrides, legacyBaseConfig = null
       filename,
       logger,
       absent: planAbsentFundState(tempDir, restoredFunds),
-      // Skip local AI run history, backups, credentials and archive metadata.
-      skip: (name, isRoot, rel) => name === 'backups'
-        || (isRoot && name === 'runs')
-        || isPlacementIntentOwnershipPath(rel)
-        || rel.startsWith(SCORECARD_MAINTENANCE_LOCK)
-        || (isRoot && (name === CONFIG_LOCK_DIR || name.startsWith(`${BASE_SNAPSHOT_FILENAME}.`)))
-        || isKeyCredentialArtifact(name)
-        || (isRoot && (isRootCredentialArtifact(name) || isConfigTempArtifact(name)))
-        || (isRoot && (name === MANIFEST_FILENAME || (legacy && !override && name === 'config.json'))),
+      skip: (name, isRoot, rel) => isRestoreSkippedPath(name, isRoot, rel, { legacy, hasOverride: Boolean(override) }),
     });
 
     // Post-commit: invalidate first, and never let cleanup fail a committed restore.
