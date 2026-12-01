@@ -632,6 +632,26 @@ describe('backup config portability — rejected archives (#430)', () => {
 });
 
 describe('backup config portability — inspectBackup pre-flight (#430)', () => {
+  for (const [name, manifest, error] of [
+    ['missing configuration', { manifestVersion: 1 }, /no valid configuration snapshot/],
+    ['null configuration', { manifestVersion: 1, config: null }, /no valid configuration snapshot/],
+    ['array configuration', { manifestVersion: 1, config: [] }, /no valid configuration snapshot/],
+    ['null manifest', null, /malformed \(not an object\)/],
+  ]) {
+    it(`reports an archive with ${name} as incompatible`, async () => {
+      const source = makeInstall('source', SOURCE_BASE);
+      const created = await createBackup({ paths: source.paths });
+      assert.equal(created.success, true, created.error);
+      replaceManifest(source, created.filename, JSON.stringify(manifest));
+
+      const report = inspectBackup(created.filename, { paths: source.paths });
+      assert.equal(report.success, true);
+      assert.equal(report.legacy, false);
+      assert.equal(report.compatible, false);
+      assert.match(report.error, error);
+    });
+  }
+
   it('reports the archived funds and compatibility for a manifest archive', async () => {
     const source = makeInstall('source', SOURCE_BASE);
     const created = await createBackup({ paths: source.paths });

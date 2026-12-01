@@ -232,7 +232,7 @@ const resolveRestoreSnapshot = ({ legacy, readManifest, readArchivedOverride, le
     const manifestRead = readManifest();
     if (!manifestRead.ok) return { ok: false, code: 'manifest-malformed', error: manifestRead.error };
     const envelope = readManifestSnapshot(manifestRead.value);
-    if (!envelope.ok) return { ok: false, code: 'manifest-unsupported-version', error: envelope.error };
+    if (envelope.ok === false) return envelope;
     return { ok: true, snapshot: envelope.snapshot };
   }
   if (legacyBaseConfig) {
