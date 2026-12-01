@@ -1,0 +1,1 @@
+- Operator login now refreshes session requirements after unauthorized responses and prevents duplicate credential submissions.
