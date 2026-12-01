@@ -12,10 +12,12 @@
  *   positionState.orphanGate = { orders: { [orderId]: {matchedBodyIds, maxExecuted, reason, since} } }
  * Each order keeps its own entry (never overwritten); `maxExecuted` is a
  * high-water mark that never decreases. An entry leaves the gate only when its
- * order is positively terminal AND maxExecuted is 0. An entry that executed
- * stays and escalates hourly; an order the exchange cannot find (and does not
- * list open) on two consecutive checks escalates too. Nothing is released
- * silently. A sentinel entry (`unknown:<ms>`) stands for orphans a failed
+ * order is positively terminal AND maxExecuted is 0 — or, for a zero-candidate
+ * entry (empty matchedBodyIds: sized for no body, so its sale reduced no
+ * body's quantity), once terminal whatever it executed, with a warning naming
+ * the unbooked quantity. An entry with a candidate body that executed stays
+ * and escalates hourly; an order the exchange cannot find (and does not list
+ * open) on two consecutive checks escalates too. Nothing is released silently. A sentinel entry (`unknown:<ms>`) stands for orphans a failed
  * rectification pass could not classify; the next startup re-plans them.
  */
 
@@ -167,13 +169,26 @@ const createOrphanGate = ({ positionState, logger, exchange, productId, baseCurr
       absentStreak.delete(orderId);
       const maxExecuted = Math.max(entry.maxExecuted, Number(status?.filledSize) || 0);
       if (maxExecuted > entry.maxExecuted) add(orderId, { executed: maxExecuted, reason: entry.reason });
+      const terminal = !!status && isTerminalStatus(status);
+      if (entry.matchedBodyIds.length === 0) {
+        // Zero candidates: nothing to protect once the order can no longer sell.
+        if (!terminal) continue;
+        if (maxExecuted > 0) {
+          logger.warn(
+            `⚠️ [${exchange}] Gated orphan ${orderId.slice(0, 8)} on ${productId} is ${status.status} with ${maxExecuted} ${baseCurrency} executed while no body owned it — not booked and attributed to no body; manual review of that sale required`,
+            { orderId, maxExecuted, status: status.status }
+          );
+        }
+        remove(orderId, `${status.status}; sized for no body`);
+        continue;
+      }
       if (maxExecuted > 0) {
         escalate(orderId,
           `🚨 [${exchange}] Gated orphan ${orderId.slice(0, 8)} on ${productId} has ${maxExecuted} ${baseCurrency} executed (${status?.status ?? 'unknown'}) that no body booked — the gate stays closed; manual review required (candidate bodies: ${entry.matchedBodyIds.map(id => id.slice(-8)).join(', ') || 'none'})`,
           { orderId, maxExecuted, status: status?.status, matchedBodyIds: entry.matchedBodyIds });
         continue;
       }
-      if (status && isTerminalStatus(status)) remove(orderId, `${status.status} with nothing executed`);
+      if (terminal) remove(orderId, `${status.status} with nothing executed`);
     }
   };
 

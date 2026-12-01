@@ -68,7 +68,7 @@ describe('orphan gate', () => {
     const { gate } = make();
     gate.add('o-cancelled', { reason: 'r' });
     gate.add('o-open', { reason: 'r' });
-    gate.add('o-executed', { reason: 'r' });
+    gate.add('o-executed', { matchedBodyIds: ['b-1'], reason: 'r' });
     await gate.recheck({
       getOrder: async (id) => ({
         'o-cancelled': { status: 'CANCELLED', filledSize: 0 },
@@ -81,9 +81,20 @@ describe('orphan gate', () => {
     assert.equal(gate.get('o-executed').maxExecuted, 0.002);
   });
 
+  it('a zero-candidate entry is released once terminal even though it executed (its sale reduced no body), with a warning naming the quantity', async () => {
+    const { gate, logs } = make();
+    gate.add('o-zero', { matchedBodyIds: [], executed: 0.002, reason: 'cancel not confirmed' });
+    await gate.recheck({ getOrder: async () => ({ status: 'PARTIALLY_FILLED', filledSize: 0.003 }), getOpenOrders: async () => [] });
+    assert.equal(gate.isClosed(), true, 'still live: still gated');
+    assert.equal(gate.get('o-zero').maxExecuted, 0.003);
+    await gate.recheck({ getOrder: async () => ({ status: 'CANCELLED', filledSize: 0.003 }), getOpenOrders: async () => [] });
+    assert.equal(gate.isClosed(), false);
+    assert.ok(logs.some(([l, m]) => l === 'warn' && m.includes('0.003 BTC executed') && m.includes('no body')), JSON.stringify(logs));
+  });
+
   it('maxExecuted never decreases when a later response omits the filled size', async () => {
     const { gate } = make();
-    gate.add('o-1', { executed: 0.002, reason: 'r' });
+    gate.add('o-1', { matchedBodyIds: ['b-1'], executed: 0.002, reason: 'r' });
     await gate.recheck({ getOrder: async () => ({ status: 'CANCELLED' }), getOpenOrders: async () => [] });
     assert.equal(gate.get('o-1').maxExecuted, 0.002, 'still gated: it executed');
   });
@@ -93,6 +104,7 @@ describe('orphan gate', () => {
     gate.add('o-exec-123', { matchedBodyIds: ['body-aaaaaaaa'], executed: 0.002, reason: 'r' });
     const recheck = () => gate.recheck({ getOrder: async () => ({ status: 'CANCELLED', filledSize: 0.002 }), getOpenOrders: async () => [] });
     await recheck();
+    assert.equal(gate.isClosed(), true, 'an executed entry with a candidate body never auto-releases');
     advance(ESCALATION_INTERVAL_MS - 1);
     await recheck();
     assert.equal(warnings(logs).length, 1);

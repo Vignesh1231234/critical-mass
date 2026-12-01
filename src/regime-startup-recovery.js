@@ -1071,9 +1071,11 @@ const createStartupRecovery = ({
    * Cancel an orphaned engine order no body owns, confirmed to a terminal
    * status through the executor's bounded safeCancelOrder. An unconfirmed
    * cancel closes the orphan gate (the order may still be live). A sale found
-   * in the cancel window is reported with its quantity, never booked; when it
-   * cannot be attributed to exactly one body — or the order was already
-   * gated — the gate stays closed on it (maxExecuted > 0 never releases).
+   * in the cancel window is reported with its quantity, never booked. It
+   * gates the fund only when it may have sold a body's asset ambiguously:
+   * more than one candidate body, or an order already gated with candidates
+   * (such an entry never auto-releases). A sale by an order sized for no body
+   * reduces no body's quantity, so a confirmed cancel of it gates nothing.
    * @param {{order: import('./types').OpenOrder, matchedBodies: Object[], partial: boolean}} entry
    */
   const cancelOrphanEngineOrder = async ({ order, matchedBodies, partial }) => {
@@ -1095,8 +1097,11 @@ const createStartupRecovery = ({
     }
     const executed = Math.max(Number(result.filledSize) || 0, Number(order.filledSize) || 0);
     if (executed > 0 || outcome === 'filled') {
-      if (orphanGate.get(order.orderId) || matchedBodies.length !== 1) {
+      const candidates = new Set([...(orphanGate.get(order.orderId)?.matchedBodyIds || []), ...matchedBodyIds]);
+      if (candidates.size > 1 || (orphanGate.get(order.orderId) && candidates.size > 0)) {
         orphanGate.add(order.orderId, { matchedBodyIds, executed, reason: 'executed while no body owned it' });
+      } else {
+        orphanGate.remove(order.orderId, `cancel confirmed; its ${executed} ${baseCurrency} sale is attributed to no single body`);
       }
       logger.warn(
         `⚠️ [${exchange}] Orphaned engine order ${id8} on ${productId} ${outcome === 'filled' ? 'filled before its cancel took' : `${partial ? 'remainder ' : ''}cancelled`} — ${executed} ${baseCurrency} executed while no body owned it (not booked); manual review required`,

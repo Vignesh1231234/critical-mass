@@ -292,7 +292,7 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.ok(!lines.some(([level, line]) => level === 'warn' && line.includes('was not placed by this fund')), 'info, not a warning');
   });
 
-  it('cancels the remainder of a partially filled tagged orphan no body matches, warning with the executed quantity and gating the fund', async () => {
+  it('zero candidates, confirmed cancel: the remainder is cancelled, the unattributed sale is warned, the gate stays open and the body gets its TP', async () => {
     const pair = nextPair();
     const orphan = sell(pair, { size: 0.003, originalSize: 0.005, filledSize: 0.002, status: 'PARTIALLY_FILLED' });
     const { eng, events, lines } = await startWith(pair, [makeBody()], {
@@ -300,10 +300,37 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
       getOrder: async () => ({ status: 'CANCELLED', filledSize: 0.002 }),
     });
 
-    assert.deepEqual(events, [['cancelOrder', orphan.orderId]], 'remainder cancelled; its unbooked sale cannot be attributed, so the gate closes and no TP is placed');
+    assert.deepEqual(events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder'], 'its sale reduces no body, so nothing is gated');
+    assert.equal(events[0][1], orphan.orderId);
     assert.ok(has(lines, 'warn', `${orphan.orderId.slice(0, 8)}`));
     assert.ok(has(lines, 'warn', '0.002 BTC executed'), JSON.stringify(lines.filter(l => l[0] === 'warn')));
-    assert.equal(eng._getPositionState().orphanGate.orders[orphan.orderId].maxExecuted, 0.002);
+    assert.equal(eng._getPositionState().orphanGate, undefined);
+  });
+
+  it('zero candidates, unconfirmed cancel: gated until the order is terminal, then released although it executed', async () => {
+    const pair = nextPair();
+    const orphan = sell(pair, { size: 0.003, originalSize: 0.005, filledSize: 0.002, status: 'PARTIALLY_FILLED' });
+    let terminal = false;
+    const { eng, events, lines } = await startWith(pair, [makeBody()], {
+      openOrders: () => (terminal ? [] : [orphan]),
+      cancelOrder: async () => ({ success: false }),
+      getOrder: async () => ({ status: terminal ? 'CANCELLED' : 'PARTIALLY_FILLED', filledSize: 0.002 }),
+    });
+    assert.deepEqual(events, [['cancelOrder', orphan.orderId]], 'gated: no TP while it may still be live');
+    const entry = eng._getPositionState().orphanGate.orders[orphan.orderId];
+    assert.deepEqual(entry.matchedBodyIds, [], 'recorded as zero-candidate');
+    assert.equal(entry.maxExecuted, 0.002);
+
+    await eng._test.reconcileTick();
+    assert.ok(eng._getPositionState().orphanGate, 'still live: still gated');
+
+    terminal = true;
+    const { lines: tickLines } = await captureLogs(() => eng._test.reconcileTick());
+    assert.equal(eng._getPositionState().orphanGate, undefined, 'released once terminal: no body to protect');
+    assert.ok(has(tickLines, 'warn', '0.002 BTC executed'), JSON.stringify(tickLines));
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder']);
+    void lines;
   });
 
   it('a partially filled tagged orphan sized for a body (by its original size) is adopted — the normal partial path books it', async () => {
@@ -352,7 +379,7 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     });
     assert.ok(has(lines, 'warn', `${orphan.orderId.slice(0, 8)}`));
     assert.ok(has(lines, 'warn', '0.004 BTC executed'), JSON.stringify(lines.filter(l => l[0] === 'warn')));
-    assert.equal(eng._getPositionState().orphanGate.orders[orphan.orderId].maxExecuted, 0.004, 'an unattributable sale keeps the gate closed');
+    assert.equal(eng._getPositionState().orphanGate, undefined, 'a confirmed cancel with zero candidate bodies does not gate');
   });
 
   it('a failing orphan cancel or adoption never fails the fund\'s start, and the other orphans are still handled', async () => {
