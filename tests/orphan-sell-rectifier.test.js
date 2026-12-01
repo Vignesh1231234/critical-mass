@@ -20,7 +20,7 @@ const body = (id, over = {}) => ({ id, assetQty: 0.011, avgPrice: 90, costBasis:
 
 const plan = (orders, bodies, over = {}) => planUntrackedSellRectification({
   orders, bodies, trackedOrderIds: new Set(), exchange: EXCHANGE, pair: PAIR,
-  baseIncrement: 0.00000001, priceIncrement: 0.01,
+  priceIncrement: 0.01,
   sellQtyAt: () => 0.01, plannedTpPrice: () => null, ...over,
 });
 const ids = (orders) => orders.map(o => o.orderId);
@@ -46,16 +46,21 @@ describe('planUntrackedSellRectification', () => {
     assert.deepEqual(result.cancel, []);
   });
 
-  it('matches size within one base increment, and only bodies without a TP that hold asset', () => {
+  it('requires the exact submitted size (float noise only), and only bodies without a TP that hold asset', () => {
     const b1 = body('b1');
-    const result = plan([sell('within', { size: 0.01000001, originalSize: 0.01000001 })], [
+    const result = plan([sell('noise', { size: 0.01 + 1e-15, originalSize: 0.01 + 1e-15 })], [
       body('has-tp', { tpOrderId: 'tp-x' }), body('empty', { assetQty: 0 }), b1,
     ]);
-    assert.deepEqual(result.adopt.map(a => [a.order.orderId, a.body.id]), [['within', 'b1']]);
+    assert.deepEqual(result.adopt.map(a => [a.order.orderId, a.body.id]), [['noise', 'b1']]);
 
-    const off = plan([sell('two-increments', { size: 0.01000002, originalSize: 0.01000002 })], [b1]);
-    assert.deepEqual(off.adopt, []);
-    assert.deepEqual(ids(off.cancel), ['two-increments']);
+    const off = plan([sell('one-increment', { size: 0.01000001, originalSize: 0.01000001 })], [b1]);
+    assert.deepEqual(off.adopt, [], 'one base increment off is a different order');
+    assert.deepEqual(ids(off.cancel.map(c => c.order ?? c)), ['one-increment']);
+  });
+
+  it('one-unit lots: a 2-unit orphan does not match a body whose TP would submit 1 unit', () => {
+    const result = plan([sell('two-units', { size: 2, originalSize: 2 })], [body('b1', { assetQty: 1 })], { sellQtyAt: () => 1 });
+    assert.deepEqual(result.adopt, []);
   });
 
   it('a body the sizing callback rules out (dust, unprofitable) is never adopted into', () => {
@@ -80,12 +85,11 @@ describe('planUntrackedSellRectification', () => {
 
   it('adopts at most one order per body — the closest in size, then in planned price — and cancels the rest', () => {
     const result = plan([
-      sell('far', { size: 0.01000001, originalSize: 0.01000001 }),
       sell('near-price-off', { price: 102 }),
       sell('near-price-on', { price: 101 }),
     ], [body('b1')], { plannedTpPrice: () => 101 });
     assert.deepEqual(result.adopt.map(a => a.order.orderId), ['near-price-on']);
-    assert.deepEqual(ids(result.cancel).sort(), ['far', 'near-price-off']);
+    assert.deepEqual(ids(result.cancel.map(c => c.order ?? c)).sort(), ['near-price-off']);
   });
 
   it('sizes against the quantity the order was placed for', () => {

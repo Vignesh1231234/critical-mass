@@ -79,12 +79,13 @@ const nextPair = () => `__orphan_${process.pid}_${++pairSeq}__`;
  * A started-ready engine whose adapter lists `openOrders` and records every
  * exchange-side and executor-side action, in order, on `events`.
  */
-const makeEngine = (pair, { openOrders = () => [], cancelOrder, getOrder, getOrderFills } = {}) => {
+const DEFAULT_PRODUCT = { baseMinSize: '0.00001', baseIncrement: '0.00000001', quoteIncrement: '0.01' };
+const makeEngine = (pair, { openOrders = () => [], cancelOrder, getOrder, getOrderFills, productDetails = DEFAULT_PRODUCT } = {}) => {
   const events = [];
   const restores = [];
   const eng = createRegimeEngine('coinbase', pair, { dryRun: false, productId: 'BTC-USDC' }, {});
   eng._test.setAdapter({
-    getProductDetails: async () => ({ baseMinSize: '0.00001', baseIncrement: '0.00000001', quoteIncrement: '0.01' }),
+    getProductDetails: async () => productDetails,
     getCurrentPrice: async () => 92000,
     getOpenOrders: async () => openOrders(),
     getAccountBalance: async () => ({ available: 0, hold: 0 }),
@@ -308,5 +309,17 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
 
     assert.deepEqual(events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder']);
     assert.notEqual(bodies[0].tpOrderId, orphan.orderId);
+  });
+
+  it('one-unit lots: a 2-unit orphan is never adopted onto a 1-unit body (size must equal what would be submitted)', async () => {
+    const pair = nextPair();
+    const productDetails = { baseMinSize: '1', baseIncrement: '1', quoteIncrement: '0.01' };
+    const unitBody = makeBody({ assetQty: 1, avgPrice: 100, costBasis: 100, buyOrders: [{ orderId: 'buy-orphan-1', price: 100, assetQty: 1, sizeUsdc: 100 }] });
+    const orphan = sell(pair, { size: 2, originalSize: 2, price: 110 });
+    const { events, bodies } = await startWith(pair, [unitBody], { openOrders: () => [orphan], productDetails });
+
+    assert.notEqual(bodies[0].tpOrderId, orphan.orderId, 'not adopted');
+    assert.deepEqual(events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder']);
+    assert.equal(events[1][2], 1, 'the body gets its own 1-unit TP');
   });
 });

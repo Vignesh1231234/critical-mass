@@ -8,8 +8,8 @@
  * wins:
  *
  *   1. Engine tag, unfilled, and exactly one body without a TP would be given
- *      this TP: its size equals the sell quantity that body's TP carries at
- *      the order's price, within one base increment → ADOPT into that body.
+ *      this TP: its size equals the quantity the engine would submit for that
+ *      body's TP at the order's price (float noise only) → ADOPT into it.
  *      When several bodies fit, only the one whose planned TP price matches
  *      the order's price is taken; otherwise the order is not adopted. A body
  *      adopts at most one order — the closest — and the rest are cancelled.
@@ -40,28 +40,36 @@ const { isEngineClientOrderId } = require('./engine-client-order-id');
 const placedSizeOf = (order) => (order.originalSize > 0 ? order.originalSize : order.size);
 
 /**
+ * Equal quantities up to floating-point noise only (1e-9 relative). Any real
+ * difference — even one base increment, or one unit on a whole-unit market —
+ * means the order was sized for a different body.
+ * @param {number} a
+ * @param {number} b
+ * @returns {boolean}
+ */
+const sameQuantity = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), Math.abs(b));
+
+/**
  * @param {Object} args
  * @param {OpenOrder[]} args.orders - Open orders on the fund's product
  * @param {Set<string>} args.trackedOrderIds - Sell order ids the fund already owns
  * @param {Object[]} args.bodies - Celestial bodies
  * @param {string} args.exchange
  * @param {string} args.pair - Fund pair name the client order ids are scoped to
- * @param {number} args.baseIncrement - Product base increment (size tolerance)
  * @param {number} args.priceIncrement - Product price increment (price tolerance)
- * @param {(body: Object, price: number) => number|null} args.sellQtyAt - Sell quantity the body's TP carries at `price`, or null when the body would not be given a TP there
+ * @param {(body: Object, price: number) => number|null} args.sellQtyAt - Quantity the engine would submit for the body's TP at `price` (after the executor's and adapter's rounding), or null when the body would not be given a TP there
  * @param {(body: Object) => number|null} args.plannedTpPrice - Price the body's TP would be placed at now, or null
  * @returns {OrphanSellPlan}
  */
 const planUntrackedSellRectification = ({
   orders, trackedOrderIds, bodies, exchange, pair,
-  baseIncrement, priceIncrement, sellQtyAt, plannedTpPrice,
+  priceIncrement, sellQtyAt, plannedTpPrice,
 }) => {
   /** @type {OrphanSellPlan} */
   const plan = { adopt: [], cancel: [], partiallyFilled: [], foreign: [] };
   const untracked = orders.filter(o => String(o.side || '').toUpperCase() === 'SELL'
     && !trackedOrderIds.has(o.orderId) && o.size > 0);
 
-  const sizeTolerance = (baseIncrement > 0 ? baseIncrement : 0.00000001) * (1 + 1e-9);
   const priceTolerance = (priceIncrement > 0 ? priceIncrement : 0.01) / 2;
   const openBodies = (bodies || []).filter(b => !b.tpOrderId && b.assetQty > 0);
   /** @type {Map<Object, number|null>} */
@@ -92,7 +100,7 @@ const planUntrackedSellRectification = ({
       const sellQty = sellQtyAt(body, order.price);
       if (sellQty == null) continue;
       const sizeDiff = Math.abs(sellQty - size);
-      if (sizeDiff <= sizeTolerance) matches.push({ body, sizeDiff });
+      if (sameQuantity(sellQty, size)) matches.push({ body, sizeDiff });
     }
     if (matches.length > 1) {
       const priced = matches.filter(m => priceDiff(m.body, order) <= priceTolerance);
