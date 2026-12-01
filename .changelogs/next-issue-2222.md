@@ -1,0 +1,1 @@
+- Retry fund startup and Crypto.com fill reconciliation when temporary exchange failures return unreadable data, and retain HTTP error status on Gemini and Crypto.com public requests.

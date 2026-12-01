@@ -184,10 +184,11 @@ describe('Crypto.com resumable reconciliation scan (issue #966)', () => {
     assert.equal(requests.at(-1).startNs, msToNs(startMs), 'the lower bound never moves');
   });
 
-  it('retries malformed trade data in the same window without counting it as progress', async () => {
+  it('retries truncated JSON and malformed trade data without counting them as progress', async () => {
     const requests = installTrades((w, index) => {
       if (index === 1) return undefined;
       if (index === 2) return { length: 0 };
+      if (index === 3) return { ok: true, status: 200, text: async () => '{"code":0,"result":' };
       return [trade(`t-${w.startNs}`, Number(w.startNs / 1_000_000n))];
     });
     const startMs = NOW - 3 * DAY_MS;
@@ -196,10 +197,11 @@ describe('Crypto.com resumable reconciliation scan (issue #966)', () => {
       onProgress: (progress) => pages.push(progress.pages),
     });
 
-    assert.equal(requests.length, 5);
-    assert.deepEqual(requests[2], { ...requests[1], at: requests[2].at });
-    assert.deepEqual(requests[3], { ...requests[1], at: requests[3].at });
-    assertContiguous([requests[0], requests[3], requests[4]], msToNs(startMs), msToNs(NOW));
+    assert.equal(requests.length, 6);
+    for (const request of requests.slice(2, 5)) {
+      assert.deepEqual(request, { ...requests[1], at: request.at });
+    }
+    assertContiguous([requests[0], requests[4], requests[5]], msToNs(startMs), msToNs(NOW));
     assert.deepEqual(pages, [1, 2, 3, 3]);
     assert.equal(fills.length, 3);
   });

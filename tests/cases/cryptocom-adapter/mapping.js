@@ -283,11 +283,15 @@ describe('Crypto.com error translation', () => {
     }
   });
 
-  it('turns a non-zero public reply code and a non-2xx public response into plain errors', async () => {
+  it('preserves public exchange error messages and attaches HTTP error metadata', async () => {
     mockReply({ code: 10004, message: 'BAD_REQUEST' });
     await assert.rejects(() => adapter.getBidAsk('BTC-USDT'), /Crypto\.com API error: BAD_REQUEST \(code: 10004\)/);
     mockReply({}, { status: 500, statusText: 'Internal Server Error' });
-    await assert.rejects(() => adapter.getBidAsk('BTC-USDT'), /Crypto\.com API 500: Internal Server Error/);
+    await assert.rejects(() => adapter.getBidAsk('BTC-USDT'), {
+      message: 'Crypto.com API 500: Internal Server Error',
+      status: 500,
+      endpoint: 'public/get-tickers',
+    });
   });
 
   it('carries status, code and detail from a non-2xx private response', async () => {
@@ -308,6 +312,22 @@ describe('Crypto.com error translation', () => {
 });
 
 describe('Crypto.com transport failures', () => {
+  it('classifies undecodable private and public responses as network errors', async () => {
+    mockReply('<html>Bad Gateway</html>');
+
+    for (const [request, endpoint] of [
+      [() => adapter.getAccountBalance('USDT'), 'private/user-balance'],
+      [() => adapter.getCurrentPrice('BTC-USDT'), 'public/get-tickers'],
+    ]) {
+      await assert.rejects(request, (err) => {
+        assert.equal(err.status, 'network');
+        assert.equal(err.endpoint, endpoint);
+        assert.ok(err.cause instanceof SyntaxError);
+        return true;
+      });
+    }
+  });
+
   it('preserves the fetch cause and endpoint for private and public requests', async () => {
     const cause = Object.assign(new Error('connection timed out'), { code: 'UND_ERR_CONNECT_TIMEOUT' });
     const failure = new TypeError('fetch failed', { cause });
