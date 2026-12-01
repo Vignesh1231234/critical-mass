@@ -1,12 +1,28 @@
 // @ts-check
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const { MAX_TITLE_LENGTH } = require('../src/sentinel/feed-poller');
 const { loadClassifier, keywords, successfulResponse } = require('./helpers/sentinel-classifier-fixture');
 
 const item = { title: 'Trading halt', description: 'Market halt announced', source: 'test' };
 const aiConfig = { enabled: true, maxPerHour: 10 };
 
 describe('Sentinel AI provider selection and cancellation', () => {
+  it('limits the title submitted to the provider while preserving classification', async () => {
+    let prompt;
+    const fixture = loadClassifier({
+      fetch: (_url, request) => {
+        prompt = JSON.parse(request.body).messages[0].content;
+        return successfulResponse();
+      },
+    });
+    const title = item.title.padEnd(MAX_TITLE_LENGTH, 'x');
+    const result = await fixture.classifier.classifyByAI({ ...item, title: `${title}discarded` }, aiConfig);
+
+    assert.equal(result?.severity, 'critical');
+    assert.ok(prompt.includes(`\nTitle: ${title}\nDescription: ${item.description}\n`));
+  });
+
   it('prefers the active enabled API provider, and falls back for disabled or non-API selections', async () => {
     const models = [];
     const fixture = loadClassifier({

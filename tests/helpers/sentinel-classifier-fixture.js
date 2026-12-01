@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const aiSecurity = require('../../src/ai-security');
+const feedPoller = require('../../src/sentinel/feed-poller');
 
 const sourcePath = path.join(__dirname, '../../src/sentinel/classifier.js');
 const source = readFileSync(sourcePath, 'utf8');
@@ -36,6 +37,7 @@ const loadClassifier = (options = {}) => {
       if (name === '../logger') return { createContextLogger: () => ({ warn: () => {} }) };
       if (name === '../config-utils') return { SENTINEL_DEFAULTS: { keywords } };
       if (name === '../paths') return { DATA_DIR: '/synthetic-data' };
+      if (name === './feed-poller') return feedPoller;
       if (name === '../ai-security') return {
         ...aiSecurity,
         parseAllowedOrigins: () => new Set(['https://provider.example']),

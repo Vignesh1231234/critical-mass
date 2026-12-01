@@ -20,6 +20,8 @@ const MAX_CONCURRENT_FEEDS = 4;
 const MAX_FEED_RESPONSE_BYTES = 2 * 1024 * 1024;
 /** Bound normalized output even when each item uses very few XML nodes. */
 const MAX_FEED_ITEMS = 1_000;
+const MAX_TITLE_LENGTH = 500;
+const MAX_LINK_LENGTH = 2048;
 
 const feedParseError = (message) => Object.assign(new Error(message), { feedFailureCategory: 'parse' });
 
@@ -29,13 +31,14 @@ const feedParseError = (message) => Object.assign(new Error(message), { feedFail
  * `<a href>` in the admin dashboard would execute in the operator's
  * browser session (issue #395).
  * @param {string} link - Raw link from a feed item
- * @returns {string} The link if it is http/https, otherwise ''
+ * @returns {string} A trimmed, bounded HTTP(S) link, or ''
  */
 const sanitizeLink = (link) => {
-  if (!link || typeof link !== 'string') return '';
-  if (!URL.canParse(link)) return '';
-  const { protocol } = new URL(link);
-  return protocol === 'http:' || protocol === 'https:' ? link : '';
+  if (typeof link !== 'string') return '';
+  const trimmed = link.trim();
+  if (trimmed.length > MAX_LINK_LENGTH || !URL.canParse(trimmed)) return '';
+  const { protocol } = new URL(trimmed);
+  return protocol === 'http:' || protocol === 'https:' ? trimmed : '';
 };
 
 /** Text of the first `name` child ('' when absent). */
@@ -94,7 +97,7 @@ const normalizeRSSItem = (item, sourceName) => {
   const pubDate = childText(item, 'pubDate');
   return {
     guid: childText(item, 'guid') || childText(item, 'link') || `${sourceName}-${childText(item, 'title')}`,
-    title: childText(item, 'title').trim(),
+    title: childText(item, 'title').trim().slice(0, MAX_TITLE_LENGTH),
     description: plainDescription(childText(item, 'description') || childText(item, 'content:encoded')),
     link: sanitizeLink(childText(item, 'link')),
     pubDate: pubDate ? new Date(pubDate).toISOString() : new Date().toISOString(),
@@ -116,7 +119,7 @@ const normalizeAtomEntry = (entry, sourceName) => {
 
   return {
     guid: childText(entry, 'id') || href || `${sourceName}-${childText(entry, 'title')}`,
-    title: childText(entry, 'title').trim(),
+    title: childText(entry, 'title').trim().slice(0, MAX_TITLE_LENGTH),
     description: plainDescription(childText(entry, 'summary') || childText(entry, 'content')),
     link: sanitizeLink(href),
     pubDate: pubDate ? new Date(pubDate).toISOString() : new Date().toISOString(),
@@ -237,4 +240,4 @@ const fetchAllFeeds = async (feeds) => {
   return { items, enabled: enabledFeeds.length, succeeded, failed: failures.length, failures };
 };
 
-module.exports = { fetchFeed, fetchFeedOutcome, fetchAllFeeds, sanitizeLink };
+module.exports = { fetchFeed, fetchFeedOutcome, fetchAllFeeds, sanitizeLink, MAX_TITLE_LENGTH, MAX_LINK_LENGTH };

@@ -55,6 +55,7 @@ const createClassifier = (provider) => {
       if (name === '../config-utils') return { SENTINEL_DEFAULTS: {} };
       if (name === '../ai-security') return aiSecurity;
       if (name === '../paths') return { DATA_DIR: '/synthetic-data' };
+      if (name === './feed-poller') return require('../../../src/sentinel/feed-poller');
       throw new Error(`Unexpected dependency: ${name}`);
     },
   }, { filename });
