@@ -74,7 +74,8 @@ describe('createTpPlacement (issue #1980)', () => {
   it('exposes the engine-facing TP placement functions', () => {
     const { api } = make();
     assert.deepEqual(Object.keys(api).sort(), [
-      'calculateDynamicTpPercent', 'placeBodyTp', 'placeBodyTpWithRetry', 'placeTakeProfitOrder',
+      'calculateDynamicTpPercent', 'linkBodyBuysToTp', 'placeBodyTp', 'placeBodyTpWithRetry',
+      'placeTakeProfitOrder', 'planBodyTp', 'sizeBodyTpAt',
     ]);
   });
 
@@ -262,5 +263,52 @@ describe('createTpPlacement (issue #1980)', () => {
       }],
     ]);
     assert.equal(positionState.activeTpOrderId, null);
+  });
+});
+
+// Startup recovery matches an orphaned engine TP to the body it was sized for
+// (planBodyTp for the planned price, sizeBodyTpAt for the size at the order's
+// own price), so both must agree exactly with what placeBodyTp places.
+describe('planBodyTp / sizeBodyTpAt agree with placeBodyTp', () => {
+  const cases = [
+    ['holdback split', 0.4, null],
+    ['sub-minimum full-body fallback', 0.29, { baseMinSize: '0.29', baseIncrement: '0.01' }],
+  ];
+  for (const [label, qty, productDetails] of cases) {
+    it(`${label}: the plan is the placement, and planning has no side effects`, async () => {
+      const { api, calls, positionState, live } = make();
+      live.productDetails = productDetails;
+      const b = body('buy-1', qty, 100);
+      positionState.celestialBodies = [b];
+
+      const plan = api.planBodyTp(b);
+      assert.equal(plan.skip, undefined);
+      assert.deepEqual(calls, [], 'planning places, saves and links nothing');
+      assert.equal(b.tpOrderId, null);
+      assert.deepEqual(api.sizeBodyTpAt(b, plan.tpPrice).sellQty, plan.sellQty);
+
+      assert.equal(await api.placeBodyTp(b), true);
+      assert.deepEqual(calls[0].slice(0, 3), ['placeBodyTpOrder', plan.sellQty, plan.tpPrice]);
+    });
+  }
+
+  it('sizeBodyTpAt reports dust when even the full body is below the exchange minimum', () => {
+    const { api, live } = make();
+    live.productDetails = { baseMinSize: '0.3', baseIncrement: '0.01' };
+    assert.equal('dust' in api.sizeBodyTpAt(body('buy-1', 0.29, 100), 101), true);
+  });
+
+  it('planBodyTp reports why no TP would be placed', () => {
+    const { api, live } = make();
+    live.productDetails = { baseMinSize: '0.3', baseIncrement: '0.01' };
+    assert.equal(api.planBodyTp(body('buy-1', 0.29, 100)).skip, 'dust');
+  });
+
+  it('linkBodyBuysToTp links every source buy of the body to the TP in one write', () => {
+    const { api, calls } = make();
+    const b = body('buy-1', 0.4, 100);
+    b.buyOrders.push({ orderId: 'buy-2' }, { orderId: 'core-migration' });
+    api.linkBodyBuysToTp(b, 'tp-9');
+    assert.deepEqual(calls, [['annotateFillsByOrderIds', ['buy-1', 'buy-2'], { sellOrderId: 'tp-9', bodyId: b.id, bodyTier: b.tier }]]);
   });
 });

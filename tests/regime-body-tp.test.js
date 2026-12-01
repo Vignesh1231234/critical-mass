@@ -12,8 +12,11 @@ const { isStrandedDustBody } = require('../src/regime-engine');
 // Exercise the private production closure without starting an engine or loading
 // fund state. Only its external effects are replaced with in-memory doubles.
 const moduleSource = fs.readFileSync(require.resolve('../src/regime-tp-placement'), 'utf8');
-const start = moduleSource.indexOf('  const placeBodyTp = async (body) => {');
-const end = moduleSource.indexOf('\n  };', start) + '\n  };'.length;
+// placeBodyTp plans through sizeBodyTpAt/planBodyTp and links buys through
+// linkBodyBuysToTp, all declared contiguously just above it.
+const start = moduleSource.indexOf('  const sizeBodyTpAt = (body, tpPrice) => {');
+const placeStart = moduleSource.indexOf('  const placeBodyTp = async (body) => {', start);
+const end = moduleSource.indexOf('\n  };', placeStart) + '\n  };'.length;
 const placementSource = moduleSource.slice(start, end);
 
 const makeHarness = (assetQty, baseMinSize = '0.29') => {
