@@ -460,16 +460,22 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
    * depression score is ready, and the macro data is fresh.
    * @param {number} deployedRatio - deployed capital / total capital (0..1)
    */
-  const getAutoSizeMult = (deployedRatio) => computeAutoSizeMultiplier({
-    score: longTermBias?.score ?? 0,
-    ready: config.macroEnabled !== false && config.autoAggressivenessEnabled === true && config.longTermBiasEnabled !== false
-      && longTermBias?.ready === true && !isStale() && isLongTermFresh(),
-    deployedRatio,
-    minMult: config.autoAggressivenessMinMult,
-    maxMult: config.autoAggressivenessMaxMult,
-    governorStart: config.autoAggressivenessGovernorStart,
-    governorEnd: config.autoAggressivenessGovernorEnd,
-  });
+  const getAutoSizeMult = (deployedRatio) => {
+    const enabled = config.autoAggressivenessEnabled === true;
+    return {
+      enabled,
+      ...computeAutoSizeMultiplier({
+        score: longTermBias?.score ?? 0,
+        ready: enabled && config.macroEnabled !== false && config.longTermBiasEnabled !== false
+          && longTermBias?.ready === true && !isStale() && isLongTermFresh(),
+        deployedRatio,
+        minMult: config.autoAggressivenessMinMult,
+        maxMult: config.autoAggressivenessMaxMult,
+        governorStart: config.autoAggressivenessGovernorStart,
+        governorEnd: config.autoAggressivenessGovernorEnd,
+      }),
+    };
+  };
 
   /**
    * Get full state for dashboard/persistence

@@ -33,6 +33,7 @@
  */
 
 const { getQuoteCurrency } = require('./config-utils');
+const { getDeployedCapitalRatio } = require('./auto-aggressiveness');
 const { LIFECYCLE } = require('./regime-state-store');
 const { tradeEvents } = require('./trade-events');
 const { fmtCurrency: fmtPrice, ENTRY_NOT_ADMITTED } = require('./shared-utils');
@@ -375,7 +376,7 @@ const createEntryEvaluator = ({
     const minSize = config.minOrderSizeUsdc || exchangeConfig.minOrderSize || 1;
     const remainingBudget = roundUSDC(Math.max(0, config.maxUsdcDeployed - positionState.totalCostBasis));
     // Auto-aggressiveness (Phase 3): depression-score multiplier damped by the capital governor
-    const deployedRatio = config.maxUsdcDeployed > 0 ? positionState.totalCostBasis / config.maxUsdcDeployed : 1;
+    const deployedRatio = getDeployedCapitalRatio(positionState.totalCostBasis, config.maxUsdcDeployed);
     const autoMult = macroRegime?.getAutoSizeMult ? macroRegime.getAutoSizeMult(deployedRatio) : { active: false, multiplier: 1 };
     const entryMult = { ...macroMult, sizeMult: macroMult.sizeMult * autoMult.multiplier };
     sizing.sizeUsdc = sizeEntry({ sizing, macroMult: entryMult, minSize, remainingBudget });

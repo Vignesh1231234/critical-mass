@@ -8,6 +8,7 @@ const { LIFECYCLE } = require('./regime-state-store');
 const { describePlacementIntents } = require('./placement-intent-storage');
 const celestialHierarchy = require('./celestial-hierarchy');
 const { DEFAULT_FEE_RATE_PER_SIDE } = require('../shared/fee-defaults.mjs');
+const { getDeployedCapitalRatio } = require('./auto-aggressiveness');
 
 /**
  * Build the dashboard pendingOrders payload: enrich the executor's tracked
@@ -92,7 +93,12 @@ const buildRegimeEngineStatus = ({
     position: positionState,
     activeCycleId: fillLedger.getCurrentCycleId?.() ?? positionState.activeCycleId ?? null,
     regime: regimeDetector.getState(),
-    macro: macroRegime ? macroRegime.getState() : null,
+    macro: macroRegime ? {
+      ...macroRegime.getState(),
+      autoAggressiveness: macroRegime.getAutoSizeMult(
+        getDeployedCapitalRatio(positionState.totalCostBasis, config.maxUsdcDeployed)
+      ),
+    } : null,
     health: healthMonitor.getState(),
     pause: tailEvents.getPauseState(),
     risk: riskManager.getState(),
