@@ -9,17 +9,7 @@
  */
 
 const { AiEndpointError, createAllowlistedFetch, extractJsonObject, stripThinkBlocks, validateProvider } = require('../ai-security');
-
-// Strictly parse a finite number, or NaN. Unlike parseFloat, this rejects
-// numeric-prefix junk, empty strings, arrays, and booleans.
-const parseFiniteNumber = (v) => {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : NaN;
-  }
-  return NaN;
-};
+const { parseFiniteNumber } = require('../shared-utils');
 
 const ALLOWED_EXTRACTED_KEYS = new Set([
   'screenType', 'currentPrice', 'direction', 'range', 'target', 'stop',
