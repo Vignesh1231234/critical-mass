@@ -74,11 +74,12 @@ const sameQuantity = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), M
  * @param {(body: Object, price: number) => number|null} args.sellQtyAt - Quantity the engine would submit for the body's TP at `price` (after the executor's and adapter's rounding), or null when the body would not be given a TP there
  * @param {(body: Object) => number|null} args.plannedTpPrice - Price the body's TP would be placed at now, or null
  * @param {(order: OpenOrder) => boolean} [args.isPendingPlacement] - Whether the order belongs to an unresolved placement intent
+ * @param {(body: Object) => boolean} [args.isAdoptionBlocked] - A body nothing may be adopted onto: reserved by an unresolved placement intent, or TP-held
  * @returns {OrphanSellPlan}
  */
 const planUntrackedSellRectification = ({
   orders, trackedOrderIds, bodies, exchange, pair,
-  priceIncrement, sellQtyAt, plannedTpPrice, isPendingPlacement = () => false,
+  priceIncrement, sellQtyAt, plannedTpPrice, isPendingPlacement = () => false, isAdoptionBlocked = () => false,
 }) => {
   /** @type {OrphanSellPlan} */
   const plan = { adopt: [], cancel: [], foreign: [], pending: [] };
@@ -119,7 +120,9 @@ const planUntrackedSellRectification = ({
     }
     const matchedBodies = sized.map(m => m.body);
     const partial = order.filledSize > 0;
-    let matches = sized;
+    // A blocked body still counts as a match (an unconfirmed cancel holds
+    // it), but nothing is adopted onto it.
+    let matches = sized.filter(m => !isAdoptionBlocked(m.body));
     if (matches.length > 1) {
       const priced = matches.filter(m => priceDiff(m.body, order) <= priceTolerance);
       matches = priced.length === 1 ? priced : [];

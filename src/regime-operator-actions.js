@@ -42,7 +42,7 @@ const createOperatorActions = ({
   exchange, pair, productId, baseCurrency, fundLabel, config, logger, callbacks,
   positionState, replacePositionState,
   fillLedger, riskManager, ladderCalculator, engineLocks,
-  pendingMergeTpOrders, dustWaitLoggedQty, tpPlacementInFlight,
+  pendingMergeTpOrders, dustWaitLoggedQty, tpPlacementInFlight, tpHolds,
   getIsRunning, getAdapter, getOrderExecutor, getMarketState, getPriceIncrement, getCycleResetGeneration,
   lookupOrNull, captureEntryAdmission, getState, getStatus,
   // Live fill pipeline and TP placement
@@ -208,6 +208,13 @@ const createOperatorActions = ({
     const placing = [source, target].find(b => tpPlacementInFlight?.has(b.id));
     if (placing) {
       return { success: false, message: `A TP placement for body ${placing.id.slice(-8)} is in flight — try again` };
+    }
+
+    // A held body's orphan may still be live; merging would carry that body's
+    // asset into a body that is free to list it again.
+    const heldBody = [source, target].find(b => tpHolds?.has(b.id));
+    if (heldBody) {
+      return { success: false, message: `Body ${heldBody.id.slice(-8)}'s TP is held while orphaned order ${tpHolds.get(heldBody.id)?.orderId?.slice(0, 8) ?? '(unknown)'} may be live — resolve it before merging` };
     }
 
     // Check both orders for partial fills before merging
@@ -415,6 +422,10 @@ const createOperatorActions = ({
     if (startCount < 2) {
       return { success: false, message: `Need at least 2 bodies to collapse, found ${startCount}` };
     }
+    const held = (positionState.celestialBodies || []).filter(b => tpHolds?.has(b.id));
+    if (held.length > 0) {
+      return { success: false, message: `Collapse refused: TP held for body ${held.map(b => b.id.slice(-8)).join(', ')} while an orphaned order sized for it may be live` };
+    }
     // Acquire the merge lock ONCE for the whole collapse (defer to any in-flight
     // merge/reconcile). Inner manualMergeBody calls reenter that hold (#189).
     return engineLocks.withMergeLock(async () => {
@@ -602,6 +613,11 @@ const createOperatorActions = ({
     }
     logger.info(`🔄 [${exchange}] Manual TP rebuild requested for ${positionState.totalAsset.toFixed(8)} ${baseCurrency}`);
     await placeTakeProfitOrder({ forceUpdate: true });
+    // A held body is deliberately not given a TP; say so rather than report success.
+    const held = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && tpHolds?.has(b.id));
+    if (held.length > 0) {
+      return { success: false, message: `TP rebuilt except for held body ${held.map(b => `${b.id.slice(-8)} (orphan ${tpHolds.get(b.id)?.orderId?.slice(0, 8) ?? 'unknown'}: ${tpHolds.get(b.id)?.reason})`).join(', ')} — resolve the orphaned order first` };
+    }
     return { success: true, message: `TP rebuilt for ${positionState.totalAsset.toFixed(8)} ${baseCurrency} @ ${fmtPrice(positionState.lastTpPrice)}` };
   };
 

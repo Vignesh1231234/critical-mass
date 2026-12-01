@@ -1381,3 +1381,65 @@ describe('TP safety net — long deferral warning (review round 1, M5)', () => {
     }
   });
 });
+
+// A TP hold (an orphan sized for the body may still be live) must not be
+// sidestepped: not by a direct placement, and not by merging the body away.
+describe('TP holds are enforced everywhere (review round 2, A)', () => {
+  const hold = (eng, bodyId) => {
+    eng._getPositionState().tpHolds = { [bodyId]: { orderId: 'orphan-held-1', reason: 'orphan cancel unresolved', since: Date.now() } };
+  };
+
+  it('placeBodyTp refuses a held body', async () => {
+    const placed = [];
+    const eng = makeEngine({
+      bodies: [makeBody('held-direct', 50000, 0.01, null)],
+      executor: { placeBodyTpOrder: async (_q, _p, bodyId) => { placed.push(bodyId); return { success: true, orderId: 'tp-x' }; } },
+    });
+    hold(eng, 'held-direct');
+    const body = eng._getPositionState().celestialBodies[0];
+    assert.equal(await eng._test.placeBodyTp(body), false);
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(placed, []);
+    assert.equal(body.tpOrderId, null);
+  });
+
+  for (const which of ['source', 'target']) {
+    it(`a manual roll-up is refused while its ${which} is held`, async () => {
+      const eng = makeEngine({
+        bodies: [makeBody('roll-src', 50000, 0.01, which === 'source' ? null : 'tp-roll-src'), makeBody('roll-tgt', 51000, 0.02, which === 'target' ? null : 'tp-roll-tgt')],
+      });
+      hold(eng, which === 'source' ? 'roll-src' : 'roll-tgt');
+      const result = await eng.manualMergeBody('roll-src', { targetId: 'roll-tgt' });
+      assert.equal(result.success, false);
+      assert.match(result.message, /TP is held/);
+      assert.equal(eng._getPositionState().celestialBodies.length, 2);
+    });
+  }
+
+  it('Collapse All is refused while any body is held', async () => {
+    const eng = makeEngine({
+      bodies: [makeBody('col-a', 50000, 0.01, 'tp-col-a'), makeBody('col-b', 51000, 0.02, null), makeBody('col-c', 52000, 0.02, 'tp-col-c')],
+    });
+    hold(eng, 'col-b');
+    const result = await eng.rollupAllBodies();
+    assert.equal(result.success, false);
+    assert.match(result.message, /held/);
+    assert.equal(eng._getPositionState().celestialBodies.length, 3);
+  });
+
+  it('dust consolidation skips a held dust body and never merges into a held body', async () => {
+    const merges = [];
+    const eng = makeEngine({
+      bodies: [makeBody('dust-held', 50000, 0.00005, null), makeBody('dust-tgt-held', 50001, 0.02, null)],
+      executor: { cancelBodyTpOrder: async (bodyId) => { merges.push(bodyId); return { cancelled: true }; } },
+    });
+    hold(eng, 'dust-held');
+    await eng._test.consolidateDustBodies();
+    assert.equal(eng._getPositionState().celestialBodies.length, 2, 'held dust is not merged');
+
+    eng._getPositionState().tpHolds = { 'dust-tgt-held': { orderId: 'o', reason: 'r', since: 0 } };
+    await eng._test.consolidateDustBodies();
+    assert.equal(eng._getPositionState().celestialBodies.length, 2, 'nothing merges into a held body');
+    assert.equal(eng._test.getFlags().dustMergeRetryAfter, 0, 'skipped, not a failure cooldown');
+  });
+});

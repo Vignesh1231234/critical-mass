@@ -47,9 +47,9 @@ const createTpPlacement = ({
   positionState, fillLedger, regimeDetector, getMacroRegime, positionSizer,
   // Placement guard and log throttle owned by the engine
   tpPlacementInFlight, dustWaitLoggedQty,
-  // bodyId -> hold: startup found an orphan sized for the body that may still
-  // be live; the body-TP loop below places none for it this run.
-  tpHolds = new Map(),
+  // TP holds (src/tp-holds.js): an orphan sized for the body may still be
+  // live, so placeBodyTp places none for it until the hold is released.
+  tpHolds = { has: () => false },
   getAdapter, getOrderExecutor, getMarketState, getPriceIncrement, getProductDetails,
   lookupOrNull,
   // Live fill pipeline
@@ -58,6 +58,7 @@ const createTpPlacement = ({
   saveLiveStateGuarded,
 }) => {
   const negativePnlLoggedPrice = new WeakMap(); // body -> last rejected TP price; no persisted state
+  const heldLogged = new Map(); // bodyId -> orphan order id last logged as holding its TP
 
   /**
    * Calculate base dynamic TP percentage (without tier adjustments)
@@ -239,6 +240,14 @@ const createTpPlacement = ({
 
     if (body.tpOrderId) {
       logger.warn(`⚠️ [${exchange}] Body ${body.id.slice(-8)} already has TP ${body.tpOrderId.slice(0, 8)}, skipping duplicate placement`);
+      return false;
+    }
+
+    if (tpHolds.has(body.id)) {
+      if (heldLogged.get(body.id) !== tpHolds.get?.(body.id)?.orderId) {
+        heldLogged.set(body.id, tpHolds.get?.(body.id)?.orderId);
+        logger.warn(`⚠️ [${exchange}] Body ${body.id.slice(-8)} TP is held (an orphaned order sized for it may still be live) — not placing a second TP`, { bodyId: body.id, hold: tpHolds.get?.(body.id) ?? null });
+      }
       return false;
     }
 
@@ -439,7 +448,6 @@ const createTpPlacement = ({
         // a body removed meanwhile (merged away, closed) is never given a TP.
         if (options.yieldWhile?.()) return;
         if (!(positionState.celestialBodies || []).includes(body)) continue;
-        if (tpHolds.has(body.id)) continue;
         if (!body.tpOrderId) {
           await placeBodyTp(body);
         }

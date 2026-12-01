@@ -34,6 +34,7 @@ const { DEFAULT_FEE_RATE_PER_SIDE } = require('../shared/fee-defaults.mjs');
 const { describePlacementIntents } = require('./placement-intent-storage');
 const { classifyBodyTpCancellation } = require('./cancellation-result');
 const { isEngineClientOrderId } = require('./engine-client-order-id');
+const { createTpHolds } = require('./tp-holds');
 
 /**
  * @param {Object} deps
@@ -49,9 +50,10 @@ const createStartupRecovery = ({
   handleOrderFill, knownTpCancelExecution, bookTpCancelExecution, catchUpTerminalEntry,
   cancelBodyTpForReplace, placeBodyTp, placeTakeProfitOrder,
   planBodyTp, sizeBodyTpAt, linkBodyBuysToTp,
-  // bodyId -> {orderId, reason}: bodies whose TP must not be placed while an
-  // orphan sized for them may still be live (shared with the TP safety net).
-  startupTpHolds = new Map(),
+  // Persisted TP holds (src/tp-holds.js): bodies whose TP must not be placed
+  // while an orphan sized for them may still be live. The engine passes the
+  // instance it shares with TP placement and the reconcile loop.
+  tpHolds = createTpHolds({ positionState, logger, exchange, productId, baseCurrency }),
   recoverUnbookedOwnedEntryTranches, sealLegacyClosure,
   // State persistence (regime-state-persistence)
   loadLiveState, saveLiveState, refreshRealizedFromCyclePairs,
@@ -1065,15 +1067,15 @@ const createStartupRecovery = ({
   };
 
   /**
-   * Hold a body's TP for the rest of this run: an orphan sized for it may
-   * still be live, so a second TP could sell the same asset twice. The next
-   * startup re-evaluates (holds are in memory only).
+   * Hold a body's TP: an orphan sized for it may still be live, so a second
+   * TP could sell the same asset twice. Persisted; released once the order is
+   * confirmed terminal with nothing executed (tp-holds.js).
    * @param {Object} body
-   * @param {string} orderId - The orphan
+   * @param {string|null} orderId - The orphan (null: unknown)
    * @param {string} reason
    */
   const holdBodyTp = (body, orderId, reason) => {
-    if (!body.tpOrderId) startupTpHolds.set(body.id, { orderId, reason });
+    if (!body.tpOrderId) tpHolds.hold(body.id, orderId, reason);
   };
   const bodyIds = (bodies) => bodies.map(b => b.id.slice(-8)).join(', ');
 
@@ -1109,6 +1111,7 @@ const createStartupRecovery = ({
       );
       return;
     }
+    tpHolds.releaseOrder(order.orderId, 'its cancel is confirmed with nothing executed');
     logger.info(
       `🧹 [${exchange}] Cancelled orphaned engine order ${id8} on ${productId}: ${order.size} ${baseCurrency} @ ${fmtPrice(order.price)} (no body owns it)`,
       context
@@ -1142,7 +1145,7 @@ const createStartupRecovery = ({
         ownOrphan = true;
       }
       const held = ownOrphan ? (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0) : [];
-      for (const body of held) holdBodyTp(body, 'unknown', 'orphan rectification failed');
+      for (const body of held) holdBodyTp(body, null, 'orphan rectification failed');
       logger.warn(
         `⚠️ [${exchange}] Orphaned-order rectification failed: ${err.message} — startup continues${held.length ? `; no TP is placed for body ${bodyIds(held)} this run` : ''}`,
         { error: err.message, heldBodyIds: held.map(b => b.id) }
@@ -1181,6 +1184,21 @@ const createStartupRecovery = ({
       if (intent.orderId) intentByOrder.set(intent.orderId, intent);
     }
     const intentFor = (order) => intentByOrder.get(order.clientOrderId) || intentByOrder.get(order.orderId);
+    // A body an unresolved intent was placing a TP for is reserved for the
+    // order that intent names: no heuristic match may take it.
+    const reservedBodyIds = new Set(intents.map(i => i.bodyId).filter(Boolean));
+    const isAdoptionBlocked = (body) => reservedBodyIds.has(body.id) || tpHolds.has(body.id);
+
+    // Holds from an earlier run whose order is no longer open: re-check that
+    // order (released only when terminal with nothing executed). An order
+    // still open is re-planned below like any other orphan.
+    const openIds = new Set(exchangeOpenOrders.map(o => o.orderId));
+    await tpHolds.recheck({
+      bodies: positionState.celestialBodies || [],
+      getOrderStatus: (orderId) => lookupOrNull('getOrder', orderId, getAdapter().getOrder(orderId)),
+      skip: (held) => openIds.has(held.orderId),
+    });
+
     const plan = planUntrackedSellRectification({
       orders: exchangeOpenOrders,
       trackedOrderIds: trackedSellIds,
@@ -1191,6 +1209,7 @@ const createStartupRecovery = ({
       sellQtyAt: adoptableTpSellQtyAt,
       plannedTpPrice: plannedBodyTpPrice,
       isPendingPlacement: (order) => intentsUnreadable || !!intentFor(order),
+      isAdoptionBlocked,
     });
 
     for (const order of plan.pending) {
@@ -1207,24 +1226,33 @@ const createStartupRecovery = ({
         { orderId: order.orderId, clientOrderId: order.clientOrderId ?? null, size: order.size, price: order.price }
       );
     }
+    // Cancels (and the holds an unconfirmed one creates) resolve first, so
+    // no order is adopted onto a body a competing orphan may still sell.
+    for (const entry of plan.cancel) {
+      await containOrphanAction(entry.order, entry.matchedBodies, () => cancelOrphanEngineOrder(entry));
+    }
     let adopted = 0;
     for (const { body, order } of plan.adopt) {
+      if (isAdoptionBlocked(body)) {
+        logger.warn(
+          `⚠️ [${exchange}] Not adopting orphaned engine TP ${order.orderId.slice(0, 8)} for body ${body.id.slice(-8)}: the body's TP is held while another orphan sized for it may be live — leaving the order for the next startup`,
+          { orderId: order.orderId, clientOrderId: order.clientOrderId, bodyId: body.id, hold: tpHolds.get(body.id) }
+        );
+        continue;
+      }
       await containOrphanAction(order, [body], () => {
         adoptOrphanBodyTp(body, order);
         adopted++;
       });
     }
     if (adopted > 0) saveLiveState();
-    for (const entry of plan.cancel) {
-      await containOrphanAction(entry.order, entry.matchedBodies, () => cancelOrphanEngineOrder(entry));
-    }
   };
 
   const placeMissingBodyTakeProfits = async () => {
     // Ensure all celestial bodies have TP orders
     // (covers bodies with null tpOrderId from saved state, e.g. after a cancelled TP wasn't re-placed)
     const bodiesNeedingTp = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0
-      && !startupTpHolds.has(b.id));
+      && !tpHolds.has(b.id));
     if (bodiesNeedingTp.length > 0) {
       logger.info(`🔧 [${exchange}] ${bodiesNeedingTp.length} celestial bodies need TP orders`);
       for (const body of bodiesNeedingTp) {
@@ -1307,8 +1335,12 @@ const createStartupRecovery = ({
     // instead so the process stays up and regime:status can report it (#532).
     let hasSavedState;
     try {
-      startupTpHolds.clear(); // a fresh startup re-evaluates every held body
       hasSavedState = loadLiveState();
+      // A hold with no known orphan (a failed rectification pass) is re-planned
+      // from scratch below; the rest are re-checked against their order.
+      for (const held of tpHolds.list()) {
+        if (!held.orderId) tpHolds.release(held.bodyId, 're-planned at startup');
+      }
       fillLedger.resumeBuyCorrections();
       fillLedger.resumeSellCorrections();
     } catch (err) {
