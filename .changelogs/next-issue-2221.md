@@ -1,0 +1,1 @@
+- Coinbase GET requests retry transient fetch failures and exclude backoff waits from exchange health latency. Coinbase, Gemini, and Crypto.com report the underlying transport failure when a request fails.

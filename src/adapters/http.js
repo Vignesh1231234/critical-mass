@@ -48,6 +48,21 @@ const createNetworkError = (message, endpoint, cause) => {
 };
 
 /**
+ * Include transport details from native fetch's wrapped error without repeating
+ * a code already present in the underlying message.
+ * @param {any} err
+ * @returns {string}
+ */
+const describeTransportError = (err) => {
+  const message = err?.message || String(err);
+  const { code, message: causeMessage } = err?.cause ?? {};
+  const detail = typeof causeMessage === 'string' && !message.includes(causeMessage) ? causeMessage : '';
+  const codeDetail = typeof code === 'string' && !message.includes(code) && !detail.includes(code) ? code : '';
+  const causeDetail = [codeDetail, detail].filter(Boolean).join(': ');
+  return causeDetail ? `${message}: ${causeDetail}` : message;
+};
+
+/**
  * Network error for an unauthenticated (public) request: distinguishes a
  * deadline abort ("timed out") from any other transport failure.
  * @param {string} exchangeLabel - e.g. 'Gemini', 'Crypto.com'
@@ -59,7 +74,7 @@ const createPublicNetworkError = (exchangeLabel, endpoint, err) =>
   createNetworkError(
     err && err.name === 'AbortError'
       ? `${exchangeLabel} public request timed out for ${endpoint}`
-      : `${exchangeLabel} public request failed for ${endpoint}: ${err && err.message ? err.message : String(err)}`,
+      : `${exchangeLabel} public request failed for ${endpoint}: ${describeTransportError(err)}`,
     endpoint,
     err,
   );
@@ -69,4 +84,5 @@ module.exports = {
   withAbortTimeout,
   createNetworkError,
   createPublicNetworkError,
+  describeTransportError,
 };

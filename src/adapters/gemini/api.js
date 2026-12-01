@@ -6,7 +6,7 @@ const {
   createBaseAdapter, createAmbiguousPlacementError, defaultSleep, awaitAndAccountQueuedTime,
   collectOrderFillsWithRetry, isUsableOrderId, buildFill, createPriceUnavailableError,
 } = require('../base-adapter');
-const { withAbortTimeout, createNetworkError, createPublicNetworkError } = require('../http');
+const { withAbortTimeout, createNetworkError, createPublicNetworkError, describeTransportError } = require('../http');
 const { validateStandardExchangeKeys, createKeyFileLoader } = require('../key-validation');
 const { incrementToDecimals, floorToIncrement, finiteFloat } = require('../../shared-utils');
 const { createContextLogger } = require('../../logger');
@@ -163,7 +163,7 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
         if (endpoint === ORDER_PLACEMENT_ENDPOINT) {
           throw createAmbiguousPlacementError('Gemini', `POST ${endpoint}`, payload?.client_order_id, err.message);
         }
-        throw createNetworkError(`Gemini API network: ${err.message}`, `POST ${endpoint}`);
+        throw createNetworkError(`Gemini API network: ${describeTransportError(err)}`, `POST ${endpoint}`, err);
       }
 
       if (!response.ok) {

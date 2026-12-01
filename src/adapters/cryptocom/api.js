@@ -6,7 +6,7 @@ const {
   createBaseAdapter, createAmbiguousPlacementError, isUsableOrderId, defaultSleep, awaitAndAccountQueuedTime,
   collectOrderFillsWithRetry, buildFill, createPriceUnavailableError,
 } = require('../base-adapter');
-const { withAbortTimeout, createNetworkError, createPublicNetworkError } = require('../http');
+const { withAbortTimeout, createNetworkError, createPublicNetworkError, describeTransportError } = require('../http');
 const { validateStandardExchangeKeys, createKeyFileLoader } = require('../key-validation');
 const { incrementToDecimals, floorToIncrement, finiteFloat } = require('../../shared-utils');
 const { createContextLogger } = require('../../logger');
@@ -138,7 +138,7 @@ const createCryptocomAdapter = (keysPath = null) => {
       if (method === ORDER_PLACEMENT_METHOD) {
         throw createAmbiguousPlacementError('Crypto.com', method, params?.client_oid, err.message);
       }
-      throw createNetworkError(`Crypto.com API network: ${err.message}`, method);
+      throw createNetworkError(`Crypto.com API network: ${describeTransportError(err)}`, method, err);
     }
 
     if (!response.ok) {
