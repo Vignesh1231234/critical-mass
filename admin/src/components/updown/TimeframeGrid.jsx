@@ -88,6 +88,8 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
           const divergenceType = row.divergence?.type
           const bullish = divergenceType === 'bullish'
           const hasDivergence = bullish || divergenceType === 'bearish'
+          const momentumUp = row.momentum?.direction === 'up'
+          const accelerationLabel = momentumUp ? 'Accelerating upward' : 'Accelerating downward'
 
           return (
             <div key={row.key} className={`flex items-center gap-1.5 px-1.5 rounded-sm ${cfg.bgTint}`} title={TF_TOOLTIPS[row.key]}>
@@ -118,10 +120,12 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
                 </span>
               )}
               {row.momentum?.acceleration === 'accelerating' && (
-                <span className={`flex items-center shrink-0 text-2xs ${row.momentum.direction === 'up' ? 'text-green-400' : 'text-red-400'}`}>
-                  <ChevronsUp size={10} aria-hidden="true" />
-                  <span aria-hidden="true">{row.momentum.direction === 'up' ? '↑' : '↓'}</span>
-                  <span className="sr-only">Accelerating {row.momentum.direction === 'up' ? 'upward' : 'downward'}</span>
+                <span className={`shrink-0 text-2xs ${momentumUp ? 'text-green-400' : 'text-red-400'}`}>
+                  <span className="flex items-center" aria-hidden="true" title={accelerationLabel}>
+                    <ChevronsUp size={10} aria-hidden="true" />
+                    {momentumUp ? '↑' : '↓'}
+                  </span>
+                  <span className="sr-only">{accelerationLabel}</span>
                 </span>
               )}
               {row.momentum?.acceleration === 'fading' && (
@@ -133,7 +137,7 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
               {lowCandles && (
                 <span className="text-yellow-500 shrink-0" title={`${row.candleCount} candles (need ${MACD_MIN_CANDLES} for MACD)`}>
                   <AlertTriangle size={10} aria-hidden="true" />
-                  <span className="sr-only">{row.candleCount} candles (need {MACD_MIN_CANDLES} for MACD)</span>
+                  <span className="sr-only">{`${row.candleCount} candles (need ${MACD_MIN_CANDLES} for MACD)`}</span>
                 </span>
               )}
             </div>

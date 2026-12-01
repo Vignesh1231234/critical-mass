@@ -206,9 +206,18 @@ export default function UpDownDashboard() {
   const expiryMs = parseExpiry(status?.contract?.expiry)
   const msLeft = timeRemaining ?? (Number.isFinite(expiryMs) ? expiryMs - Date.now() : NaN)
 
+  // Keep this region mounted before status loads. A keyed child also lets
+  // consecutive fills with the same action update the announcement.
+  const fillLiveRegion = (
+    <div aria-live="polite" aria-atomic="true" className="sr-only">
+      {fillAnnouncement && <span key={fillAnnouncement.eventKey}>UpDown paper fill: {fillAnnouncement.action}</span>}
+    </div>
+  )
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
+        {fillLiveRegion}
         <h1 className="sr-only">UpDown BTC Perp Longs</h1>
         <div className="text-gray-400">Loading UpDown dashboard...</div>
       </div>
@@ -220,6 +229,7 @@ export default function UpDownDashboard() {
   if (!status) {
     return (
       <div className="bg-gray-800 rounded-lg p-8 text-center space-y-3">
+        {fillLiveRegion}
         <h1 className="text-lg font-bold">UpDown BTC Perp Longs</h1>
         <div role="alert" className="text-red-400">{statusError || 'Could not load UpDown status.'}</div>
         <Button onClick={fetchStatus} variant="secondary" size="md" touchTarget="always">
@@ -231,9 +241,7 @@ export default function UpDownDashboard() {
 
   return (
     <div className="space-y-4">
-      <div aria-live="polite" aria-atomic="true" className="sr-only">
-        {fillAnnouncement && <span key={fillAnnouncement.eventKey}>UpDown paper fill: {fillAnnouncement.action}</span>}
-      </div>
+      {fillLiveRegion}
       {statusError && (
         <div role="alert" className="flex items-center justify-between gap-2 text-sm text-red-400">
           <span>{statusError} Showing the last loaded status.</span>

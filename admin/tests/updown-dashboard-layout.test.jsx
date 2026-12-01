@@ -43,12 +43,12 @@ it('mounts every dashboard panel once, in column order, and links to the analysi
 })
 
 it('announces only new fills, including successive ADDs, with audio disabled', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => ({
-    ok: true, json: async () => ({ running: true, priceSource: 'coinbase', latestSignal: { action: 'CLOSE', filled: true } }),
-  })))
+  let resolveStatus
+  vi.stubGlobal('fetch', vi.fn(async url => url === '/api/updown/status'
+    ? new Promise(resolve => { resolveStatus = resolve })
+    : { ok: true, json: async () => ({}) }))
   const dashboard = () => <BrowserRouter><UpDownDashboard /></BrowserRouter>
   const { container, rerender } = render(dashboard())
-  await screen.findByRole('link', { name: 'Analysis' })
   const region = container.querySelector('[aria-live="polite"][aria-atomic="true"]')
   expect(region.textContent).toBe('')
   const emit = (action, timestamp, filled = true) => {
@@ -57,6 +57,11 @@ it('announces only new fills, including successive ADDs, with audio disabled', a
   }
   emit('OPEN', 100)
   expect(region.textContent).toBe('UpDown paper fill: OPEN')
+  resolveStatus({
+    ok: true, json: async () => ({ running: true, priceSource: 'coinbase', latestSignal: { action: 'CLOSE', filled: true } }),
+  })
+  await screen.findByRole('link', { name: 'Analysis' })
+  expect(container.querySelector('[aria-live="polite"][aria-atomic="true"]')).toBe(region)
   emit('ADD', 200, false)
   expect(region.textContent).toBe('UpDown paper fill: OPEN')
   emit('ADD', 200)
