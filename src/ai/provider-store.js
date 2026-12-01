@@ -22,6 +22,7 @@ const { createAllowlistedFetch, restoreRedactedValues, validateProvider } = requ
 const DEFAULT_SAMPLES_FILE = path.join(__dirname, 'providers.sample.json');
 const PROVIDER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MODEL_FIELDS = ['defaultModel', 'lightModel', 'mediumModel', 'heavyModel'];
+const API_PROVIDER_FIELDS = ['type', 'name', 'endpoint', 'apiKey', 'models', ...MODEL_FIELDS, 'timeout', 'enabled'];
 const DEFAULT_TIMEOUT_MS = 300000;
 const PROBE_TIMEOUT_MS = 15000;
 
@@ -196,7 +197,9 @@ const createProviderStore = ({ dataDir, allowedOrigins, fetchImpl, samplesFile =
       const data = load();
       const existing = find(data, id);
       if (!existing) return null;
-      const provider = { ...existing, ...pickProviderFields(restoreRedactedValues(body, existing)), id };
+      // Preserve stored API settings verbatim and discard legacy CLI fields.
+      const storedFields = Object.fromEntries(Object.entries(existing).filter(([key]) => API_PROVIDER_FIELDS.includes(key)));
+      const provider = { ...storedFields, ...pickProviderFields(restoreRedactedValues(body, existing)), id };
       const error = validateProvider(provider, allowedOrigins);
       if (error) throw httpError(400, error);
       data.providers[id] = provider;

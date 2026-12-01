@@ -1,0 +1,1 @@
+- Converting a legacy CLI AI provider to an API provider now removes its saved command, arguments, and environment variables, including credentials.
