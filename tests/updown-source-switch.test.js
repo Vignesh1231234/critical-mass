@@ -214,7 +214,7 @@ describe('scorecard.resetHistory', () => {
 })
 
 /** A service over real temp files: state, scorecard, trades and quotes. */
-const harness = (t, { setting = 'coinbase', state, cryptocomCandles = [candle(T0 - 60_000, 200)], isMaintenanceActive } = {}) => {
+const harness = (t, { setting = 'coinbase', state, cryptocomCandles = [candle(T0 - 60_000, 200)], isMaintenanceActive, writeState = writeJSON } = {}) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: T0 })
   const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'updown-source-switch-'))
   /** @type {any} */
@@ -248,7 +248,7 @@ const harness = (t, { setting = 'coinbase', state, cryptocomCandles = [candle(T0
   }
   service = createUpDownService({ to: () => ({ emit: (event, data) => calls.emitted.push([event, data]) }) }, {
     readJSON,
-    writeJSON,
+    writeJSON: writeState,
     DATA_DIR,
     scorecardDir,
     priceSources: createPriceSources({
@@ -409,6 +409,25 @@ describe('switchPriceSource', () => {
     assert.equal(h.saved().perpBook.realizedPnl, 4.25)
     assert.equal(h.calls.resetHistory, 0)
     assert.equal(h.calls.emitted.some(([event]) => event === 'updown:changed'), false)
+  })
+
+  it('a state save failure after the setting is saved still restarts the cycle on the new source', async t => {
+    const h = harness(t, {
+      state: coinbaseState,
+      writeState: (file, data) => {
+        if (data?.priceSource === 'cryptocom' && file.endsWith('updown-state.json') && !h.allowSave) throw new Error('disk full')
+        return writeJSON(file, data)
+      },
+    })
+    await h.service.start()
+
+    await assert.rejects(h.service.switchPriceSource('cryptocom'), /now prices from cryptocom, but its state could not be saved: disk full/)
+
+    assert.equal(h.setting(), 'cryptocom')
+    const status = h.service.getStatus()
+    assert.equal(status.running, true, 'UpDown is not left stopped')
+    assert.equal(status.priceSource, 'cryptocom')
+    h.allowSave = true
   })
 
   it('switch from mismatch archives under the stamped source', async t => {

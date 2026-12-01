@@ -899,8 +899,12 @@ const createUpDownService = (io, deps) => {
    * Move UpDown to another price source in-process. The paper history built on the
    * stamped source (or the current one when nothing is stamped) is archived first,
    * then cleared, and the cycle restarts on `to`. A held mismatch resolves the same
-   * way; resolving it back to the stamped source archives nothing. Any failure
-   * before the setting is saved restarts the old source with nothing cleared.
+   * way; resolving it back to the stamped source archives nothing. A failure
+   * before the archive restarts the old source with nothing cleared. If saving
+   * the setting fails after the archive, the old source restarts with its
+   * scorecard journal already moved into the archive (nothing is lost; a retry
+   * archives what accumulated since). A failure to save state after the setting
+   * is saved still restarts the cycle on `to` before reporting the error.
    * @param {string} to
    * @returns {Promise<{archiveDir: string | null, summary: Object | null}>}
    */
@@ -945,7 +949,13 @@ const createUpDownService = (io, deps) => {
         throw new Error(`UpDown price source saved as ${to} but reads back as ${active?.name ?? 'unreadable'}`);
       }
       stateSource = to;
-      persistState();
+      try {
+        persistState();
+      } catch (err) {
+        updownLogger.error(`❌ 📊 UpDown switched to ${to} but its state could not be saved err=${err.message}`, { action: 'switch-source', from, to, error: err.message });
+        if (wasRunning) await restart();
+        throw new Error(`UpDown now prices from ${to}, but its state could not be saved: ${err.message}`);
+      }
       updownLogger.info(`ℹ️ 📊 UpDown price source switched from=${from} to=${to} archive=${archived.archiveDir ?? 'none'}`, {
         action: 'switch-source', from, to, archiveDir: archived.archiveDir,
       });
