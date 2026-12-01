@@ -16,7 +16,7 @@
  * 8. Multi-Candle Horizon Prediction
  */
 
-const { calculateRSI, calculateRSISeries, calculateStochastic, calculateMACD, calculateMACDHistogramSeries, calculateBollingerBands, calculateOBV, calculateADX, calculateWilliamsR, calculateCCI, calculateSMA } = require('./indicators');
+const { calculateRSISeries, calculateStochastic, calculateMACDWithHistogramSeries, calculateBollingerBands, calculateOBV, calculateADX, calculateWilliamsR, calculateCCI, calculateSMA } = require('./indicators');
 const { calculateATR, calculateVWAP, calculateEMA, calculateMomentumAcceleration, calculateTrueRange } = require('../volatility-utils');
 const { detectDivergence, detectMACDDivergence } = require('./divergence');
 const { calculatePivotPoints, computePivotDampening } = require('./pivot-points');
@@ -421,19 +421,12 @@ const EMPTY_DAILY_SMA = { sma50: 0, sma100: 0, sma200: 0, trend: 'neutral', gold
  * Compute daily SMA trend context from daily candles
  * Provides macro trend classification using SMA(50), SMA(100), SMA(200)
  * @param {Array<{close: number, timestamp?: number}>} candles1d - Daily candles
- * @param {{key: string|null, value: DailySMAContext}} cache
  * @returns {DailySMAContext}
  */
-const computeDailySMAContext = (candles1d, cache) => {
+const computeDailySMAContext = (candles1d) => {
   if (!candles1d || candles1d.length < 50) return EMPTY_DAILY_SMA;
 
-  // Daily SMAs only change when the latest daily candle changes — memoize
-  // on length + last close + last timestamp so the 5s signal tick doesn't
-  // walk 350 closes per call.
   const last = candles1d[candles1d.length - 1];
-  const key = `${candles1d.length}:${last.timestamp ?? ''}:${last.close}`;
-  if (cache.key === key) return cache.value;
-
   const sma50 = calculateSMA(candles1d, 50);
   const sma100 = calculateSMA(candles1d, 100);
   const sma200 = calculateSMA(candles1d, 200);
@@ -453,15 +446,12 @@ const computeDailySMAContext = (candles1d, cache) => {
     else if (sma50 < sma100) trend = 'bearish';
   }
 
-  const value = {
+  return {
     sma50, sma100, sma200, trend,
     goldenCross: has200 && sma50 > sma200,
     deathCross: has200 && sma50 < sma200,
     priceVsSMA200: has200 ? ((price - sma200) / sma200) * 100 : 0,
   };
-  cache.key = key;
-  cache.value = value;
-  return value;
 };
 
 // --- Feature 2: Volatility-Scaled Signal Thresholds ---
@@ -709,9 +699,10 @@ const computeTimeframeSignals = (candles, weights, trendBias = 'neutral') => {
   const closes = candles.map(c => c.close);
   const currentPrice = closes[closes.length - 1];
 
-  const rsi = calculateRSI(closes);
+  const rsiSeries = calculateRSISeries(closes);
+  const rsi = closes.length >= 15 ? rsiSeries.at(-1) : null;
   const stoch = calculateStochastic(candles);
-  const macd = calculateMACD(closes);
+  const { histogramSeries: macdHistSeries, ...macd } = calculateMACDWithHistogramSeries(closes);
   const bb = calculateBollingerBands(closes);
   const atr = calculateATR(candles);
   const vwap = calculateVWAP(candles);
@@ -720,8 +711,7 @@ const computeTimeframeSignals = (candles, weights, trendBias = 'neutral') => {
   const momentum = calculateMomentumAcceleration(candles);
 
   // Crossovers compare adjacent completed bars at every polling cadence.
-  const prevStoch = calculateStochastic(candles.slice(0, -1));
-  const macdHistSeries = calculateMACDHistogramSeries(closes);
+  const prevStoch = calculateStochastic(candles, 14, 3, 1);
 
   const obv = calculateOBV(candles);
   const adx = calculateADX(candles);
@@ -755,7 +745,6 @@ const computeTimeframeSignals = (candles, weights, trendBias = 'neutral') => {
   weightedScore *= volumeSurge.multiplier;
 
   // Feature 5: Divergence detection (RSI + MACD histogram)
-  const rsiSeries = calculateRSISeries(closes);
   const divergence = detectDivergence(closes, rsiSeries);
   const macdDivergence = detectMACDDivergence(closes, macdHistSeries);
 
@@ -910,16 +899,49 @@ const compressScoreCeiling = (score, threshold = 50, factor = 0.5) => {
 };
 
 /**
+ * Cache the most recent result for a candle-dependent computation.
+ * @template {unknown[]} Args
+ * @template Result
+ * @param {(...args: Args) => Result} compute
+ * @returns {(key: string, ...args: Args) => Result}
+ */
+const memoizeLatest = (compute) => {
+  let lastKey = null;
+  let lastValue;
+  return (key, ...args) => {
+    if (key !== lastKey) {
+      lastValue = compute(...args);
+      lastKey = key;
+    }
+    return lastValue;
+  };
+};
+
+const candleSignature = (candles) => {
+  const last = candles.at(-1);
+  return last
+    ? `${candles.length}:${last.timestamp}:${last.open}:${last.close}:${last.high}:${last.low}:${last.volume}`
+    : '0';
+};
+
+/**
  * Create a signal engine instance
- * @param {{getCandles: (tf: string) => Array}} candleAggregator
+ * @param {{getCandles: (tf: string) => Array, getSourceKey?: () => string}} candleAggregator
  * @param {{now?: () => number}} [options] - Instance clock for isolated historical replay
  * @returns {{computeSignals: Function, setIndicatorWeights: Function}}
  */
 const createSignalEngine = (candleAggregator, { now: clock = () => Date.now() } = {}) => {
-  const dailySMACache = { key: null, value: EMPTY_DAILY_SMA };
+  const getTrendFilter = memoizeLatest(computeTrendFilter);
+  const getWeeklyTrend = memoizeLatest(computeWeeklyTrendFilter);
+  const getDailySMA = memoizeLatest(computeDailySMAContext);
+  const getVolatility = memoizeLatest(computeVolatilityContext);
+  const getTimeframeSignals = Object.fromEntries(
+    ALL_SIGNAL_TFS.map(tf => [tf, memoizeLatest(computeTimeframeSignals)]),
+  );
 
   // Feature 7: Adaptive weights — start with defaults, can be overridden
   let currentIndicatorWeights = { ...INDICATOR_WEIGHTS };
+  let weightsKey = 0;
 
   // Feature 6: Pivot points cache
   let cachedPivots = null;
@@ -935,11 +957,16 @@ const createSignalEngine = (candleAggregator, { now: clock = () => Date.now() } 
    * @param {Record<string, number>} weights
    */
   const setIndicatorWeights = (weights) => {
+    const entries = Object.entries(weights ?? {});
+    if (entries.length === Object.keys(currentIndicatorWeights).length &&
+        entries.every(([key, weight]) => Object.hasOwn(currentIndicatorWeights, key) &&
+          Object.is(currentIndicatorWeights[key], weight))) return;
     currentIndicatorWeights = { ...weights };
+    weightsKey++;
   };
 
   /**
-   * Compute composite signals across all timeframes
+   * Compute composite signals across all timeframes. Cached candle contexts are read-only.
    * @param {number | null} [contractExpiry] - Contract expiry timestamp (ms)
    * @param {Object} [scorecardMetrics] - Metrics from scorecard for horizon prediction
    */
@@ -949,24 +976,29 @@ const createSignalEngine = (candleAggregator, { now: clock = () => Date.now() } 
     const noTradeZone = timeToExpiry <= NO_TRADE_ZONE_MS;
     const warningZone = timeToExpiry <= WARNING_ZONE_MS;
 
-    // Feature 1: Compute trend filter BEFORE timeframe loop so trendBias is available to indicator scoring
-    const candles1h = candleAggregator.getCandles('1h');
-    const trendFilter = computeTrendFilter(candles1h);
+    const sourceKey = candleAggregator.getSourceKey?.() ?? '';
+    const completed = Object.fromEntries(ALL_SIGNAL_TFS.map(tf => {
+      const candles = candleAggregator.getCandles(tf);
+      return [tf, { candles, signature: `${sourceKey}:${candleSignature(candles)}` }];
+    }));
 
-    // Weekly macro trend filter from 1w candles
-    const candles1w = candleAggregator.getCandles('1w');
-    const weeklyTrend = computeWeeklyTrendFilter(candles1w);
-
-    const dailySMA = computeDailySMAContext(candleAggregator.getCandles('1d'), dailySMACache);
+    // Calculate the hourly bias before scoring individual timeframes.
+    const hourly = completed['1h'];
+    const weekly = completed['1w'];
+    const daily = completed['1d'];
+    const fiveMinute = completed['5m'];
+    const trendFilter = getTrendFilter(hourly.signature, hourly.candles);
+    const weeklyTrend = getWeeklyTrend(weekly.signature, weekly.candles);
+    const dailySMA = getDailySMA(daily.signature, daily.candles);
+    const { trendBias } = trendFilter;
 
     const timeframes = {};
     let compositeScore = 0;
 
     for (const tf of ALL_SIGNAL_TFS) {
-      const candles = candleAggregator.getCandles(tf);
-      // 1m/3m/5m inherit the 1h EMA bias so overbought-in-uptrend is confirmation
-      // (not a fade). UP-only: we buy dips in an uptrend, we do not short rips.
-      const result = computeTimeframeSignals(candles, currentIndicatorWeights, trendFilter.trendBias);
+      const { candles, signature } = completed[tf];
+      const key = `${signature}:${trendBias}:${weightsKey}`;
+      const result = getTimeframeSignals[tf](key, candles, currentIndicatorWeights, trendBias);
 
       timeframes[tf] = {
         score: result.weightedScore,
@@ -991,8 +1023,7 @@ const createSignalEngine = (candleAggregator, { now: clock = () => Date.now() } 
     compositeScore = applyMacroTrendDampener(compositeScore, trendFilter, weeklyTrend);
 
     // Feature 6: Pivot point dampening
-    const candles1d = candleAggregator.getCandles('1d');
-    const pivotResult = applyDailyPivotDampener(compositeScore, candles1d, candleAggregator, lastPivotDayTs, cachedPivots);
+    const pivotResult = applyDailyPivotDampener(compositeScore, daily.candles, candleAggregator, lastPivotDayTs, cachedPivots);
     compositeScore = pivotResult.compositeScore;
     const { pivotPoints } = pivotResult;
     cachedPivots = pivotResult.cachedPivots;
@@ -1017,8 +1048,7 @@ const createSignalEngine = (candleAggregator, { now: clock = () => Date.now() } 
     compositeScore *= todMultiplier;
 
     // Feature 2: Volatility-scaled signal thresholds
-    const candles5m = candleAggregator.getCandles('5m');
-    const volatility = computeVolatilityContext(candles5m);
+    const volatility = getVolatility(fiveMinute.signature, fiveMinute.candles);
     const rawType = scoreToSignalDynamic(compositeScore, volatility.ratio);
     // UP-only: never publish BUY against a bearish 15m/1h tape. SELL still
     // passes so a held long can EXIT (issue #108 / resolveNoTradeZoneType).

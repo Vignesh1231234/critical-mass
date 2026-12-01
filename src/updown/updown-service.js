@@ -138,9 +138,13 @@ const createUpDownService = (io, deps) => {
   };
   readActiveSource();
 
+  let lifecycleGeneration = 0;
+
   // Both signal engines read candles through the active source.
   const candleAdapter = {
     getCandles: (tf) => active?.getCandles(tf) ?? [],
+    // Switches and restarts may replace history while keeping the same last bar.
+    getSourceKey: () => `${lifecycleGeneration}:${active?.name ?? ''}`,
   };
   const signalEngineFactory = deps.createSignalEngine ?? createSignalEngine;
   const signalEngine = signalEngineFactory(candleAdapter);
@@ -170,7 +174,6 @@ const createUpDownService = (io, deps) => {
   let lastSignal = null;
   let lastSignalResult = null;
   let running = false;
-  let lifecycleGeneration = 0;
   let startPromise = null;
   let switching = false;
 
@@ -524,17 +527,27 @@ const createUpDownService = (io, deps) => {
         trade: fillResult.trade,
         book: { contracts: perpSnap.contracts, realizedPnl: perpSnap.realizedPnl },
       });
-      // The fill is already in memory, and a fill normally comes with a published-type
-      // change whose save below writes it again; a throw here would defer this
-      // cycle's prediction to the next one.
+    }
+
+    // A fill is its own event, including a fill with an unchanged display type.
+    const typeChanged = result.type !== lastSignal;
+    const shouldPublishSignal = typeChanged || !!fillResult.fill;
+    if (shouldPublishSignal) {
+      lastSignal = result.type;
+      appendSignalHistory(result, action, lastPrice, !!fillResult.fill);
+
+      // Save the book and signal history together. Publication still proceeds on save failure.
       try {
         persistState();
       } catch (err) {
-        updownLogger.error(`❌ 📊 UpDown state save failed after paper fill err=${err.message}`, {
+        updownLogger.error(`❌ 📊 UpDown state save failed during signal cycle err=${err.message}`, {
           action: 'persist-state',
           error: err.message,
         });
       }
+    }
+
+    if (fillResult.fill) {
       io.to('updown').emit('updown:scorecard', scorecard.getMetrics());
       updownLogger.info(`ℹ️ 📊 UpDown perp ${action} contracts=${fillResult.fill.contracts} price=$${fillResult.fill.price} book=${perpSnap.contracts} realized=$${perpSnap.realizedPnl}`, {
         action,
@@ -572,23 +585,7 @@ const createUpDownService = (io, deps) => {
       perp: perpSnap,
     });
 
-    // A fill is its own event, including a fill with an unchanged display type.
-    const typeChanged = result.type !== lastSignal;
-    if (typeChanged || fillResult.fill) {
-      lastSignal = result.type;
-      appendSignalHistory(result, action, lastPrice, !!fillResult.fill);
-
-      // A failed save must not drop the prediction or the dashboard alert:
-      // lastSignal already matches, so the change would never be re-emitted.
-      try {
-        persistState();
-      } catch (err) {
-        updownLogger.error(`❌ 📊 UpDown state save failed on signal change err=${err.message}`, {
-          action: 'persist-state',
-          error: err.message,
-        });
-      }
-
+    if (shouldPublishSignal) {
       // Record signal change for scorecard tracking
       if (typeChanged) scorecard.recordPrediction(result, 'signal_change');
 

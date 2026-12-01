@@ -318,13 +318,13 @@ describe('UpDown cycle momentum characterization', () => {
 })
 
 describe('UpDown cycle history and side-effect characterization', () => {
-  it('orders fill, journal, both state snapshots, and exact event payloads', async t => {
+  it('writes the filled book and signal history together before publishing the events', async t => {
     const metrics = { adaptiveWeights: { rsi: 0.8 }, byWindow: {} }
     const { cycle, service } = await cycleHarness(t, { metrics })
     const calls = cycle({ type: 'BUY', score: 30, confidence: 0.5, noTradeZone: false, warningZone: null })
     assert.deepEqual(calls.map(c => c.name), [
       'weights:0', 'weights:1', 'compute', 'fill-book', 'recordPerpFill', 'persist',
-      'updown:scorecard', 'updown:indicators', 'persist', 'prediction', 'updown:signal',
+      'updown:scorecard', 'updown:indicators', 'prediction', 'updown:signal',
     ])
     const ts = CYCLE_START + 5_000
     const book = calls.find(c => c.name === 'fill-book').payload
@@ -340,10 +340,10 @@ describe('UpDown cycle history and side-effect characterization', () => {
       formatVersion: 2,
       priceSource: 'coinbase',
       contract: { expiry: null, target: null, stop: null, range: null, direction: null },
-      position: null, signalHistory: [], stability: { publishedType: 'NEUTRAL' },
+      position: null, signalHistory: [row], stability: { publishedType: 'NEUTRAL' },
       perpBook: { contractSizeBtc: 0.01, lots: book.lots, realizedPnl: 0, hasLegacyRealizedPnl: false, closedTrades: [], maxContracts: 1, lastSide: 'BUY', open: true },
     }
-    assert.deepEqual(writes, [state, { ...state, signalHistory: [row] }])
+    assert.deepEqual(writes, [state])
     assert.deepEqual(service.getStatus().signalHistory, [row])
     assert.deepEqual(calls.find(c => c.name === 'updown:scorecard').payload, metrics)
     const common = {
@@ -376,7 +376,7 @@ describe('UpDown cycle history and side-effect characterization', () => {
       const old = historyRow('NEUTRAL', CYCLE_START + 5_000 - age)
       const { service, cycle } = await cycleHarness(t, { saved: { signalHistory: [old] } })
       const calls = cycle()
-      assert.deepEqual(calls.map(c => c.name), ['compute', 'updown:indicators', 'persist', 'prediction', 'updown:signal'])
+      assert.deepEqual(calls.map(c => c.name), ['compute', 'persist', 'updown:indicators', 'prediction', 'updown:signal'])
       assert.deepEqual(service.getStatus().signalHistory, age < 300_000 ? [old] : [old, unfilledHistoryRow('NEUTRAL', CYCLE_START + 5_000)])
       assert.deepEqual(calls.find(c => c.name === 'persist').payload.signalHistory, service.getStatus().signalHistory)
     })
@@ -395,6 +395,10 @@ describe('UpDown cycle history and side-effect characterization', () => {
     const calls = cycle({ type: 'BUY', score: 30 })
     assert.ok(calls.some(c => c.name === 'updown:indicators'))
     assert.ok(!calls.some(c => c.name === 'prediction'))
+    const writes = calls.filter(c => c.name === 'persist')
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].payload.signalHistory[0].filled, true)
+    assert.equal(writes[0].payload.perpBook.lots.length, 1)
     assert.equal(calls.find(c => c.name === 'updown:signal').payload.filled, true)
   })
 
@@ -407,7 +411,7 @@ describe('UpDown cycle history and side-effect characterization', () => {
   it('excludes NO_TRADE_ZONE rows while still persisting, predicting and publishing changes', async t => {
     const { service, cycle } = await cycleHarness(t)
     const calls = cycle({ type: 'NO_TRADE_ZONE', noTradeZone: true })
-    assert.deepEqual(calls.map(c => c.name), ['compute', 'updown:indicators', 'persist', 'prediction', 'updown:signal'])
+    assert.deepEqual(calls.map(c => c.name), ['compute', 'persist', 'updown:indicators', 'prediction', 'updown:signal'])
     assert.deepEqual(service.getStatus().signalHistory, [])
     assert.deepEqual(calls.find(c => c.name === 'persist').payload.signalHistory, [])
     assert.equal(calls.find(c => c.name === 'prediction').payload.result.type, 'NO_TRADE_ZONE')
@@ -431,7 +435,7 @@ describe('UpDown cycle history and side-effect characterization', () => {
     cycle({ type: 'NO_TRADE_ZONE', noTradeZone: true })
     const calls = cycle()
     assert.deepEqual(service.getStatus().signalHistory, [unfilledHistoryRow('NEUTRAL', CYCLE_START + 5_000)])
-    assert.deepEqual(calls.map(c => c.name), ['compute', 'updown:indicators', 'persist', 'prediction', 'updown:signal'])
+    assert.deepEqual(calls.map(c => c.name), ['compute', 'persist', 'updown:indicators', 'prediction', 'updown:signal'])
   })
 
   it('stale cycles do not compute, fill, write, predict or emit until ticks resume', async t => {
@@ -457,7 +461,7 @@ describe('UpDown cycle history and side-effect characterization', () => {
     assert.deepEqual(calls.find(c => c.name === 'persist').payload.signalHistory, expected)
   })
 
-  const cycleOrder = ['compute', 'fill-book', 'recordPerpFill', 'persist', 'updown:scorecard', 'updown:indicators', 'persist', 'prediction', 'updown:signal']
+  const cycleOrder = ['compute', 'fill-book', 'recordPerpFill', 'persist', 'updown:scorecard', 'updown:indicators', 'prediction', 'updown:signal']
   for (const failAt of ['compute', 'recordPerpFill', 'prediction']) {
     it(`the interval catches ${failAt} failure and stops later cycle effects`, async t => {
       const { cycle, calls, service } = await cycleHarness(t, { failAt })
