@@ -48,6 +48,7 @@ const CLIENT_ORDER_LOOKUP_WINDOW_MS = 30 * 60_000;
 const OPEN_ORDERS_MAX_PAGES = 20;
 const ORDER_FILLS_PAGE_LIMIT = 250;
 const ORDER_FILLS_MAX_PAGES = 64;
+const RECONCILIATION_MAX_PAGES = 10000;
 
 /**
  * Construct an incomplete-fills rejection error recognized across retry and recovery paths.
@@ -818,18 +819,21 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
    * Fetch and normalize every fill used by the ledger reconciliation tools.
    * @param {string|undefined} productId
    * @param {number} startTimestampMs
+   * @param {import('../../types').ReconciliationScanOptions} [options]
    * @returns {Promise<import('../../types').ReconciliationFill[]>}
    */
-  adapter.getReconciliationFills = async (productId, startTimestampMs) => {
+  adapter.getReconciliationFills = async (productId, startTimestampMs, { signal } = {}) => {
     const normalizedProductId = productId || 'BTC-USDC';
     const startISO = new Date(startTimestampMs).toISOString();
     const basePath = `/api/v3/brokerage/orders/historical/fills?product_id=${encodeURIComponent(normalizedProductId)}&start_sequence_timestamp=${encodeURIComponent(startISO)}&limit=500`;
     const rawFills = [];
     const seenCursors = new Set();
     let cursor = null;
-    let truncated = false;
+    // A scan that reaches the page cap with a cursor still has unread history.
+    let complete = false;
 
-    while (true) {
+    for (let page = 0; page < RECONCILIATION_MAX_PAGES; page++) {
+      signal?.throwIfAborted();
       const apiPath = cursor ? `${basePath}&cursor=${encodeURIComponent(cursor)}` : basePath;
       const data = await makeRequest('GET', apiPath);
       // A page without a fills array ({}, an error body) proves nothing about the
@@ -839,16 +843,18 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
           productId: normalizedProductId,
           fills: rawFills.length,
         });
-        truncated = true;
         break;
       }
       rawFills.push(...data.fills);
 
-      if (data.has_next === false) break;
+      if (data.has_next === false) { complete = true; break; }
 
       const nextCursor = data.cursor;
       // List Fills carries no has_next field: an explicit empty cursor is its last page.
-      if (data.has_next === undefined && typeof nextCursor === 'string' && nextCursor.trim() === '') break;
+      if (data.has_next === undefined && typeof nextCursor === 'string' && nextCursor.trim() === '') {
+        complete = true;
+        break;
+      }
       if (!nextCursor) {
         // Coinbase has returned has_next=true without a cursor for otherwise
         // complete responses. There is no safe request to make for a page the
@@ -859,7 +865,6 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
           productId: normalizedProductId,
           fills: rawFills.length,
         });
-        truncated = true;
         break;
       }
       if (seenCursors.has(nextCursor)) {
@@ -893,7 +898,7 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
     });
     // Callers that must prove a fill is absent (placement-evidence) check this;
     // non-enumerable so the array still compares and serializes as before.
-    if (truncated) Object.defineProperty(fills, 'incomplete', { value: true });
+    if (!complete) Object.defineProperty(fills, 'incomplete', { value: true });
     return fills;
   };
 

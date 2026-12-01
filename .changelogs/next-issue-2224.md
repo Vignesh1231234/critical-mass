@@ -1,0 +1,1 @@
+- Coinbase and Gemini stop paginating fill history when reconciliation is canceled. Coinbase also flags history as incomplete if it has more results after 10,000 pages.
