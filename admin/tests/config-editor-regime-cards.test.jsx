@@ -22,6 +22,46 @@ const save = async expected => {
   expect(JSON.parse(options.body)).toEqual(expected)
 }
 
+it('describes the ladder spacing, budget and rebuild behavior', async () => {
+  await act(async () => { setup({ entryMode: 'ladder' }, REGIME_DEFAULTS) })
+  const spacing = within(screen.getByLabelText('Spacing Mode'))
+  expect(spacing.getByRole('option', { name: 'Sqrt (denser near bottom)' }).value).toBe('sqrt')
+  expect(spacing.getByRole('option', { name: 'Exponential (denser near top)' }).value).toBe('exponential')
+  const banner = screen.getByText(/remaining budget.*Max Deployed.*available USD.*ATH-based floor.*Size Mode/i)
+  expect(banner.textContent).toContain('Ladder orders stay in place during flash events.')
+  expect(banner.textContent).toContain('The ladder rebuilds automatically after a cycle reset')
+  expect(screen.getByText('Rebuild Ladder')).toBeTruthy()
+  expect(screen.getByText('Regime & drawdown-scaled sizing')).toBeTruthy()
+})
+
+it('describes how regime risk, execution, health and take-profit settings are applied', async () => {
+  await act(async () => { setup({ tpAutoManaged: true }, REGIME_DEFAULTS) })
+  const hints = [
+    ['Max Deployed (USD)', /open positions and pending buys/],
+    ['Liquidity Factor Cap', /reactive size multiplier as price drops below average cost basis.*orderbook depth is unavailable/],
+    ['Max Open Orders', /total open orders \(entries, ladder rungs, and take-profit sells\)/],
+    ['Entry Max Retries', /post-only rejections and immediate post-only cancellations/],
+    ['Stale Orders', /Enter SAFE mode if no order updates arrive for this long while orders are open/],
+    ['Max REST Errors', /SAFE mode.*API errors exceed this count in a rolling 5-minute window/],
+    ['Max Rate Limits', /SAFE mode.*rate-limit responses exceed this count in a rolling 5-minute window/],
+    ['Eval Max Hours', /TP re-evaluation on the next completed cycle/],
+    ['Min Sample Size', /Minimum completed cycles before cycle-based auto-adjust/],
+  ]
+  for (const [name, description] of hints) {
+    expect(screen.getByRole('textbox', { name, description })).toBeTruthy()
+  }
+})
+
+it.each([
+  { sellMarkupPercent: 10, holdbackPercent: 15, expected: '-6.50%', color: 'text-red-400' },
+  { sellMarkupPercent: 10, holdbackPercent: 5, expected: '+4.50%', color: 'text-green-400' },
+  { sellMarkupPercent: 0, holdbackPercent: 0, expected: '+0.00%', color: 'text-green-400' },
+])('displays the DCA return per cycle as $expected in $color', ({ sellMarkupPercent, holdbackPercent, expected, color }) => {
+  render(<ConfigEditor config={{ productId: 'BTC-USD', sellMarkupPercent, holdbackPercent }} strategy="dca" />)
+  const preview = within(screen.getByText('Return/Cycle:').parentElement)
+  expect(preview.getByText(expected).classList.contains(color)).toBe(true)
+})
+
 it('preserves zero values, input identity and partial numeric drafts through unrelated edits', async () => {
   setup({ cautionScale: 0, trendScale: 0, holdbackRatio: 0, maxAssetExposure: 0,
     drawdownResetHours: 0, cycleResetHours: 0, entryOffsetBps: 0, entryOffsetUpBps: 0, entryOffsetDownBps: 0 })

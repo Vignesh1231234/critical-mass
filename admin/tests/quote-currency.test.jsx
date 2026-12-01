@@ -32,7 +32,7 @@ it.each([['BTCUSD', 'USD'], ['BTC-USDC', 'USDC'], ['BTC_USDT', 'USDT']])('labels
   const config = render(<ConfigEditor config={{ productId: pair, regime: { enabled: true, entryMode: 'ladder' } }} strategy="regime" />)
   expect(screen.getByText(`Base Size (${quote})`)).toBeTruthy()
   expect(screen.getByText(`Max Deployed (${quote})`)).toBeTruthy()
-  expect(config.container.textContent).toContain(`across all available ${quote}`)
+  expect(config.container.textContent).toContain(`capped by Max Deployed and available ${quote}`)
   config.unmount()
   const cost = render(<CostBasisRegime exchange="gemini" pair={pair} />)
   expect(await screen.findByText(`${quote} Profit:`)).toBeTruthy()

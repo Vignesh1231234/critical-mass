@@ -415,6 +415,8 @@ function ConfigEditor({ config: initialConfig, regimeDefaults, onSave, exchange 
   const intervalsToSpread = config.intervalsToSpread || config.daysToSpread || 1
   const intervalAmount = intervalsToSpread ? (config.totalAllocation / intervalsToSpread) : 0
   const intervalLabel = INTERVAL_OPTIONS.find(o => o.value === config.intervalType)?.label || 'Daily'
+  const cashReturnPercent = (1 - config.holdbackPercent / 100) * (1 + config.sellMarkupPercent / 100) * 100 - 100
+  const isCashLoss = cashReturnPercent < 0
 
   // Describe consolidation behavior
   const getConsolidationStatus = () => {
@@ -519,7 +521,7 @@ function ConfigEditor({ config: initialConfig, regimeDefaults, onSave, exchange 
                 </div>
                 <div>
                   <span className="text-gray-400">Position Sizing:</span>
-                  <span className="ml-1 text-white">Liquidity-aware ladder</span>
+                  <span className="ml-1 text-white">Regime &amp; drawdown-scaled sizing</span>
                 </div>
                 <div>
                   <span className="text-gray-400">Take-Profit:</span>
@@ -669,8 +671,8 @@ function ConfigEditor({ config: initialConfig, regimeDefaults, onSave, exchange 
                 )}
                 <div>
                   <span className="text-gray-400">Return/Cycle:</span>
-                  <span className="ml-1 text-green-400">
-                    +{((1 - config.holdbackPercent / 100) * (1 + config.sellMarkupPercent / 100) * 100 - 100).toFixed(2)}%
+                  <span className={`ml-1 ${isCashLoss ? 'text-red-400' : 'text-green-400'}`}>
+                    {isCashLoss ? '' : '+'}{cashReturnPercent.toFixed(2)}%
                   </span>
                 </div>
                 <div>

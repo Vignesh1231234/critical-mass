@@ -74,8 +74,9 @@ export function EntryModeLadderCard({ regimeConfig, quoteCurrency, defaults, han
         <>
           <div className="bg-indigo-900/20 border border-indigo-700/30 rounded-sm p-3 mb-3">
             <div className="text-xs text-indigo-300">
-              <span className="font-medium">Ladder Mode:</span> Deploys all available {quoteCurrency} as limit buy orders from just below current price
-              down to an ATH-based floor with Fibonacci-weighted sizing. Orders stay in place during flash events; rebuild only after cycle reset.
+              Ladder mode uses the remaining budget, capped by Max Deployed and available {quoteCurrency}, to place limit buy orders from just below the current price
+              down to an ATH-based floor using the configured Size Mode. Ladder orders stay in place during flash events.
+              The ladder rebuilds automatically after a cycle reset, and you can rebuild it manually with <span className="font-medium">Rebuild Ladder</span>.
             </div>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -88,8 +89,8 @@ export function EntryModeLadderCard({ regimeConfig, quoteCurrency, defaults, han
               onChange={(v) => handleRegimeChange('ladderSpacingMode', v)}
               options={[
                 { value: 'linear', label: 'Linear (even spacing)' },
-                { value: 'sqrt', label: 'Sqrt (denser near top)' },
-                { value: 'exponential', label: 'Exponential (denser at bottom)' }
+                { value: 'sqrt', label: 'Sqrt (denser near bottom)' },
+                { value: 'exponential', label: 'Exponential (denser near top)' }
               ]}
             />
             <FormSelect
@@ -106,7 +107,7 @@ export function EntryModeLadderCard({ regimeConfig, quoteCurrency, defaults, han
             />
           </div>
           <div className="mt-2 text-xs text-gray-400">
-            Dynamic order count. Floor at {fv('ladderMaxAthDropPct')}% below ATH. {fv('ladderSizeMode')} sizing across all available {quoteCurrency}.
+            Dynamic order count. Floor at {fv('ladderMaxAthDropPct')}% below ATH. {fv('ladderSizeMode')} sizing across the ladder.
             {regimeConfig.ladderAutoSwitch && ` Auto-switches to ladder when vol expands ${fv('ladderAutoSwitchVolMult')}x.`}
           </div>
         </>
@@ -290,8 +291,8 @@ export function TpAutoManagementCard({ regimeConfig, defaults, handleRegimeChang
         <>
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             <FormInput label="Evaluation Cycles" hint="Re-evaluate TP after this many completed cycles" value={fv('tpEvaluationCycles')} onChange={(v) => handleRegimeChange('tpEvaluationCycles', v)} type="number" />
-            <FormInput label="Eval Max Hours" hint="Max hours before forcing TP re-evaluation" value={fv('tpEvaluationMaxHours')} onChange={(v) => handleRegimeChange('tpEvaluationMaxHours', v)} type="number" />
-            <FormInput label="Min Sample Size" hint="Min fills needed before first auto-adjust" value={fv('tpMinSampleSize')} onChange={(v) => handleRegimeChange('tpMinSampleSize', v)} type="number" />
+            <FormInput label="Eval Max Hours" hint="Elapsed hours that trigger TP re-evaluation on the next completed cycle" value={fv('tpEvaluationMaxHours')} onChange={(v) => handleRegimeChange('tpEvaluationMaxHours', v)} type="number" />
+            <FormInput label="Min Sample Size" hint="Minimum completed cycles before cycle-based auto-adjust" value={fv('tpMinSampleSize')} onChange={(v) => handleRegimeChange('tpMinSampleSize', v)} type="number" />
             <FormInput label="Max Change %" hint="Max single adjustment to TP values" value={fv('tpMaxChangePercent')} onChange={(v) => handleRegimeChange('tpMaxChangePercent', v)} type="number" />
             <FormInput label="TP Absolute Min %" hint="Hard floor: TP can never go below this" value={fv('tpAbsoluteMin')} onChange={(v) => handleRegimeChange('tpAbsoluteMin', v)} type="number" />
             <FormInput label="TP Absolute Max %" hint="Hard ceiling: TP can never go above this" value={fv('tpAbsoluteMax')} onChange={(v) => handleRegimeChange('tpAbsoluteMax', v)} type="number" />
@@ -358,9 +359,9 @@ export function RiskCapsCard({ regimeConfig, baseCurrency, quoteCurrency, defaul
       <div className="grid grid-cols-2 gap-3">
         <FormInput label="Deposited Capital" hint="Your actual cash deposits (0 = auto-derive)" value={fv('depositedCapital')} onChange={(v) => handleRegimeChange('depositedCapital', v)} type="number" />
         <FormInput label={`Max ${baseCurrency} Exposure`} hint={`Max ${baseCurrency} the engine can hold (0 = uncapped)`} value={fv('maxAssetExposure')} onChange={(v) => handleRegimeChange('maxAssetExposure', v)} type="number" />
-        <FormInput label={`Max Deployed (${quoteCurrency})`} hint={`Max ${quoteCurrency} deployed across active orders`} value={fv('maxUsdcDeployed')} onChange={(v) => handleRegimeChange('maxUsdcDeployed', v)} type="number" />
+        <FormInput label={`Max Deployed (${quoteCurrency})`} hint={`Max ${quoteCurrency} deployed across open positions and pending buys`} value={fv('maxUsdcDeployed')} onChange={(v) => handleRegimeChange('maxUsdcDeployed', v)} type="number" />
         <FormInput label="Max Drawdown %" hint="Pause new buys when fund equity (capital + realized + held coins at market) falls this % below its peak" value={fv('maxDrawdownPercent')} onChange={(v) => handleRegimeChange('maxDrawdownPercent', v)} type="number" />
-        <FormInput label="Liquidity Factor Cap" hint="Max size multiplier from orderbook liquidity" value={fv('liquidityFactorCap')} onChange={(v) => handleRegimeChange('liquidityFactorCap', v)} type="number" />
+        <FormInput label="Liquidity Factor Cap" hint="Max reactive size multiplier as price drops below average cost basis (orderbook depth is unavailable in this build)" value={fv('liquidityFactorCap')} onChange={(v) => handleRegimeChange('liquidityFactorCap', v)} type="number" />
         <FormInput label="Drawdown Reset (hrs)" hint="Hours at drawdown cap before auto-resuming (0 = off)" value={fv('drawdownResetHours')} onChange={(v) => handleRegimeChange('drawdownResetHours', v)} type="number" />
         <FormInput label="Cycle Reset (hrs)" hint="Hours at cycle buys limit before auto-resetting (0 = off)" value={fv('cycleResetHours')} onChange={(v) => handleRegimeChange('cycleResetHours', v)} type="number" />
       </div>
@@ -379,9 +380,9 @@ export function OrderExecutionCard({ regimeConfig, defaults, handleRegimeChange,
         <FormInput label="Entry Offset (bps)" hint="Place limit buy this many bps below market" value={fv('entryOffsetBps')} onChange={(v) => handleRegimeChange('entryOffsetBps', v)} type="number" />
         <FormInput label="Entry Offset Up (bps)" hint="Offset when momentum is UP (tighter to fill before rise)" value={fv('entryOffsetUpBps')} onChange={(v) => handleRegimeChange('entryOffsetUpBps', v)} type="number" />
         <FormInput label="Entry Offset Down (bps)" hint="Offset when momentum is DOWN (deeper to catch the dip)" value={fv('entryOffsetDownBps')} onChange={(v) => handleRegimeChange('entryOffsetDownBps', v)} type="number" />
-        <FormInput label="Entry Max Retries" hint="Retry cancelled entries up to this many times" value={fv('entryMaxRetries')} onChange={(v) => handleRegimeChange('entryMaxRetries', v)} type="number" />
+        <FormInput label="Entry Max Retries" hint="Max entry retries after post-only rejections and immediate post-only cancellations" value={fv('entryMaxRetries')} onChange={(v) => handleRegimeChange('entryMaxRetries', v)} type="number" />
         <DurationInput label="Order Stale Floor" hint="Min entry timeout; actual scales with offset²/ATR², capped at Max Interval" value={fv('orderStaleMs')} onChange={(v) => handleRegimeChange('orderStaleMs', v)} />
-        <FormInput label="Max Open Orders" hint="Max simultaneous entry orders allowed" value={fv('maxOpenOrders')} onChange={(v) => handleRegimeChange('maxOpenOrders', v)} type="number" />
+        <FormInput label="Max Open Orders" hint="Max total open orders (entries, ladder rungs, and take-profit sells)" value={fv('maxOpenOrders')} onChange={(v) => handleRegimeChange('maxOpenOrders', v)} type="number" />
         <FormInput label="TP Update Threshold %" hint="Min price change before updating TP order" value={fv('tpUpdateThresholdPct')} onChange={(v) => handleRegimeChange('tpUpdateThresholdPct', v)} type="number" />
         <DurationInput label="Reconcile Interval" hint="How often to sync local state with exchange" value={fv('reconcileIntervalMs')} onChange={(v) => handleRegimeChange('reconcileIntervalMs', v)} />
       </div>
@@ -433,11 +434,11 @@ export function SystemHealthCard({ regimeConfig, defaults, handleRegimeChange, d
     <DisclosureCard cardId="systemHealth" title="System Health" disclosure={disclosure}>
       <div className="grid grid-cols-2 gap-3">
         <DurationInput label="Stale Data" hint="Enter SAFE mode if no ticker data for this long" value={fv('staleDataMs')} onChange={(v) => handleRegimeChange('staleDataMs', v)} />
-        <DurationInput label="Stale Orders" hint="Flag orders as stale after this duration" value={fv('staleOrdersMs')} onChange={(v) => handleRegimeChange('staleOrdersMs', v)} />
+        <DurationInput label="Stale Orders" hint="Enter SAFE mode if no order updates arrive for this long while orders are open" value={fv('staleOrdersMs')} onChange={(v) => handleRegimeChange('staleOrdersMs', v)} />
         <DurationInput label="Max Latency" hint="Enter SAFE mode if API latency exceeds this" value={fv('maxLatencyMs')} onChange={(v) => handleRegimeChange('maxLatencyMs', v)} />
         <DurationInput label="Safe Recovery" hint="Time healthy before exiting SAFE mode" value={fv('safeRecoveryMs')} onChange={(v) => handleRegimeChange('safeRecoveryMs', v)} />
-        <FormInput label="Max REST Errors" hint="Consecutive API errors before SAFE mode" value={fv('maxRestErrors')} onChange={(v) => handleRegimeChange('maxRestErrors', v)} type="number" />
-        <FormInput label="Max Rate Limits" hint="Consecutive rate limits before SAFE mode" value={fv('maxRateLimits')} onChange={(v) => handleRegimeChange('maxRateLimits', v)} type="number" />
+        <FormInput label="Max REST Errors" hint="Enter SAFE mode when API errors exceed this count in a rolling 5-minute window" value={fv('maxRestErrors')} onChange={(v) => handleRegimeChange('maxRestErrors', v)} type="number" />
+        <FormInput label="Max Rate Limits" hint="Enter SAFE mode when rate-limit responses exceed this count in a rolling 5-minute window" value={fv('maxRateLimits')} onChange={(v) => handleRegimeChange('maxRateLimits', v)} type="number" />
       </div>
       <div className="mt-2 text-xs text-gray-400">
         System enters SAFE mode when health thresholds are exceeded. Safe Recovery is time healthy before exiting SAFE.
