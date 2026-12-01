@@ -1,6 +1,6 @@
 import NumberInput from './ui/NumberInput'
 import { DurationInput, FormInput, FormSelect, SectionCard } from './config/ConfigFormControls'
-import { VolatilityClockCard, RegimeScalingCard, EntryModeLadderCard, TakeProfitCard, RegimeDetectionCard, CelestialHierarchyCard, MacroRegimeCard, TpAutoManagementCard, RiskCapsCard, OrderExecutionCard, SafetyTailEventsCard, SystemHealthCard } from './config/RegimeConfigCards'
+import { VolatilityClockCard, RegimeScalingCard, EntryModeLadderCard, TakeProfitCard, RegimeDetectionCard, CelestialHierarchyCard, MacroRegimeCard, TpAutoManagementCard, SizeAutoManagementCard, RiskCapsCard, OrderExecutionCard, SafetyTailEventsCard, SystemHealthCard } from './config/RegimeConfigCards'
 import { describeConfigSaveError } from '../utils/configSaveError.mjs'
 import { apiGet, apiPost, apiPut, apiPatch } from '../utils/apiClient'
 import { errorFieldKeys } from '../utils/regimeCardState.mjs'
@@ -697,6 +697,7 @@ function ConfigEditor({ config: initialConfig, regimeDefaults, onSave, exchange 
             <CelestialHierarchyCard regimeConfig={regimeConfig} defaults={regimeDefaults} baseCurrency={baseCurrency} handleRegimeChange={handleRegimeChange} />
             <MacroRegimeCard regimeConfig={regimeConfig} defaults={regimeDefaults} handleRegimeChange={handleRegimeChange} disclosure={disclosure} />
             <TpAutoManagementCard regimeConfig={regimeConfig} defaults={regimeDefaults} handleRegimeChange={handleRegimeChange} />
+            <SizeAutoManagementCard regimeConfig={regimeConfig} defaults={regimeDefaults} quoteCurrency={quoteCurrency} handleRegimeChange={handleRegimeChange} />
             <RiskCapsCard regimeConfig={regimeConfig} defaults={regimeDefaults} baseCurrency={baseCurrency} quoteCurrency={quoteCurrency} handleRegimeChange={handleRegimeChange} />
             <OrderExecutionCard regimeConfig={regimeConfig} defaults={regimeDefaults} handleRegimeChange={handleRegimeChange} disclosure={disclosure} />
             <SafetyTailEventsCard regimeConfig={regimeConfig} defaults={regimeDefaults} handleRegimeChange={handleRegimeChange} disclosure={disclosure} />
