@@ -225,6 +225,10 @@ function ManualTrades({ exchange = 'coinbase', pair }) {
     return computeMatchSuggestions(importModal, unaccountedOrders)
   }, [importModal, unaccountedOrders])
 
+  const toggleMatchSelection = (suggestion) => {
+    setSelectedMatch(current => current?.orderId === suggestion.orderId ? null : suggestion)
+  }
+
   // Handle orphan sell import (existing flow)
   const handleImportOrphanSell = async () => {
     if (!importModal) return
@@ -658,13 +662,13 @@ function ManualTrades({ exchange = 'coinbase', pair }) {
                       <table className="w-full text-xs">
                         <thead className="sticky top-0 bg-gray-800">
                           <tr className="text-gray-400 text-left">
-                            <th className="px-2 py-1"></th>
-                            <th className="px-2 py-1">Order ID</th>
-                            <th className="px-2 py-1 text-right">Size ({baseCurrency})</th>
-                            <th className="px-2 py-1 text-right">Price</th>
-                            <th className="px-2 py-1 text-right">Total</th>
-                            <th className="px-2 py-1">Time</th>
-                            <th className="px-2 py-1 text-right">Match</th>
+                            <th scope="col" className="px-2 py-1"><span className="sr-only">Select</span></th>
+                            <th scope="col" className="px-2 py-1">Order ID</th>
+                            <th scope="col" className="px-2 py-1 text-right">Size ({baseCurrency})</th>
+                            <th scope="col" className="px-2 py-1 text-right">Price</th>
+                            <th scope="col" className="px-2 py-1 text-right">Total</th>
+                            <th scope="col" className="px-2 py-1">Time</th>
+                            <th scope="col" className="px-2 py-1 text-right">Match</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -673,7 +677,7 @@ function ManualTrades({ exchange = 'coinbase', pair }) {
                             return (
                               <tr
                                 key={s.orderId}
-                                onClick={() => setSelectedMatch(isSelected ? null : s)}
+                                onClick={() => toggleMatchSelection(s)}
                                 className={`border-t border-gray-700/50 cursor-pointer transition-colors ${
                                   isSelected
                                     ? 'bg-purple-600/20 border-l-2 border-l-purple-400'
@@ -681,9 +685,25 @@ function ManualTrades({ exchange = 'coinbase', pair }) {
                                 }`}
                               >
                                 <td className="px-2 py-1">
-                                  <span className={`w-3 h-3 rounded-full border inline-block ${
-                                    isSelected ? 'bg-purple-400 border-purple-400' : 'border-gray-600'
-                                  }`} />
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="bare"
+                                    touchTarget="always"
+                                    aria-pressed={isSelected}
+                                    aria-label={`${isSelected ? 'Deselect' : 'Select'} order ${s.orderId}`}
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      toggleMatchSelection(s)
+                                    }}
+                                    className={`rounded-full focus:outline-hidden focus:ring-2 focus:ring-purple-400 focus:ring-offset-2 focus:ring-offset-gray-900 ${
+                                      isSelected ? 'text-purple-400' : 'text-gray-400'
+                                    }`}
+                                  >
+                                    <span aria-hidden="true" className={`w-3 h-3 rounded-full border inline-block ${
+                                      isSelected ? 'bg-purple-400 border-purple-400' : 'border-gray-600'
+                                    }`} />
+                                  </Button>
                                 </td>
                                 <td className="px-2 py-1 font-mono text-gray-400">{truncId(s.orderId)}</td>
                                 <td className="px-2 py-1 text-right text-gray-300">{s.totalBtc.toFixed(8)}</td>
