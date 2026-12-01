@@ -76,23 +76,29 @@ beforeEach(() => {
   })
   vi.stubGlobal('fetch', vi.fn((url, options) => {
     if (options?.method && options.method !== 'GET') return Promise.resolve(response({}))
-    if (url === '/api/exchanges') return Promise.resolve(response({ exchanges: ['coinbase', 'gemini'].map(name => ({
-      name, pair: 'BTC-USDC', productId: 'BTC-USDC', strategy: 'regime', regimeEnabled: true,
-    })) }))
+    if (url === '/api/exchanges') return Promise.resolve(response({ exchanges: [
+      ...['coinbase', 'gemini'].map(name => ({
+        name, pair: 'BTC-USDC', productId: 'BTC-USDC', strategy: 'regime', regimeEnabled: true,
+      })),
+      { name: 'coinbase', productId: 'ETH-USDC', strategy: 'regime', regimeEnabled: true },
+    ] }))
     return Promise.resolve(read(url, options))
   }))
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 const mount = () => render(<BrowserRouter><App /></BrowserRouter>)
+const selectorTrigger = () => document.querySelector('.exchange-selector > button')
 async function switchFund(exchange) {
-  fireEvent.click(document.querySelector('.exchange-selector > button'))
+  fireEvent.click(selectorTrigger())
   fireEvent.click(screen.getByRole('button', { name: new RegExp(`${exchange} BTC-USDC`) }))
   await waitFor(() => expect(window.location.pathname).toBe(`/${exchange}/BTC-USDC/config`))
 }
 const saveButton = () => screen.getByRole('button', { name: 'Save Configuration' })
 function expectUnknownStatus() {
-  for (const label of ['Running', 'Stopped', 'DRY-RUN', 'DRAINING', 'CLOSED']) expect(screen.queryByText(label, { exact: true })).toBeNull()
+  for (const label of ['Running', 'Stopped', 'DRY-RUN', 'DRAINING', 'CLOSED']) {
+    expect(screen.queryAllByText(label, { exact: true }).filter(node => !node.closest('.exchange-selector'))).toHaveLength(0)
+  }
   for (const label of ['Start', 'Stop', 'Close Fund', 'Reopen', 'Reset', 'Restart Engine']) expect(screen.queryByRole('button', { name: label, exact: true })).toBeNull()
 }
 
@@ -291,6 +297,105 @@ it('invalidates known status on a failed reconnect read for the same fund and re
   await screen.findByRole('button', { name: 'Start', exact: true })
 })
 
+it('updates the selector and header immediately after Stop and Start responses', async () => {
+  const request = fetch.getMockImplementation()
+  fetch.mockImplementation((url, options) => url.includes('/regime/start') && options?.method === 'POST'
+    ? Promise.resolve(response({ success: true, ...status(true, true) }))
+    : request(url, options))
+  read.mockImplementation(url => url.includes('/regime/status')
+    ? response(status(true))
+    : response({ config: config(111) }))
+  mount()
+  const stop = await screen.findByRole('button', { name: 'Stop', exact: true })
+  expect(within(selectorTrigger()).getByText('Running')).toBeTruthy()
+
+  fireEvent.click(stop)
+  const start = await screen.findByRole('button', { name: 'Start', exact: true })
+  expect(screen.getByText('Stopped', { exact: true })).toBeTruthy()
+  expect(within(selectorTrigger()).getByText('Ready')).toBeTruthy()
+  fireEvent.click(selectorTrigger())
+  expect(screen.getByRole('button', { name: /coinbase BTC-USDC Ready/ })).toBeTruthy()
+  fireEvent.keyDown(document, { key: 'Escape' })
+
+  const followup = deferred()
+  read.mockReturnValue(followup.promise)
+  fireEvent.click(start)
+  await screen.findByRole('button', { name: 'Stop', exact: true })
+  expect(screen.getByText('DRY-RUN', { exact: true })).toBeTruthy()
+  expect(within(selectorTrigger()).getByText('Dry-Run')).toBeTruthy()
+  fireEvent.click(selectorTrigger())
+  expect(screen.getByRole('button', { name: /coinbase BTC-USDC Dry-Run/ })).toBeTruthy()
+  expect(fetch.mock.calls.filter(([url]) => url === '/api/exchanges')).toHaveLength(1)
+  await act(async () => followup.resolve(response(status(true, true))))
+})
+
+it('shows Closed in the selector and header when starting an already-drained fund', async () => {
+  const request = fetch.getMockImplementation()
+  fetch.mockImplementation((url, options) => url.includes('/regime/start') && options?.method === 'POST'
+    ? Promise.resolve(response({ success: true, autoClosed: true }))
+    : request(url, options))
+  read.mockImplementation(url => url.includes('/regime/status')
+    ? response(status(false, false, 'draining'))
+    : response({ config: config(111) }))
+  mount()
+  const start = await screen.findByRole('button', { name: 'Start', exact: true })
+  read.mockReturnValue(response({}, false))
+  fireEvent.click(start)
+  await screen.findByRole('button', { name: 'Reopen', exact: true })
+  expect(screen.getByText('CLOSED', { exact: true })).toBeTruthy()
+  expect(screen.getByText('Fund closed automatically')).toBeTruthy()
+  expect(within(selectorTrigger()).getByText('Closed')).toBeTruthy()
+  expect(screen.queryByText('Running', { exact: true })).toBeNull()
+  fireEvent.click(selectorTrigger())
+  expect(screen.getByRole('button', { name: /coinbase BTC-USDC Closed/ })).toBeTruthy()
+  expect(fetch.mock.calls.filter(([url]) => url === '/api/exchanges')).toHaveLength(1)
+})
+
+it('keeps unselected and productId-only funds current as the gateway broadcasts state', async () => {
+  mount()
+  await screen.findByRole('button', { name: 'Stop', exact: true })
+  await act(async () => socket.fire('regime:state', {
+    exchange: 'GEMINI', pair: 'btc-usdc', isRunning: false, lifecycle: 'draining',
+  }))
+  fireEvent.click(selectorTrigger())
+  expect(screen.getByRole('button', { name: /gemini BTC-USDC Draining/ })).toBeTruthy()
+  for (const [state, label] of [
+    [{ isRunning: true, lifecycle: 'active' }, 'Running'],
+    [{ isRunning: true, lifecycle: 'draining', engineDown: true }, 'Unreachable'],
+    [{ isRunning: false, lifecycle: 'closed' }, 'Closed'],
+    [{ isRunning: false, lifecycle: 'active' }, 'Ready'],
+  ]) {
+    await act(async () => socket.fire('regime:state', { exchange: 'COINBASE', pair: 'eth-usdc', ...state }))
+    expect(screen.getByRole('button', { name: new RegExp(`coinbase ETH-USDC ${label}`) })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Stop', exact: true })).toBeTruthy()
+    expect(within(selectorTrigger()).getByText('Dry-Run')).toBeTruthy()
+  }
+  expect(fetch.mock.calls.filter(([url]) => url === '/api/exchanges')).toHaveLength(1)
+
+  const statusRead = deferred()
+  read.mockImplementation(url => url.includes('/regime/status') ? statusRead.promise : response({}))
+  fireEvent.click(screen.getByRole('button', { name: /coinbase ETH-USDC Ready/ }))
+  expect(window.location.pathname).toBe('/coinbase/ETH-USDC/config')
+  expect(within(selectorTrigger()).getByText('Ready')).toBeTruthy()
+  await act(async () => statusRead.resolve(response(status(false))))
+})
+
+it('applies broadcast state received before the initial exchange list arrives', async () => {
+  const list = deferred()
+  const request = fetch.getMockImplementation()
+  fetch.mockImplementation((url, options) => url === '/api/exchanges' ? list.promise : request(url, options))
+  mount()
+  await act(async () => socket.fire('regime:state', {
+    exchange: 'gemini', pair: 'BTC-USDC', isRunning: false, lifecycle: 'closed',
+  }))
+  await act(async () => list.resolve(response({ exchanges: ['coinbase', 'gemini'].map(name => ({
+    name, pair: 'BTC-USDC', strategy: 'regime', regimeEnabled: true, regimeRunning: true, lifecycle: 'active',
+  })) })))
+  await screen.findByRole('button', { name: 'Stop', exact: true })
+  fireEvent.click(selectorTrigger())
+  expect(screen.getByRole('button', { name: /gemini BTC-USDC Closed/ })).toBeTruthy()
+})
+
 it('follows pushed regime:state events for the current fund without polling status', async () => {
   const intervals = vi.spyOn(globalThis, 'setInterval')
   try {
@@ -305,6 +410,7 @@ it('follows pushed regime:state events for the current fund without polling stat
     await act(async () => socket.fire('regime:state', { exchange: 'coinbase', pair: 'BTC-USDC', isRunning: false, isDryRun: false, lifecycle: 'draining' }))
     await screen.findByRole('button', { name: 'Start', exact: true })
     await screen.findByText('DRAINING', { exact: true })
+    expect(within(selectorTrigger()).getByText('Draining')).toBeTruthy()
     expect(statusReads()).toBe(before)
   } finally {
     intervals.mockRestore()
@@ -331,6 +437,7 @@ it('hides fund controls while the engine is unreachable and restores them on rec
   }))
   await screen.findByRole('button', { name: 'Start', exact: true })
   expect(screen.queryByText('Engine unreachable')).toBeNull()
+  expect(within(selectorTrigger()).getByText('Ready')).toBeTruthy()
 })
 
 it('treats an offline status payload as unreachable on the initial read', async () => {
@@ -339,6 +446,7 @@ it('treats an offline status payload as unreachable on the initial read', async 
     : response({ config: config(111, true) }))
   mount()
   await screen.findByText('Engine unreachable')
+  expect(within(selectorTrigger()).getByText('Unreachable')).toBeTruthy()
   expectUnknownStatus()
 })
 

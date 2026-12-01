@@ -1,32 +1,24 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useEffectEvent } from 'react'
 import { getRealtimeClient } from '../lib/realtime'
 
 /**
- * Push replacement for polling `/regime/status` from the app shell (#1878).
+ * Listen for compact header-level state changes for all funds.
  *
  * The gateway sends a compact `regime:state` event ({ exchange, pair,
- * isRunning, isDryRun, lifecycle }) to every socket whenever a fund's
- * header-level state changes, so the shell needs neither the full status
- * stream nor a timer. Events carry no replay, so `onReconcile` runs for the
+ * isRunning, isDryRun, lifecycle, engineDown }) to every socket, so the
+ * shell needs neither the full status stream nor a timer.
+ * Events carry no replay, so `onReconcile` runs for the
  * transitions that can hide a change: the socket reconnecting and the tab
- * becoming visible again. Callbacks are read through refs, so only the fund
- * restarts the subscription.
+ * becoming visible again.
  */
-export function useRegimeStateEvents({ exchange, pair, enabled = true, onState, onReconcile }) {
-  const stateRef = useRef(onState)
-  const reconcileRef = useRef(onReconcile)
-  stateRef.current = onState
-  reconcileRef.current = onReconcile
+export function useRegimeStateEvents({ onState, onReconcile }) {
+  const receiveState = useEffectEvent(onState)
+  const reconcileState = useEffectEvent(onReconcile)
 
   useEffect(() => {
-    if (!enabled || !exchange) return undefined
     const socket = getRealtimeClient()
-    const handleState = (data) => {
-      if (!data || data.exchange !== exchange) return
-      if (pair && data.pair && data.pair !== pair) return
-      stateRef.current?.(data)
-    }
-    const reconcile = () => reconcileRef.current?.()
+    const handleState = (data) => receiveState(data)
+    const reconcile = () => reconcileState()
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') reconcile()
     }
@@ -38,7 +30,7 @@ export function useRegimeStateEvents({ exchange, pair, enabled = true, onState, 
       socket.off('connect', reconcile)
       document.removeEventListener('visibilitychange', handleVisibility)
     }
-  }, [exchange, pair, enabled])
+  }, [])
 }
 
 export default useRegimeStateEvents

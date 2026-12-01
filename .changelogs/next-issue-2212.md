@@ -1,0 +1,1 @@
+- Keep fund switcher badges current when engines start, stop, close automatically, or become unreachable.
