@@ -6,3 +6,4 @@ describe('engine dampener steps', () => require('./cases/updown-signal/engine-da
 describe('engine null indicator scoring', () => require('./cases/updown-signal/engine-null-indicator-scoring'));
 describe('engine', () => require('./cases/updown-signal/engine'));
 describe('stability', () => require('./cases/updown-signal/stability'));
+describe('engine candle cache', () => require('./cases/updown-signal/engine-candle-cache'));

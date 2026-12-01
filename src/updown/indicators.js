@@ -82,20 +82,23 @@ const calculateRSI = (closes, period = 14) => {
  * @param {Array<{high: number, low: number, close: number}>} candles - Candle data (oldest first)
  * @param {number} [kPeriod=14] - %K lookback period
  * @param {number} [dPeriod=3] - %D smoothing period (SMA of %K)
+ * @param {number} [endOffset=0] - Completed bars to skip at the end
  * @returns {{k: number, d: number}|null} Both 0-100 once the full %D window is available
  */
-const calculateStochastic = (candles, kPeriod = 14, dPeriod = 3) => {
-  if (!candles || candles.length < kPeriod + dPeriod - 1) return null;
+const calculateStochastic = (candles, kPeriod = 14, dPeriod = 3, endOffset = 0) => {
+  if (!candles) return null;
+  const end = candles.length - endOffset;
+  if (end < kPeriod + dPeriod - 1) return null;
 
   // Calculate raw %K values for enough periods to compute %D
   const kValues = [];
-  const startIdx = candles.length - dPeriod;
+  const startIdx = end - dPeriod;
 
-  for (let i = startIdx; i < candles.length; i++) {
-    const window = candles.slice(i - kPeriod + 1, i + 1);
+  for (let i = startIdx; i < end; i++) {
     let highest = -Infinity;
     let lowest = Infinity;
-    for (const c of window) {
+    for (let j = i - kPeriod + 1; j <= i; j++) {
+      const c = candles[j];
       if (c.high > highest) highest = c.high;
       if (c.low < lowest) lowest = c.low;
     }
@@ -113,16 +116,17 @@ const calculateStochastic = (candles, kPeriod = 14, dPeriod = 3) => {
 };
 
 /**
- * Calculate MACD (Moving Average Convergence Divergence)
+ * Calculate MACD and its aligned histogram series with one set of EMA calculations
  * @param {number[]} closes - Array of closing prices (oldest first)
  * @param {number} [fast=12] - Fast EMA period
  * @param {number} [slow=26] - Slow EMA period
  * @param {number} [signalPeriod=9] - Signal line EMA period
- * @returns {{macd: number, signal: number, histogram: number}} Zeros if insufficient data
+ * @returns {{macd: number, signal: number, histogram: number, histogramSeries: number[]}} Zeros if insufficient data
  */
-const calculateMACD = (closes, fast = 12, slow = 26, signalPeriod = 9) => {
+const calculateMACDWithHistogramSeries = (closes, fast = 12, slow = 26, signalPeriod = 9) => {
+  const histogramSeries = new Array(closes?.length ?? 0).fill(0);
   if (!closes || closes.length < slow + signalPeriod) {
-    return { macd: 0, signal: 0, histogram: 0 };
+    return { macd: 0, signal: 0, histogram: 0, histogramSeries };
   }
 
   const fastEMA = emaFromValues(closes, fast);
@@ -130,12 +134,17 @@ const calculateMACD = (closes, fast = 12, slow = 26, signalPeriod = 9) => {
 
   // MACD line = fastEMA - slowEMA (valid from index slow-1 onward)
   const macdLine = [];
-  for (let i = slow - 1; i < closes.length; i++) {
+  const offset = slow - 1;
+  for (let i = offset; i < closes.length; i++) {
     macdLine.push(fastEMA[i] - slowEMA[i]);
   }
 
-  // Signal line = EMA of MACD line
+  // Signal line = EMA of MACD line. Leave the unsmoothed bars at zero
+  // to avoid spurious divergence from raw MACD values.
   const signalLine = emaFromValues(macdLine, signalPeriod);
+  for (let i = signalPeriod - 1; i < macdLine.length; i++) {
+    histogramSeries[offset + i] = macdLine[i] - signalLine[i];
+  }
 
   const macd = macdLine[macdLine.length - 1];
   const signal = signalLine[signalLine.length - 1];
@@ -144,7 +153,21 @@ const calculateMACD = (closes, fast = 12, slow = 26, signalPeriod = 9) => {
     macd,
     signal,
     histogram: macd - signal,
+    histogramSeries,
   };
+};
+
+/**
+ * Return the latest MACD (Moving Average Convergence Divergence) values.
+ * @param {number[]} closes - Array of closing prices (oldest first)
+ * @param {number} [fast=12] - Fast EMA period
+ * @param {number} [slow=26] - Slow EMA period
+ * @param {number} [signalPeriod=9] - Signal line EMA period
+ * @returns {{macd: number, signal: number, histogram: number}} Zeros if insufficient data
+ */
+const calculateMACD = (closes, fast = 12, slow = 26, signalPeriod = 9) => {
+  const { macd, signal, histogram } = calculateMACDWithHistogramSeries(closes, fast, slow, signalPeriod);
+  return { macd, signal, histogram };
 };
 
 /**
@@ -285,30 +308,8 @@ const calculateOBV = (candles, lookback = 14) => {
  * @param {number} [signalPeriod=9]
  * @returns {number[]} Histogram array (zeros where insufficient data)
  */
-const calculateMACDHistogramSeries = (closes, fast = 12, slow = 26, signalPeriod = 9) => {
-  const result = new Array(closes?.length ?? 0).fill(0);
-  if (!closes || closes.length < slow + signalPeriod) return result;
-
-  const fastEMA = emaFromValues(closes, fast);
-  const slowEMA = emaFromValues(closes, slow);
-
-  // MACD line valid from index slow-1 onward
-  const macdLine = [];
-  const offset = slow - 1;
-  for (let i = offset; i < closes.length; i++) {
-    macdLine.push(fastEMA[i] - slowEMA[i]);
-  }
-
-  const signalLine = emaFromValues(macdLine, signalPeriod);
-
-  // signalLine[0..signalPeriod-2] are 0 (signal not yet warmed up).
-  // Zero those bars to avoid spurious divergence from raw MACD values.
-  for (let i = 0; i < macdLine.length; i++) {
-    result[offset + i] = i < signalPeriod - 1 ? 0 : macdLine[i] - signalLine[i];
-  }
-
-  return result;
-};
+const calculateMACDHistogramSeries = (closes, fast = 12, slow = 26, signalPeriod = 9) =>
+  calculateMACDWithHistogramSeries(closes, fast, slow, signalPeriod).histogramSeries;
 
 /**
  * Calculate Average Directional Index (ADX) using Wilder's method
@@ -465,6 +466,7 @@ module.exports = {
   calculateRSISeries,
   calculateStochastic,
   calculateMACD,
+  calculateMACDWithHistogramSeries,
   calculateMACDHistogramSeries,
   calculateBollingerBands,
   calculateOBV,
