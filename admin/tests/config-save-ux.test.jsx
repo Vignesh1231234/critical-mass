@@ -16,6 +16,32 @@ const config = { productId: 'BTC-USD', regime: { enabled: false, ladderMaxAthDro
 const stubSave = (status, body) => vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => options.method ? response(status, body) : response(200, { presets: {} })))
 
 describe('config save response handling', () => {
+  it('opens the available-capital editor from the keyboard with named actions and restores focus on close', () => {
+    render(<CapitalAdjust apy={{ availableCapital: 500 }} exchange="coinbase" pairQuery="" />)
+    const trigger = screen.getByRole('button', { name: /Available: \$500/ })
+    expect(trigger.tagName).toBe('BUTTON')
+    expect(trigger.type).toBe('button')
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    // Native button Enter activation dispatches click in the browser.
+    fireEvent.click(trigger)
+    const apply = screen.getByRole('button', { name: 'Apply capital adjustment' })
+    const cancel = screen.getByRole('button', { name: 'Cancel capital adjustment' })
+    expect(apply.querySelector('[aria-hidden="true"]').textContent).toBe('✓')
+    expect(cancel.querySelector('[aria-hidden="true"]').textContent).toBe('✗')
+    cancel.focus()
+    fireEvent.click(cancel)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Available: \$500/ }))
+  })
+
+  it('restores available-capital trigger focus after Escape', () => {
+    render(<CapitalAdjust apy={{ availableCapital: 500 }} exchange="coinbase" pairQuery="" />)
+    const trigger = screen.getByRole('button', { name: /Available: \$500/ })
+    fireEvent.click(trigger)
+    fireEvent.keyDown(screen.getByLabelText('Available: $'), { key: 'Escape' })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Available: \$500/ }))
+  })
+
   it('keeps labelled header switches and the regime explanation through dirty, pending and reset states', async () => {
     let finishToggle
     vi.stubGlobal('fetch', vi.fn((url, options = {}) => options.method === 'PATCH'
