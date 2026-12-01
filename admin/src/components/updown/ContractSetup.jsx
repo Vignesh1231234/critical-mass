@@ -95,6 +95,7 @@ export default function ContractSetup({ initialContract }) {
   const targetId = useId()
   const stopId = useId()
   const rangeId = useId()
+  const directionId = useId()
 
   const init = normalizeContract(initialContract) || {
     expiry: '',
@@ -507,7 +508,7 @@ export default function ContractSetup({ initialContract }) {
     <div className="bg-gray-800 rounded-lg p-4 border border-gray-700" ref={dropZoneRef} tabIndex={-1}>
       <div className="flex items-center gap-2 mb-3">
         <FileText size={16} className="text-blue-400" />
-        <h3 className="text-sm font-semibold">Contract Setup</h3>
+        <h2 className="text-sm font-semibold">Contract Setup</h2>
       </div>
 
       {/* Screenshot AI Section */}
@@ -524,7 +525,7 @@ export default function ContractSetup({ initialContract }) {
             aria-label="AI Provider"
             value={selectedProvider}
             onChange={e => setSelectedProvider(e.target.value)}
-            className="bg-gray-900 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-purple-500"
+            className="bg-gray-900 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-purple-500 focus-visible:ring-2 focus-visible:ring-purple-400"
           >
             <option value="">Provider...</option>
             {(providers || []).map(p => (
@@ -537,7 +538,7 @@ export default function ContractSetup({ initialContract }) {
             value={selectedModel}
             onChange={e => setSelectedModel(e.target.value)}
             disabled={!currentProviderModels.length}
-            className="bg-gray-900 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-purple-500 disabled:opacity-50"
+            className="bg-gray-900 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-purple-500 focus-visible:ring-2 focus-visible:ring-purple-400 disabled:opacity-50"
           >
             <option value="">Model...</option>
             {currentProviderModels.map(m => (
@@ -773,7 +774,7 @@ export default function ContractSetup({ initialContract }) {
             value={expiry}
             onChange={e => handleExpiryChange(e.target.value)}
             placeholder="2026-02-21T00:00:00Z"
-            className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500"
+            className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400"
           />
         </div>
 
@@ -786,7 +787,7 @@ export default function ContractSetup({ initialContract }) {
               value={target}
               onChange={e => handleTargetChange(e.target.value)}
               placeholder="100000"
-              className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500"
+              className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400"
             />
           </div>
           <div>
@@ -797,7 +798,7 @@ export default function ContractSetup({ initialContract }) {
               value={stop}
               onChange={e => handleStopChange(e.target.value)}
               placeholder="95000"
-              className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500"
+              className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400"
             />
           </div>
         </div>
@@ -809,23 +810,25 @@ export default function ContractSetup({ initialContract }) {
               id={rangeId}
               value={range}
               onChange={e => handleRangeChange(e.target.value)}
-              className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white focus:outline-hidden focus:border-blue-500"
+              className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white focus:outline-hidden focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400"
             >
               <option value="500">$500</option>
               <option value="2000">$2,000</option>
             </select>
           </div>
           <div>
-            <label className="text-xs text-gray-400 block mb-1">Direction</label>
-            <div className="flex gap-2">
+            <span id={directionId} className="text-xs text-gray-400 block mb-1">Direction</span>
+            <div role="group" aria-labelledby={directionId} className="flex gap-2">
               <Button
                 onClick={() => handleDirectionChange('Up')}
+                aria-pressed={direction === 'Up'}
                 variant={direction === 'Up' ? 'success' : 'secondary'} size="compact" className="flex-1 font-medium"
               >
                 Up
               </Button>
               <Button
                 onClick={() => handleDirectionChange('Down')}
+                aria-pressed={direction === 'Down'}
                 variant={direction === 'Down' ? 'destructive' : 'secondary'} size="compact" className="flex-1 font-medium"
               >
                 Down

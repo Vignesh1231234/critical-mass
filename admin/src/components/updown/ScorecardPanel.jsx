@@ -45,7 +45,7 @@ export default function ScorecardPanel({ scorecard, perp: perpOverride }) {
       <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
         <div className="flex items-center gap-2 mb-3">
           <Target size={16} className="text-purple-400" />
-          <h3 className="text-sm font-semibold">Prediction Scorecard</h3>
+          <h2 className="text-sm font-semibold">Prediction Scorecard</h2>
         </div>
         <div className="text-xs text-gray-400">Waiting for predictions...</div>
       </div>
@@ -66,7 +66,7 @@ export default function ScorecardPanel({ scorecard, perp: perpOverride }) {
       {/* Header */}
       <div className="flex items-center gap-2 mb-3">
         <Target size={16} className="text-purple-400" />
-        <h3 className="text-sm font-semibold">Prediction Scorecard</h3>
+        <h2 className="text-sm font-semibold">Prediction Scorecard</h2>
       </div>
 
       {/* Perp long paper book — 0.01 BTC per contract, flatten on Close */}

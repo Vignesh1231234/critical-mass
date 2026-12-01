@@ -7,7 +7,7 @@ import { formatSpread } from '../../utils/format.mjs'
 // listed contracts, so nothing is recorded without a click.
 
 const URL = '/api/updown/app-quotes'
-const FIELD = 'w-full bg-gray-900 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-blue-500'
+const FIELD = 'w-full bg-gray-900 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400'
 const localMs = (value) => (value ? new Date(value).getTime() : undefined)
 
 async function send(body) {
@@ -65,7 +65,10 @@ export function ScreenshotQuote({ extracted }) {
   return (
     <div className="border-t border-gray-700 pt-2 space-y-1.5 text-xs">
       {error && <div role="alert" className="text-red-400">{error}</div>}
-      {quote && <div className="text-gray-200">Spread {formatSpread(quote.halfSpread)} a side{recorded && ' recorded'}</div>}
+      {quote && !recorded && <div className="text-gray-200">Spread {formatSpread(quote.halfSpread)} a side</div>}
+      <div role="status" className={quote && recorded ? 'text-gray-200' : 'sr-only'}>
+        {quote && recorded && `Spread ${formatSpread(quote.halfSpread)} a side recorded`}
+      </div>
       <label className="block text-2xs text-gray-400">Captured (only if this is an older screenshot)
         <input type="datetime-local" step="1" value={captured} disabled={saving} onChange={(e) => setCaptured(e.target.value)} className={FIELD} />
       </label>
@@ -135,7 +138,9 @@ export default function AppQuoteForm({ last = null, onRecorded }) {
         <label className="text-2xs text-gray-400">Expiry (blank: this Saturday)<input type="date" {...field('expiry')} /></label>
         <label className="text-2xs text-gray-400 col-span-2">Captured (blank: now)<input type="datetime-local" step="1" {...field('captured')} /></label>
         {error && <div role="alert" className="text-red-400 col-span-2">{error}</div>}
-        {done && <div className="text-gray-200 col-span-2">Spread {formatSpread(done.halfSpread)} a side recorded</div>}
+        <div role="status" className={done ? 'text-gray-200 col-span-2' : 'sr-only'}>
+          {done && `Spread ${formatSpread(done.halfSpread)} a side recorded`}
+        </div>
         <Button onClick={save} disabled={saving} variant="primary" size="sm" className="col-span-2">Record quote</Button>
         {last && (
           <div className="col-span-2 flex flex-wrap justify-between items-center gap-1.5 text-2xs text-gray-400">

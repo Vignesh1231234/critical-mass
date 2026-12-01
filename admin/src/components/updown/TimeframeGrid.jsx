@@ -75,16 +75,21 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
 
   return (
     <div className={`bg-gray-800 rounded-lg border p-2 ${alignmentTint} lg:col-span-1`}>
-      <h3
+      <h2
         className="text-2xs font-semibold text-gray-400 mb-1 uppercase tracking-wider cursor-help"
         title={`Shows weighted indicator scores across ${TF_ORDER.length} timeframes. When most timeframes agree on direction, signals are stronger. The 5 core timeframes (1m, 3m, 5m, 15m, 1h) contribute to the composite score.`}
-      >Timeframe Alignment</h3>
+      >Timeframe Alignment</h2>
 
       <div className="space-y-0">
         {rows.map(row => {
           const cfg = DIRECTION_CONFIG[row.direction]
           const barWidth = Math.min(100, Math.abs(row.score) * 1.2)
           const lowCandles = row.candleCount > 0 && row.candleCount < MACD_MIN_CANDLES
+          const divergenceType = row.divergence?.type
+          const bullish = divergenceType === 'bullish'
+          const hasDivergence = bullish || divergenceType === 'bearish'
+          const momentumUp = row.momentum?.direction === 'up'
+          const accelerationLabel = momentumUp ? 'Accelerating upward' : 'Accelerating downward'
 
           return (
             <div key={row.key} className={`flex items-center gap-1.5 px-1.5 rounded-sm ${cfg.bgTint}`} title={TF_TOOLTIPS[row.key]}>
@@ -107,20 +112,33 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
                   V{row.volumeSurge.surgeRatio.toFixed(1)}x
                 </span>
               )}
-              {row.divergence?.type === 'bullish' && (
-                <span className="text-2xs font-bold text-green-400 shrink-0" title={`Bullish divergence (${(row.divergence.strength * 100).toFixed(0)}%)`}>DIV</span>
-              )}
-              {row.divergence?.type === 'bearish' && (
-                <span className="text-2xs font-bold text-red-400 shrink-0" title={`Bearish divergence (${(row.divergence.strength * 100).toFixed(0)}%)`}>DIV</span>
+              {hasDivergence && (
+                <span className={`text-2xs font-bold shrink-0 ${bullish ? 'text-green-400' : 'text-red-400'}`}>
+                  <span aria-hidden="true">{bullish ? 'DIV↑' : 'DIV↓'}</span>
+                  <span className="sr-only">{bullish ? 'Bullish divergence' : 'Bearish divergence'}</span>
+                  {' '}{(row.divergence.strength * 100).toFixed(0)}%
+                </span>
               )}
               {row.momentum?.acceleration === 'accelerating' && (
-                <ChevronsUp size={10} className={`shrink-0 ${row.momentum.direction === 'up' ? 'text-green-400' : 'text-red-400'}`} title="Accelerating" />
+                <span className={`shrink-0 text-2xs ${momentumUp ? 'text-green-400' : 'text-red-400'}`}>
+                  <span className="flex items-center" aria-hidden="true" title={accelerationLabel}>
+                    <ChevronsUp size={10} aria-hidden="true" />
+                    {momentumUp ? '↑' : '↓'}
+                  </span>
+                  <span className="sr-only">{accelerationLabel}</span>
+                </span>
               )}
               {row.momentum?.acceleration === 'fading' && (
-                <ChevronsDown size={10} className="text-gray-500 shrink-0" title="Fading" />
+                <span className="text-gray-400 shrink-0" title="Fading momentum">
+                  <ChevronsDown size={10} aria-hidden="true" />
+                  <span className="sr-only">Fading momentum</span>
+                </span>
               )}
               {lowCandles && (
-                <AlertTriangle size={10} className="text-yellow-500 shrink-0" title={`${row.candleCount} candles (need ${MACD_MIN_CANDLES} for MACD)`} />
+                <span className="text-yellow-500 shrink-0" title={`${row.candleCount} candles (need ${MACD_MIN_CANDLES} for MACD)`}>
+                  <AlertTriangle size={10} aria-hidden="true" />
+                  <span className="sr-only">{`${row.candleCount} candles (need ${MACD_MIN_CANDLES} for MACD)`}</span>
+                </span>
               )}
             </div>
           )

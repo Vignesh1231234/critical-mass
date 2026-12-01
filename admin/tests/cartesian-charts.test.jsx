@@ -246,7 +246,15 @@ describe('ScorecardAnalysis charts', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => analysis })))
     render(<BrowserRouter><ScorecardAnalysis /></BrowserRouter>)
 
+    expect(screen.getAllByRole('heading', { level: 1 }).map(el => el.textContent)).toEqual(['Scorecard Analysis'])
+    expect(screen.getByRole('link', { name: 'Back to UpDown dashboard' }).getAttribute('href')).toBe('/updown')
+    const ranges = within(screen.getByRole('group', { name: 'Analysis date range' }))
+    expect(ranges.getByRole('button', { pressed: true }).textContent).toBe('7d')
+    fireEvent.click(ranges.getByRole('button', { name: '3d', pressed: false }))
+    expect(ranges.getByRole('button', { pressed: true }).textContent).toBe('3d')
+
     const heatmap = within(await screen.findByRole('table', { name: 'Indicator × Timeframe Accuracy' }))
+    expect(screen.getByRole('heading', { level: 2, name: 'Indicator × Timeframe Accuracy' })).toBeTruthy()
     const headers = heatmap.getAllByRole('columnheader')
     expect(headers.map(header => header.textContent)).toEqual(['Indicator', '1m', '5m', '15m'])
     expect(headers.map(header => header.scope)).toEqual(['col', 'col', 'col', 'col'])

@@ -49,6 +49,7 @@ export default function UpDownDashboard() {
   const [statusError, setStatusError] = useState(null)
   const prevSignalRef = useRef(null)
   const [signalAnnotations, setSignalAnnotations] = useState([])
+  const [fillAnnouncement, setFillAnnouncement] = useState(null)
 
   const seededRef = useRef(false)
   // Per-mount ownership fence for status reads (#508). The 10s poll overlaps the
@@ -98,7 +99,7 @@ export default function UpDownDashboard() {
     onRefresh: fetchStatus,
   })
 
-  // Track signal changes for chart annotations + audio alerts
+  // Track signal changes for chart annotations and fill alerts
   useEffect(() => {
     if (!signal?.type) return
     const eventKey = `${signal.timestamp}:${signal.type}:${signal.action}:${signal.filled}`
@@ -115,6 +116,8 @@ export default function UpDownDashboard() {
         return [...prev, entry].slice(-100)
       })
     }
+
+    if (isFillAction) setFillAnnouncement({ eventKey, action })
 
     // Audio alert for Open / Add / Close
     if (audioEnabled && isFillAction) {
@@ -203,9 +206,19 @@ export default function UpDownDashboard() {
   const expiryMs = parseExpiry(status?.contract?.expiry)
   const msLeft = timeRemaining ?? (Number.isFinite(expiryMs) ? expiryMs - Date.now() : NaN)
 
+  // Keep this region mounted before status loads. A keyed child also lets
+  // consecutive fills with the same action update the announcement.
+  const fillLiveRegion = (
+    <div aria-live="polite" aria-atomic="true" className="sr-only">
+      {fillAnnouncement && <span key={fillAnnouncement.eventKey}>UpDown paper fill: {fillAnnouncement.action}</span>}
+    </div>
+  )
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
+        {fillLiveRegion}
+        <h1 className="sr-only">UpDown BTC Perp Longs</h1>
         <div className="text-gray-400">Loading UpDown dashboard...</div>
       </div>
     )
@@ -215,8 +228,10 @@ export default function UpDownDashboard() {
   // unknown: never render them as a stopped engine with empty forms.
   if (!status) {
     return (
-      <div role="alert" className="bg-gray-800 rounded-lg p-8 text-center space-y-3">
-        <div className="text-red-400">{statusError || 'Could not load UpDown status.'}</div>
+      <div className="bg-gray-800 rounded-lg p-8 text-center space-y-3">
+        {fillLiveRegion}
+        <h1 className="text-lg font-bold">UpDown BTC Perp Longs</h1>
+        <div role="alert" className="text-red-400">{statusError || 'Could not load UpDown status.'}</div>
         <Button onClick={fetchStatus} variant="secondary" size="md" touchTarget="always">
           Retry
         </Button>
@@ -226,6 +241,7 @@ export default function UpDownDashboard() {
 
   return (
     <div className="space-y-4">
+      {fillLiveRegion}
       {statusError && (
         <div role="alert" className="flex items-center justify-between gap-2 text-sm text-red-400">
           <span>{statusError} Showing the last loaded status.</span>
@@ -240,7 +256,7 @@ export default function UpDownDashboard() {
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
           <div className="flex items-center gap-3">
             <div>
-              <h2 className="text-lg font-bold">UpDown BTC Perp Longs</h2>
+              <h1 className="text-lg font-bold">UpDown BTC Perp Longs</h1>
               <div className="text-xs text-gray-400">
                 Open / Add / Hold / Close — 0.01 BTC perpetual contract per Open or Add
               </div>
@@ -251,7 +267,7 @@ export default function UpDownDashboard() {
               title="Scorecard Analysis"
             >
               <BarChart3 size={14} />
-              <span className="hidden sm:inline">Analysis</span>
+              <span className="sr-only sm:not-sr-only">Analysis</span>
             </Link>
           </div>
 

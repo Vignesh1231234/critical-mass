@@ -1,0 +1,1 @@
+- UpDown now provides visible keyboard focus, named navigation and toggle groups, consistent headings and table headers, visible trade notes and directional cues, and screen-reader announcements for fills and form updates.
