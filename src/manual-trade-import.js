@@ -514,8 +514,8 @@ const createManualTradeImporter = ({
   };
 
   /**
-   * Poll a pending recovery buy and settle it once the exchange reports it
-   * terminal. A fill completes the trade; a cancellation (CANCELLED / EXPIRED /
+   * Check a managed take-profit or poll a pending recovery buy. A recovery
+   * fill completes the trade; a cancellation (CANCELLED / EXPIRED /
    * FAILED) first ingests whatever the order executed, then leaves the trade
    * BUY_CANCELLED so retryRecovery can cover the remainder (issue #1034).
    * @param {Object} payload
@@ -526,6 +526,10 @@ const createManualTradeImporter = ({
 
     const trade = store.getById(tradeId);
     if (!trade) return fail(`Manual trade ${tradeId} not found`);
+    if (trade.status === STATUS.TP_PENDING) {
+      if (!trade.buyOrderId) return fail(`Manual trade ${tradeId} has no buy order to check`);
+      return store.withBuyLock(trade.buyOrderId, () => checkPendingTpLocked(tradeId));
+    }
     // Shares importSell/retryRecovery's lock so an attempt is never settled
     // while a concurrent request is deciding whether to replace it.
     return store.withSellLock(recoveryLockKey(trade), () => checkPendingBuyLocked(tradeId));
@@ -784,28 +788,69 @@ const createManualTradeImporter = ({
    * never committed.
    * @param {string} buyOrderId
    * @param {string|null|undefined} bodyId - Expected id (intent or ledger)
-   * @returns {{bodyId: string, tier?: string, live: boolean}|null}
+   * @param {boolean} [closingSaleOnly] - Require a completed TP booking for status checks
+   * @returns {{bodyId: string, tier?: string, live: true, tpOrderId?: string, tpPrice?: number} | {bodyId: string, live: false, sellOrderId: string, tier?: undefined} | null}
    */
-  const findCommittedBody = (buyOrderId, bodyId) => {
+  const findCommittedBody = (buyOrderId, bodyId, closingSaleOnly = false) => {
     const persisted = loadFundRegimeState(exchange, pair).position?.celestialBodies
       ?.find((body) => bodyOwnsOrder(body, bodyId, buyOrderId));
-    if (persisted) return { bodyId: persisted.id, tier: persisted.tier, live: true };
+    if (persisted) {
+      const { id, tier, tpOrderId, tpPrice } = persisted;
+      return { bodyId: id, tier, live: true, tpOrderId, tpPrice };
+    }
     const rows = fillLedger.getFillsForOrder(buyOrderId);
     const ownBodyIds = new Set([bodyId, ...rows.map((row) => row.bodyId)].filter(Boolean));
+    // Cycle repair can copy body ownership onto a sell before it is booked.
+    // A partial booking also leaves inventory open, even if the body is missing.
     const bookedSale = (sellOrderId, acceptBody) => fillLedger.getFillsForOrder(sellOrderId)
-      .find((row) => row.side === 'sell' && row.bodyId && acceptBody(row.bodyId));
+      .find((row) => row.side === 'sell' && row.bodyId && acceptBody(row.bodyId)
+        && (!closingSaleOnly || (!row.partialFill && (Number.isFinite(row.bodyPnl) || Number.isFinite(row.satellitePnl)))));
     for (const row of rows) {
       for (const [sellOrderId, qty] of Object.entries(row.consumedBy || {})) {
         if (sellOrderId === LEGACY_CONSUMPTION_KEY || !(Number(qty) > 0)) continue;
         const booked = bookedSale(sellOrderId, () => true);
-        if (booked) return { bodyId: booked.bodyId, live: false };
+        if (booked) return { bodyId: booked.bodyId, live: false, sellOrderId };
       }
     }
     for (const sellOrderId of new Set(rows.map((row) => row.sellOrderId).filter(Boolean))) {
       const booked = bookedSale(sellOrderId, (id) => ownBodyIds.has(id));
-      if (booked) return { bodyId: booked.bodyId, live: false };
+      if (booked) return { bodyId: booked.bodyId, live: false, sellOrderId };
     }
     return null;
+  };
+
+  const checkPendingTpLocked = async (tradeId) => {
+    const trade = store.getById(tradeId);
+    if (trade.status === STATUS.COMPLETED) {
+      return ok({ trade, completed: true, message: trade.lastCheck?.message || 'Take-profit already completed' });
+    }
+    if (trade.status !== STATUS.TP_PENDING) return ok({ trade, message: 'No pending take-profit to check' });
+
+    const body = findCommittedBody(trade.buyOrderId, trade.bodyId, true);
+    if (body?.live === false) {
+      const fills = fillLedger.getFillsForOrder(body.sellOrderId).filter((row) => row.side === 'sell');
+      const totals = fillLedger.aggregateFills(fills);
+      const message = `Body ${body.bodyId} closed by take-profit sell ${body.sellOrderId}`;
+      const completed = store.completeTpTrade(tradeId, {
+        sellOrderId: body.sellOrderId,
+        sellPrice: totals.avgPrice,
+        sellSize: totals.totalSize,
+        sellQuoteAmount: totals.totalValue,
+        sellTimestamp: totals.lastTimestamp,
+        sellFillTradeIds: fills.map((fill) => fill.tradeId),
+        message,
+      });
+      return completed
+        ? ok({ trade: completed, completed: true, message })
+        : fail(`Manual trade ${tradeId} could not be completed from its take-profit sell`);
+    }
+
+    let message = `Body ${trade.bodyId || '(unknown)'} not found in active position or fill ledger`;
+    if (body?.live) {
+      message = `Body ${body.bodyId} is active (TP pending)`;
+      if (body.tpOrderId) message += ` · TP order ${body.tpOrderId} at ${body.tpPrice}`;
+    }
+    return ok({ trade: store.recordCheck(tradeId, { message }), message });
   };
 
   /**

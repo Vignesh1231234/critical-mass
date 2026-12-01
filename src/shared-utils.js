@@ -572,6 +572,18 @@ const finiteFloat = (value, fallback = 0) => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+/** Parse a finite number or a nonblank numeric string, returning NaN for invalid input.
+ * @param {unknown} value
+ */
+const parseFiniteNumber = (value) => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : NaN;
+  }
+  return NaN;
+};
+
 /** Parse JSON, returning null on malformed input. */
 const safeJsonParse = (data) => {
   try { return JSON.parse(data); } catch { return null; }
@@ -618,4 +630,5 @@ module.exports = {
   fmtCurrency,
   readBooleanFlag,
   finiteFloat,
+  parseFiniteNumber,
 };

@@ -1,6 +1,6 @@
 // @ts-check
 
-const { readBooleanFlag } = require('./shared-utils');
+const { parseFiniteNumber, readBooleanFlag } = require('./shared-utils');
 const { isPlainObject } = require('./value-guards');
 
 const MAX_NOTE_LENGTH = 500;
@@ -33,12 +33,11 @@ const parseSellImport = (body) => {
   let price;
   if (recoveryBuyPrice !== undefined && recoveryBuyPrice !== null && recoveryBuyPrice !== '') {
     if (existingBuyOrderId !== undefined) return invalid('Provide only one of recoveryBuyPrice or existingBuyOrderId');
-    price = typeof recoveryBuyPrice === 'string' && DECIMAL_PRICE.test(recoveryBuyPrice.trim())
-      ? Number(recoveryBuyPrice)
-      : recoveryBuyPrice;
-    if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+    if (typeof recoveryBuyPrice === 'string' && !DECIMAL_PRICE.test(recoveryBuyPrice.trim())) {
       return invalid('Invalid recoveryBuyPrice');
     }
+    price = parseFiniteNumber(recoveryBuyPrice);
+    if (!(price > 0)) return invalid('Invalid recoveryBuyPrice');
   }
   return { payload: {
     sellOrderId: sellOrderId.trim(),

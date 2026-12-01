@@ -10,13 +10,13 @@ const { prepareConfigUpdate, persistConfigUpdate, buildClientConfig } = require(
 const { resolvePlacementIntent } = require('../placement-intent-storage');
 const { buildStoppedRegimeStatus } = require('../regime-status');
 const { createContextLogger } = require('../logger');
-const { readBooleanFlag } = require('../shared-utils');
+const { parseFiniteNumber, readBooleanFlag } = require('../shared-utils');
 const { parseSellImport, parseBuyImport, parsePairImport, parseDismissFills } = require('../manual-trade-input');
 const { parseFillsQuery, parseAggregateQuery } = require('../transactions-regime-query');
 const {
   createIPCResolver, withConfiguredPair, asyncRoute, engineError, ipcFailureKind, sendIpcFailure, parsePaging,
 } = require('./route-utils');
-const { IPC_CHANNELS } = require('../ipc/ipc-protocol');
+const { IPC_CHANNELS, IPC_ERROR_CODE } = require('../ipc/ipc-protocol');
 const { LADDER_WAIT_MS, FILL_DRAIN_MS } = require('../engine-locks');
 const { runFundWrite } = require('../dca-engine');
 
@@ -39,6 +39,8 @@ const { runFundWrite } = require('../dca-engine');
  */
 const LADDER_SWEEP_TIMEOUT_MS = LADDER_WAIT_MS;
 const LIFECYCLE_TIMEOUT_MS = FILL_DRAIN_MS + 50_000;
+// Verified TP cancellation and replacement can exceed the default IPC deadline.
+const BODY_TP_REPLACE_TIMEOUT_MS = 60_000;
 
 /**
  * A DCA import (convert-dca, preview:false) first fences the stopped fund's
@@ -90,6 +92,9 @@ const buildOfflineStatus = (exchange, pair) => buildStoppedRegimeStatus(exchange
 const REJECT = Symbol('rejectRequest');
 /** Payload-builder result that answers 400 with `message` instead of calling the engine. */
 const rejectRequest = (message) => ({ [REJECT]: message });
+
+/** @param {unknown} bodyId */
+const trimBodyId = (bodyId) => typeof bodyId === 'string' ? bodyId.trim() : '';
 
 const validatedPayload = (parse) => (req) => {
   const { payload, error } = parse(req.body);
@@ -216,18 +221,11 @@ module.exports = (app, deps) => {
     const pair = getFundPair(req);
     const result = await getIPC(exchange).request(IPC_CHANNELS.REGIME_STATUS, {}, exchange, pair).catch(engineError);
     if (!result.success) {
-      // Engine unreachable: serve a read-only status from disk so the dashboard
-      // keeps showing persisted body TPs (and doesn't flag those bodies' buys
-      // as orphans just because pendingOrders is empty).
-      // Skip the fallback for request timeouts — the engine process is likely
-      // still alive but slow, and reporting it as "stopped" would mislead the
-      // operator. Only fall back when the IPC connection is actually broken.
-      const isTimeout = ipcFailureKind(result) === 'timeout' || (result.error || '').toLowerCase().includes('request timeout');
-      // A handler that threw inside a connected engine is not an outage either.
-      const engineHandlerFailed = ipcFailureKind(result) === 'handler';
-      // Admission refusal means a connected engine is busy, not stopped.
-      const engineBusy = result.code === 'engine-busy';
-      if (!isTimeout && !engineHandlerFailed && !engineBusy) {
+      // Only a broken IPC connection warrants a disk snapshot. An untagged
+      // timeout is classified as transport, so retain the legacy message check.
+      const isTransportOutage = ipcFailureKind(result) === IPC_ERROR_CODE.TRANSPORT
+        && !(result.error || '').toLowerCase().includes('request timeout');
+      if (isTransportOutage) {
         const offlineStatus = buildOfflineStatus(exchange, pair);
         if (offlineStatus) {
           return res.json({ success: true, status: offlineStatus, engineDown: true, engineError: result.error });
@@ -286,9 +284,9 @@ module.exports = (app, deps) => {
 
   app.post('/api/:exchange/regime/rollup-body', proxyRegime(IPC_CHANNELS.REGIME_ROLLUP_BODY, {
     // Two verified cancellations plus placement can exceed the default 10s IPC deadline.
-    timeoutMs: 60_000,
+    timeoutMs: BODY_TP_REPLACE_TIMEOUT_MS,
     payload: (req) => {
-      const { bodyId } = req.body || {};
+      const bodyId = trimBodyId(req.body?.bodyId);
       return bodyId ? { bodyId } : rejectRequest('bodyId is required');
     },
   }));
@@ -350,21 +348,23 @@ module.exports = (app, deps) => {
   });
 
   app.post('/api/:exchange/regime/set-body-tp', proxyRegime(IPC_CHANNELS.REGIME_SET_BODY_TP, {
+    timeoutMs: BODY_TP_REPLACE_TIMEOUT_MS,
     payload: (req) => {
-      const { bodyId, tpPct } = req.body || {};
+      const bodyId = trimBodyId(req.body?.bodyId);
       if (!bodyId) return rejectRequest('bodyId is required');
-      const pct = parseFloat(tpPct);
-      if (isNaN(pct) || pct <= 0 || pct > 50) return rejectRequest('tpPct must be a number between 0 and 50');
+      const pct = parseFiniteNumber(req.body.tpPct);
+      if (!Number.isFinite(pct) || pct <= 0 || pct > 50) return rejectRequest('tpPct must be a number between 0 and 50');
       return { bodyId, tpPct: pct };
     },
   }));
 
   app.post('/api/:exchange/regime/set-body-tp-price', proxyRegime(IPC_CHANNELS.REGIME_SET_BODY_TP_PRICE, {
+    timeoutMs: BODY_TP_REPLACE_TIMEOUT_MS,
     payload: (req) => {
-      const { bodyId, limitPrice } = req.body || {};
+      const bodyId = trimBodyId(req.body?.bodyId);
       if (!bodyId) return rejectRequest('bodyId is required');
-      const price = parseFloat(limitPrice);
-      if (isNaN(price) || price <= 0) return rejectRequest('limitPrice must be a positive number');
+      const price = parseFiniteNumber(req.body.limitPrice);
+      if (!Number.isFinite(price) || price <= 0) return rejectRequest('limitPrice must be a positive number');
       return { bodyId, limitPrice: price };
     },
   }));

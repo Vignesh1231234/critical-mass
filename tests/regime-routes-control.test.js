@@ -163,17 +163,34 @@ describe('GET /api/:exchange/regime/status', () => {
     assert.match(res.body.error, /ECONNREFUSED/);
   });
 
-  it('returns 503 on a request timeout WITHOUT masking it as an offline/stopped engine', async () => {
+  for (const [name, error] of [
+    ['typed', Object.assign(new Error('deadline exceeded'), { code: 'timeout' })],
+    ['legacy', new Error('request timeout')],
+  ]) {
+    it(`returns 503 without synthesizing offline status on a ${name} timeout`, async () => {
+      const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
+      const app = setupApp(() => Promise.reject(error));
+
+      const res = await invoke(app, 'GET /api/:exchange/regime/status', reqFor({}));
+
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.body.success, false);
+      assert.equal(res.body.error, `Engine unavailable: ${error.message}`);
+      assert.equal(res.body.engineDown, undefined);
+      assert.equal(statusMock.mock.calls.length, 0);
+    });
+  }
+
+  it('preserves a connected engine state error without reading offline state', async () => {
     const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
-    const app = setupApp(() => Promise.reject(new Error('request timeout')));
+    const reply = { success: false, status: null, error: 'Failed to load regime state' };
+    const app = setupApp(() => Promise.resolve(reply));
 
     const res = await invoke(app, 'GET /api/:exchange/regime/status', reqFor({}));
 
-    assert.equal(res.statusCode, 503);
-    assert.equal(res.body.success, false);
-    assert.match(res.body.error, /request timeout/i);
-    assert.equal(res.body.engineDown, undefined, 'a slow-but-alive engine must not be reported as engineDown');
-    assert.equal(statusMock.mock.calls.length, 0, 'the offline synthesizer must be skipped on timeout — the engine may still be running');
+    assert.equal(res.statusCode, 400);
+    assert.deepEqual(res.body, reply);
+    assert.equal(statusMock.mock.calls.length, 0);
   });
 });
 
@@ -291,102 +308,84 @@ describe('POST /api/:exchange/regime/force-regime', () => {
   });
 });
 
-describe('POST /api/:exchange/regime/set-body-tp', () => {
+describe('Body TP and roll-up routes', () => {
   afterEach(() => mock.restoreAll());
 
-  it('rejects a missing bodyId with 400 and never calls IPC', async () => {
-    let ipcCalls = 0;
-    const app = setupApp(() => { ipcCalls += 1; return Promise.resolve({ success: true }); });
+  for (const [action, input] of [
+    ['rollup-body', {}],
+    ['set-body-tp', { tpPct: 12.5 }],
+    ['set-body-tp-price', { limitPrice: 0.045 }],
+  ]) {
+    it(`rejects missing, non-string and blank body IDs on ${action} without calling IPC`, async () => {
+      const app = setupApp(() => assert.fail('invalid body ID reached IPC'));
 
-    const res = await invoke(app, 'POST /api/:exchange/regime/set-body-tp', reqFor({ tpPct: 10 }));
+      for (const bodyId of [undefined, null, 123, {}, '   ']) {
+        const res = await invoke(app, `POST /api/:exchange/regime/${action}`, reqFor({ ...input, bodyId }));
 
-    assert.equal(res.statusCode, 400);
-    assert.match(res.body.error, /bodyId is required/);
-    assert.equal(ipcCalls, 0);
-  });
-
-  for (const tpPct of [0, -5]) {
-    it(`rejects tpPct <= 0 (${tpPct}) with 400`, async () => {
-      const app = setupApp(() => Promise.resolve({ success: true }));
-
-      const res = await invoke(app, 'POST /api/:exchange/regime/set-body-tp', reqFor({ bodyId: 'body-1', tpPct }));
-
-      assert.equal(res.statusCode, 400);
-      assert.match(res.body.error, /tpPct must be a number between 0 and 50/);
+        assert.equal(res.statusCode, 400);
+        assert.match(res.body.error, /bodyId is required/);
+      }
     });
   }
 
-  it('rejects tpPct > 50 with 400', async () => {
-    const app = setupApp(() => Promise.resolve({ success: true }));
+  it('trims the roll-up body ID before forwarding to IPC', async () => {
+    const request = mock.fn(async () => ({ success: true }));
+    const app = setupApp(request);
 
-    const res = await invoke(app, 'POST /api/:exchange/regime/set-body-tp', reqFor({ bodyId: 'body-1', tpPct: 51 }));
-
-    assert.equal(res.statusCode, 400);
-    assert.match(res.body.error, /tpPct must be a number between 0 and 50/);
-  });
-
-  it('rejects a non-numeric tpPct with 400', async () => {
-    const app = setupApp(() => Promise.resolve({ success: true }));
-
-    const res = await invoke(app, 'POST /api/:exchange/regime/set-body-tp', reqFor({ bodyId: 'body-1', tpPct: 'not-a-number' }));
-
-    assert.equal(res.statusCode, 400);
-    assert.match(res.body.error, /tpPct must be a number between 0 and 50/);
-  });
-
-  it('accepts a valid tpPct, forwarding the parsed float to IPC', async () => {
-    let seen;
-    const app = setupApp((op, payload) => {
-      seen = { op, payload };
-      return Promise.resolve({ success: true });
-    });
-
-    const res = await invoke(app, 'POST /api/:exchange/regime/set-body-tp', reqFor({ bodyId: 'body-1', tpPct: '12.5' }));
+    const res = await invoke(app, 'POST /api/:exchange/regime/rollup-body', reqFor({ bodyId: ' body-1 ' }));
 
     assert.equal(res.statusCode, 200);
-    assert.equal(seen.op, 'regime:set-body-tp');
-    assert.equal(seen.payload.bodyId, 'body-1');
-    assert.equal(seen.payload.tpPct, 12.5);
-  });
-});
-
-describe('POST /api/:exchange/regime/set-body-tp-price', () => {
-  afterEach(() => mock.restoreAll());
-
-  it('rejects a missing bodyId with 400', async () => {
-    const app = setupApp(() => Promise.resolve({ success: true }));
-
-    const res = await invoke(app, 'POST /api/:exchange/regime/set-body-tp-price', reqFor({ limitPrice: 100 }));
-
-    assert.equal(res.statusCode, 400);
-    assert.match(res.body.error, /bodyId is required/);
+    assert.deepEqual(request.mock.calls.map(call => call.arguments), [
+      ['regime:rollup-body', { bodyId: 'body-1' }, 'cryptocom', 'CRO_USD', 60_000],
+    ]);
   });
 
-  for (const limitPrice of [0, -1]) {
-    it(`rejects a non-positive limitPrice (${limitPrice}) with 400`, async () => {
-      const app = setupApp(() => Promise.resolve({ success: true }));
+  const invalidNumbers = [undefined, null, 0, -5, Infinity, NaN, 'Infinity', '12.5abc', [12.5], true, '', '   '];
 
-      const res = await invoke(app, 'POST /api/:exchange/regime/set-body-tp-price', reqFor({ bodyId: 'body-1', limitPrice }));
+  for (const { action, field, invalid, valid, expected, error } of [
+    {
+      action: 'set-body-tp',
+      field: 'tpPct',
+      invalid: [...invalidNumbers, 51],
+      valid: [12.5, ' 12.5 '],
+      expected: 12.5,
+      error: /tpPct must be a number between 0 and 50/,
+    },
+    {
+      action: 'set-body-tp-price',
+      field: 'limitPrice',
+      invalid: invalidNumbers,
+      valid: [0.045, ' 0.045 '],
+      expected: 0.045,
+      error: /limitPrice must be a positive number/,
+    },
+  ]) {
+    const route = `POST /api/:exchange/regime/${action}`;
 
-      assert.equal(res.statusCode, 400);
-      assert.match(res.body.error, /limitPrice must be a positive number/);
+    it(`rejects invalid ${field} values without calling IPC`, async () => {
+      const app = setupApp(() => assert.fail('invalid TP value reached IPC'));
+
+      for (const value of invalid) {
+        const res = await invoke(app, route, reqFor({ bodyId: 'body-1', [field]: value }));
+
+        assert.equal(res.statusCode, 400);
+        assert.match(res.body.error, error);
+      }
+    });
+
+    it(`forwards numeric ${field} values and a 60-second timeout to IPC`, async () => {
+      const request = mock.fn(async () => ({ success: true }));
+      const app = setupApp(request);
+
+      for (const value of valid) {
+        const res = await invoke(app, route, reqFor({ bodyId: ' body-1 ', [field]: value }));
+
+        assert.equal(res.statusCode, 200);
+      }
+      const expectedCall = [`regime:${action}`, { bodyId: 'body-1', [field]: expected }, 'cryptocom', 'CRO_USD', 60_000];
+      assert.deepEqual(request.mock.calls.map(call => call.arguments), [expectedCall, expectedCall]);
     });
   }
-
-  it('accepts a valid limitPrice, forwarding the parsed float to IPC', async () => {
-    let seen;
-    const app = setupApp((op, payload) => {
-      seen = { op, payload };
-      return Promise.resolve({ success: true });
-    });
-
-    const res = await invoke(app, 'POST /api/:exchange/regime/set-body-tp-price', reqFor({ bodyId: 'body-1', limitPrice: '0.045' }));
-
-    assert.equal(res.statusCode, 200);
-    assert.equal(seen.op, 'regime:set-body-tp-price');
-    assert.equal(seen.payload.bodyId, 'body-1');
-    assert.equal(seen.payload.limitPrice, 0.045);
-  });
 });
 
 // Issue #454: apply/preview/merge/createBody are read-only-vs-mutating
@@ -1001,7 +1000,7 @@ describe('engine IPC failure contract (architecture #10)', () => {
   });
 
   it('preserves busy preview, stop and status replies as 503 without an offline fallback', async () => {
-    mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
+    const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
     const reply = require('../src/ipc/ipc-protocol').engineBusy();
     const app = setupApp(() => Promise.resolve(reply));
     for (const endpoint of ['GET /api/:exchange/regime/preview-ladder', 'POST /api/:exchange/regime/stop', 'GET /api/:exchange/regime/status']) {
@@ -1010,7 +1009,23 @@ describe('engine IPC failure contract (architecture #10)', () => {
       assert.deepEqual(res.body, reply);
       assert.equal(res.body.engineDown, undefined);
     }
+    assert.equal(statusMock.mock.calls.length, 0);
   });
+
+  for (const code of ['maintenance-in-progress', 'restore-incomplete-recovery', 'engine-initializing', 'engine-shutting-down']) {
+    it(`preserves ${code} as 503 on status and resume without reading offline state`, async () => {
+      const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
+      const reply = { success: false, code, statusCode: 503, error: 'Engine request refused' };
+      const app = setupApp(() => Promise.resolve(reply));
+
+      for (const endpoint of ['GET /api/:exchange/regime/status', route]) {
+        const res = await invoke(app, endpoint, reqFor({}));
+        assert.equal(res.statusCode, 503, endpoint);
+        assert.deepEqual(res.body, reply);
+      }
+      assert.equal(statusMock.mock.calls.length, 0);
+    });
+  }
 
   it('maps a handler throw inside a healthy engine to 500 without leaking its message', async () => {
     const app = setupApp(() => Promise.reject(withCode('TypeError: cannot read /secret/path', 'handler')));
@@ -1021,13 +1036,12 @@ describe('engine IPC failure contract (architecture #10)', () => {
   });
 
   it('does not serve an offline status or claim engineDown when the engine handler threw', async () => {
-    // An offline status IS available here, so only the engineHandlerFailed
-    // guard keeps the route from serving it.
-    mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
+    const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
     const app = setupApp(() => Promise.reject(withCode('boom', 'handler')));
     const res = await invoke(app, 'GET /api/:exchange/regime/status', reqFor({}));
     assert.equal(res.statusCode, 500);
     assert.equal(res.body.engineDown, undefined);
+    assert.equal(statusMock.mock.calls.length, 0);
   });
 
   it('derives a domain reply status from its statusCode, never from the word "unavailable"', async () => {

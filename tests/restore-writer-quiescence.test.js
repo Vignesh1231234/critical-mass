@@ -910,6 +910,20 @@ describe('engine-side maintenance window', () => {
 
   afterEach(() => engineMaintenance.setEngineMaintenance({ active: false }));
 
+  for (const [kind, setHeld] of [
+    ['restore quiescing', engineMaintenance.setEngineRestoreQuiescing],
+    ['backup writer pause', engineMaintenance.setEngineBackupPaused],
+  ]) {
+    it(`returns 503 for status while held by ${kind}`, (t) => {
+      setHeld(true);
+      t.after(() => setHeld(false));
+
+      const refusal = engineMaintenance.refuseDuringMaintenance('regime:status');
+      assert.equal(refusal.code, 'maintenance-in-progress');
+      assert.equal(refusal.statusCode, 503);
+    });
+  }
+
   it('refuses reads and mutations during restore, keeping only its coordinator open', () => {
     engineMaintenance.setEngineMaintenance({ active: true, reason: 'restore backup-1.zip' });
 
@@ -942,7 +956,9 @@ describe('engine-side maintenance window', () => {
         assert.equal(engineMaintenance.getEngineMaintenance().kind, kind);
         const allowed = new Set(allowedFor(kind));
         for (const channel of ALL_CHANNELS) {
-          assert.equal(engineMaintenance.refuseDuringMaintenance(channel) === null, allowed.has(channel), `${kind}/${channel}`);
+          const refusal = engineMaintenance.refuseDuringMaintenance(channel);
+          assert.equal(refusal === null, allowed.has(channel), `${kind}/${channel}`);
+          if (refusal) assert.equal(refusal.statusCode, 503, `${kind}/${channel}`);
         }
       });
     }
@@ -1069,11 +1085,13 @@ describe('engine IPC server enforces the maintenance window', () => {
 
     const refused = await client.request('regime:start', {}, 'test', 1_000);
     assert.equal(refused.code, 'maintenance-in-progress');
+    assert.equal(refused.statusCode, 503);
     assert.equal(started, 0, 'the handler must never run during maintenance');
 
     client.sendConfigUpdate({}, 'test');
     const read = await client.request('regime:status', {}, 'test', 1_000);
     assert.equal(read.code, 'maintenance-in-progress');
+    assert.equal(read.statusCode, 503);
     assert.equal(updates, 0, 'one-way config updates obey the same restore gate');
 
     await client.request('engine:maintenance', { active: false }, 'test', 1_000);
@@ -1148,7 +1166,9 @@ describe('release review restore failure boundaries', () => {
     let pendingRecovery = true;
     mock.method(fs, 'existsSync', (file) => String(file) === journalPath ? pendingRecovery : originalExists(file));
     setEngineMaintenance({ active: false });
-    assert.equal(refuseDuringMaintenance('regime:start').code, 'restore-incomplete-recovery');
+    const refusal = refuseDuringMaintenance('regime:start');
+    assert.equal(refusal.code, 'restore-incomplete-recovery');
+    assert.equal(refusal.statusCode, 503);
     assert.equal(refuseDuringMaintenance('regime:status'), null);
     pendingRecovery = false;
     assert.equal(refuseDuringMaintenance('regime:start'), null);

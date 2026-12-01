@@ -92,6 +92,7 @@ describe('createOperatorActions (issue #1978)', () => {
     assert.deepEqual(await api.rollupAllBodies(), stopped);
     assert.deepEqual(await api.resetCycleBuys(), stopped);
     assert.deepEqual(await api.setBodyTpPercent('b', 2), stopped);
+    assert.deepEqual(await api.setBodyTpPrice('b', 200), stopped);
     assert.deepEqual(await api.rebuildTP(), stopped);
     assert.deepEqual(await api.previewLadder(), stopped);
     assert.deepEqual(await api.rebuildLadder(), stopped);
@@ -184,5 +185,47 @@ describe('createOperatorActions (issue #1978)', () => {
     assert.equal(positionState.cycleBuys, 4);
     assert.equal(positionState.cyclesCompleted, 2);
     assert.deepEqual(calls, ['saveLiveState']);
+  });
+});
+
+describe('Body take-profit edits', () => {
+  it('rejects invalid IDs and values before looking up a body', async () => {
+    const { api, positionState } = make();
+    Object.defineProperty(positionState, 'celestialBodies', {
+      get: () => assert.fail('invalid input reached body lookup'),
+    });
+
+    for (const [edit, field] of [
+      [api.setBodyTpPercent, 'tpPct'],
+      [api.setBodyTpPrice, 'limitPrice'],
+    ]) {
+      for (const bodyId of [undefined, null, 123, {}, '   ']) {
+        assert.deepEqual(await edit(bodyId, 120), { success: false, message: 'bodyId is required' });
+      }
+      for (const value of [NaN, Infinity, -Infinity, null, '12.5', 0, -1]) {
+        assert.deepEqual(await edit('body-1', value), { success: false, message: `${field} must be a positive number` });
+      }
+    }
+  });
+
+  it('refuses a price edit on a stopped engine before looking up a body', async () => {
+    const { api, live, positionState } = make();
+    live.isRunning = false;
+    Object.defineProperty(positionState, 'celestialBodies', {
+      get: () => assert.fail('a stopped engine should skip body lookup'),
+    });
+
+    assert.deepEqual(await api.setBodyTpPrice('body-1', 120), { success: false, message: 'Engine not running' });
+  });
+
+  it('preserves absolute-price edits that imply an increase above the HTTP percentage cap', async () => {
+    const { api, positionState } = make();
+    const target = body('buy-1', 1, 100);
+    positionState.celestialBodies = [target];
+
+    const result = await api.setBodyTpPrice(target.id, 200);
+
+    assert.equal(result.success, true);
+    assert.equal(target.manualTpPct, 100);
   });
 });
