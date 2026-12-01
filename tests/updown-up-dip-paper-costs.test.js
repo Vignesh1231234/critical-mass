@@ -431,3 +431,177 @@ describe('gateway wiring', () => {
     assert.match(source, /const getUpDipHalfSpread = \(range\) => appQuotes\.halfSpread\(range\)\.value;/);
   });
 });
+
+describe('paper persistence', () => {
+  const idle = {
+    totals: { cycles: 0, wins: 0, losses: 0, pnl: 0, worst: null },
+    latest: { decision: { action: 'STAND_ASIDE' } },
+  };
+
+  it('fetches only 1m candles until there is a new bar', () => {
+    seed(idle);
+    const fetched = [];
+    const paper = make({ getCandles: (tf) => {
+      fetched.push(tf);
+      return tf === '1m' ? candles : [];
+    } });
+    assert.equal(paper.step(), false);
+    candles = [bar(0)];
+    assert.equal(paper.step(), false);
+    assert.deepEqual(fetched, ['1m', '1m']);
+
+    candles.push(bar(1));
+    assert.equal(paper.step(), true);
+    assert.deepEqual(fetched.slice(2), ['1m', '5m', '15m', '1h', '1d']);
+  });
+
+  it('checkpoints after 15 unchanged minutes and flushes the next minute once on stop', () => {
+    seed(idle);
+    let changes = 0;
+    let writes = 0;
+    const paper = make({
+      onChange: () => { changes++; },
+      writeJSON: (p, data) => {
+        writes++;
+        fs.writeFileSync(p, JSON.stringify(data));
+      },
+    });
+    for (let i = 1; i <= 14; i++) {
+      candles.push(bar(i));
+      assert.equal(paper.step(), true);
+    }
+    assert.equal(writes, 0);
+    assert.equal(changes, 14);
+    assert.equal(paper.getStatus().latest.at, bar(15).timestamp);
+
+    const restarted = make();
+    assert.equal(restarted.step(), true);
+    assert.equal(restarted.getStatus().summary.gaps, 0);
+    assert.equal(restarted.getStatus().latest.at, paper.getStatus().latest.at);
+
+    candles.push(bar(15));
+    paper.step();
+    assert.equal(writes, 1);
+    assert.equal(read().lastBarTs, bar(15).timestamp);
+    candles.push(bar(16));
+    paper.step();
+    assert.equal(writes, 1);
+    paper.stop();
+    paper.stop();
+    assert.equal(writes, 2);
+    assert.equal(read().lastBarTs, bar(16).timestamp);
+  });
+
+  it('persists first writes and pricing stamps even when there is no new bar', () => {
+    assert.equal(make().step(), false);
+    assert.deepEqual(read().pricing, STAMP.pricing);
+
+    seed(idle, {});
+    candles = [bar(0)];
+    assert.equal(make().step(), false);
+    assert.deepEqual(read().pricing, STAMP.pricing);
+  });
+
+  it('saves a newly initialized start time immediately', () => {
+    seed({ ...idle, startedAt: null });
+    step([bar(1)]);
+    assert.equal(read().startedAt, bar(1).timestamp);
+  });
+
+  it('saves a pending fill that is cleared without a trade or event', () => {
+    seed({ ...idle, pending: { action: 'ENTER', contract: CONTRACT } });
+    step([bar(1, { open: 64980 })]);
+    assert.equal(read().pending, null);
+    assert.equal(read().position, null);
+    assert.deepEqual(read().events, []);
+  });
+
+  it('saves fills, closes and gaps immediately', () => {
+    seed({ ...idle, pending: { action: 'ENTER', contract: CONTRACT } });
+    const paper = make();
+    candles = [bar(1)];
+    paper.step();
+    assert.equal(read().position.openedAt, bar(1).timestamp);
+    assert.equal(read().events[0].action, 'FILLED_ENTER');
+
+    candles.push(bar(2, { low: CONTRACT.floor }));
+    paper.step();
+    assert.equal(read().cycles[0].reason, 'knock_out_floor');
+    assert.equal(read().totals.cycles, 1);
+
+    candles.push(bar(5));
+    paper.step();
+    assert.equal(read().gaps, 1);
+    assert.equal(read().events.at(-1).action, 'GAP');
+  });
+
+  it('saves a new flat-market entry signal when the book still holds with no new events', () => {
+    seed({ ...idle, lastBarTs: bar(78).timestamp, position: position(), latest: { decision: { action: 'HOLD' } } });
+    const params = { ...UP_DIP_PARAMS, minDropPct: -100, maxVs15mPct: 100, turnBandPct: 100, maxRsi1m: 101, minDaysToEnter: 0, maxBelow1hPct: 100 };
+    candles = Array.from({ length: 80 }, (_, i) => bar(i, { open: 63990 + i / 10, close: 64000 + i / 10 }));
+    make({ params, getCandles: () => candles }).step();
+    const saved = read();
+    assert.equal(saved.latest.decision.action, 'HOLD');
+    assert.equal(saved.lastEntrySignal.at, bar(79).timestamp + MIN);
+    assert.equal(saved.lastEntrySignal.bookHeld, true);
+    assert.deepEqual(saved.events, []);
+  });
+
+  it('retries a failed durable write without replaying the fill', () => {
+    seed({ ...idle, pending: { action: 'ENTER', contract: CONTRACT } });
+    let attempts = 0;
+    const paper = make({ writeJSON: (p, data) => {
+      if (++attempts === 1) throw new Error('disk write failed');
+      fs.writeFileSync(p, JSON.stringify(data));
+    } });
+    candles = [bar(1)];
+    assert.throws(() => paper.step(), /disk write failed/);
+    assert.equal(paper.step(), false);
+    assert.equal(read().position.contracts, 1);
+    assert.equal(read().events.filter((event) => event.action === 'FILLED_ENTER').length, 1);
+  });
+
+  it('discards an old dirty checkpoint after a restore reload', () => {
+    seed(idle);
+    const paper = make();
+    candles = [bar(1)];
+    paper.step();
+    seed({ ...idle, lastBarTs: bar(2).timestamp });
+    paper.reload();
+    paper.stop();
+    assert.equal(read().lastBarTs, bar(2).timestamp);
+  });
+});
+
+describe('backtest report cache', () => {
+  it('reuses unchanged reports and catches replacements and removals', (t) => {
+    const backtestPath = path.join(dir, 'up-dip-report.json');
+    const readFileSync = fs.readFileSync;
+    let reads = 0;
+    t.mock.method(fs, 'readFileSync', (p, ...args) => {
+      if (p === backtestPath) reads++;
+      return readFileSync(p, ...args);
+    });
+    const writeReport = (from, mtime) => {
+      fs.writeFileSync(backtestPath, JSON.stringify({ from }));
+      fs.utimesSync(backtestPath, mtime, mtime);
+    };
+    const paper = make({ backtestPath });
+    assert.equal(paper.getStatus().backtest, null);
+    writeReport(1, 1000);
+    assert.equal(paper.getStatus().backtest.from, 1);
+    assert.equal(paper.getStatus().backtest.from, 1);
+    assert.equal(reads, 1);
+
+    writeReport(2, 2000); // mtime changed at the same size
+    assert.equal(paper.getStatus().backtest.from, 2);
+    writeReport(33, 2000); // size changed at the same mtime
+    assert.equal(paper.getStatus().backtest.from, 33);
+    assert.equal(reads, 3);
+    fs.unlinkSync(backtestPath);
+    assert.equal(paper.getStatus().backtest, null);
+    writeReport(44, 2000); // the same signature as before deletion
+    assert.equal(paper.getStatus().backtest.from, 44);
+    assert.equal(reads, 4);
+  });
+});

@@ -38,9 +38,11 @@ const { settlementProceeds } = require('./app-order-history');
 const { entryCost, exitProceeds, effectiveHalfSpread } = require('./app-pricing');
 
 const MINUTE_MS = 60_000;
+// Stay well within the 180-minute buffer so a restart can replay uncheckpointed bars.
+const CHECKPOINT_INTERVAL_MS = 15 * MINUTE_MS;
 const MAX_CYCLES = 500;
 const MAX_EVENTS = 200;
-const TFS = ['1m', '5m', '15m', '1h', '1d'];
+const HIGHER_TFS = ['5m', '15m', '1h', '1d'];
 /** Minutes the indicator hour may be missing before its old bars would read as recent. */
 const MAX_MISSING_MINUTES = 5;
 /** How this build prices a book. A book stamped otherwise is not continued. */
@@ -80,11 +82,16 @@ const createUpDipPaper = ({ getCandles, statePath, getHalfSpread, pick = pickCon
   let state = emptyState();
   let needsReset = false;
   let archived = null;
+  let checkpointBarTs = 0;
+  let dirty = false;
+  let durableChange = false;
   /** What a frozen book last evaluated; never saved. */
   let frozen = { lastBarTs: 0, latest: null, lastEntrySignal: null };
   const load = () => {
     state = emptyState();
     needsReset = false;
+    dirty = false;
+    durableChange = false;
     frozen = { lastBarTs: 0, latest: null, lastEntrySignal: null };
     archived = archiveDir ? readArchived(archiveDir, statePath) : null;
     try {
@@ -94,17 +101,22 @@ const createUpDipPaper = ({ getCandles, statePath, getHalfSpread, pick = pickCon
         state = { ...emptyState(), pricing: null, ...saved };
         if (!isStamped(state)) {
           if (hasTraded(state)) needsReset = true;
-          else state.pricing = { ...PRICING };
+          else {
+            state.pricing = { ...PRICING };
+            durableChange = true;
+          }
         }
-      }
+      } else durableChange = true;
     } catch (err) {
       state = emptyState();
       // Left in place: writing an empty book here would destroy the record.
       needsReset = true;
       logger?.warn?.(`⚠️ 📊 ${label} state unreadable, frozen until reset err=${err.message}`, { action: 'up-dip-load', error: err.message });
     }
+    checkpointBarTs = state.lastBarTs;
     // State saved before running aggregates existed: seed them from the retained cycles.
     if (!state.totals) {
+      durableChange = true;
       const pnls = state.cycles.map(c => c.pnl);
       state.totals = { cycles: pnls.length, wins: pnls.filter(x => x > 0).length, losses: pnls.filter(x => x <= 0).length,
         pnl: r2(pnls.reduce((a, b) => a + b, 0)), worst: pnls.length ? Math.min(...pnls) : null };
@@ -112,8 +124,17 @@ const createUpDipPaper = ({ getCandles, statePath, getHalfSpread, pick = pickCon
   };
   load();
 
-  const save = () => writeJSON(statePath, state);
+  const save = () => {
+    dirty = true;
+    writeJSON(statePath, state);
+    checkpointBarTs = state.lastBarTs;
+    dirty = false;
+    durableChange = false;
+  };
+  const checkpointDue = () => durableChange || (dirty && state.lastBarTs - checkpointBarTs >= CHECKPOINT_INTERVAL_MS);
   const event = (e) => {
+    // Fills, closes, gaps and position changes are recorded here.
+    durableChange = true;
     state.events.push(e);
     if (state.events.length > MAX_EVENTS) state.events.splice(0, state.events.length - MAX_EVENTS);
   };
@@ -150,6 +171,7 @@ const createUpDipPaper = ({ getCandles, statePath, getHalfSpread, pick = pickCon
   const fillPending = (bar, halfSpread) => {
     const pending = state.pending;
     if (!pending) return;
+    durableChange = true; // A consumed pending order can leave no fill or event.
     state.pending = null;
     const px = bar.open;
     const p = state.position;
@@ -200,10 +222,9 @@ const createUpDipPaper = ({ getCandles, statePath, getHalfSpread, pick = pickCon
       if (own !== (other ?? false)) {
         const source = own ? (bar.substitute ? 'BTC_USD' : 'Crypto.com index') : 'Coinbase';
         const key = `${bound}:${source}`;
-        p.mismatches ??= [];
         // With Coinbase unknown nothing disagrees, unless this bar itself cannot be trusted.
-        if ((other !== null || bar.substitute) && !p.mismatches.includes(key)) {
-          p.mismatches.push(key);
+        if ((other !== null || bar.substitute) && !p.mismatches?.includes(key)) {
+          (p.mismatches ??= []).push(key);
           event({ at: now, action: 'TOUCH_MISMATCH', bound, touched: source, coinbaseKnown: other !== null });
         }
       }
@@ -241,11 +262,14 @@ const createUpDipPaper = ({ getCandles, statePath, getHalfSpread, pick = pickCon
 
   /** Process every completed 1m bar since the last step. Returns true when there was one. */
   const step = () => {
-    const tf = Object.fromEntries(TFS.map(t => [t, getCandles(t) || []]));
-    const m1 = tf['1m'];
-    if (!m1.length) return false;
+    const m1 = getCandles('1m') || [];
     const last = m1[m1.length - 1];
-    if (last.timestamp <= (needsReset ? frozen.lastBarTs : state.lastBarTs)) return false;
+    if (!last || last.timestamp <= (needsReset ? frozen.lastBarTs : state.lastBarTs)) {
+      // Persist a first write or pricing stamp, or retry a failed save, without waiting for a new bar.
+      if (!needsReset && checkpointDue()) save();
+      return false;
+    }
+    const tf = { '1m': m1, ...Object.fromEntries(HIGHER_TFS.map(t => [t, getCandles(t) || []])) };
 
     if (needsReset) {
       const result = evaluate(tf, last);
@@ -254,7 +278,11 @@ const createUpDipPaper = ({ getCandles, statePath, getHalfSpread, pick = pickCon
       return true;
     }
 
-    state.startedAt ??= last.timestamp;
+    dirty = true;
+    if (state.startedAt == null) {
+      state.startedAt = last.timestamp;
+      durableChange = true;
+    }
     // Replay every bar still in the buffer since the last step (normally one), in order, so
     // fills, knock-outs and expiry in a restart gap are priced on their own bars.
     const halfSpread = getHalfSpread(params.range);
@@ -273,26 +301,43 @@ const createUpDipPaper = ({ getCandles, statePath, getHalfSpread, pick = pickCon
     const { now, features, decision } = result;
     const prev = state.latest?.decision?.action;
     state.latest = result.latest;
-    state.lastEntrySignal = entrySignal(result) ?? state.lastEntrySignal;
+    const nextEntrySignal = entrySignal(result);
+    if (nextEntrySignal) {
+      state.lastEntrySignal = nextEntrySignal;
+      durableChange = true;
+    }
     if (['ENTER', 'ADD', 'EXIT'].includes(decision.action)) {
       state.pending = decision;
       event({ at: now, action: decision.action, btc: features?.price ?? null, reasons: decision.reasons, expected: decision.expected ?? null });
     } else if (decision.action !== prev) {
       event({ at: now, action: decision.action, btc: features?.price ?? null, reasons: decision.reasons.slice(0, 2) });
     }
-    save();
+    if (checkpointDue()) save();
     onChange?.();
     return true;
   };
 
+  let backtestCache = null;
   const readBacktest = () => {
-    if (!backtestPath || !fs.existsSync(backtestPath)) return null;
+    if (!backtestPath) return null;
     try {
+      const stat = fs.statSync(backtestPath, { throwIfNoEntry: false });
+      if (!stat) {
+        backtestCache = null;
+        return null;
+      }
+      const signature = `${stat.size}:${stat.mtimeMs}`;
+      if (backtestCache?.signature === signature) return backtestCache.summary;
       const r = JSON.parse(fs.readFileSync(backtestPath, 'utf8'));
       const pick = (s) => s && ({ cycles: s.cycles, winRate: s.winRate, pnl: s.pnl, worst: s.worst, maxDrawdown: s.maxDrawdown,
         adamEntries: s.adamEntries, adamEntriesWithSignal: s.adamEntriesWithSignal });
-      return { from: r.from, split: r.split, to: r.to, spread: r.spread ?? null, listing: r.listing ?? null, train: pick(r.defaults?.train), test: pick(r.defaults?.test) };
-    } catch { return null; }
+      const summary = { from: r.from, split: r.split, to: r.to, spread: r.spread ?? null, listing: r.listing ?? null, train: pick(r.defaults?.train), test: pick(r.defaults?.test) };
+      backtestCache = { signature, summary };
+      return summary;
+    } catch {
+      backtestCache = null;
+      return null;
+    }
   };
 
   const getStatus = () => {
@@ -329,6 +374,7 @@ const createUpDipPaper = ({ getCandles, statePath, getHalfSpread, pick = pickCon
   const stop = () => {
     if (timer) clearInterval(timer);
     timer = null;
+    if (dirty) save();
   };
   const start = (intervalMs = 15_000) => {
     stop();

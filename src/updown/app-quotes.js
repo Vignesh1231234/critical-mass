@@ -6,9 +6,10 @@
  * spread and of which contracts are listed. Nothing is recorded automatically, so a
  * misread screenshot cannot change prices on its own. Only the numbers are kept.
  *
- * The file is re-read on every call, so a backup restore needs no reload hook.
+ * The file is checked on every call, so a backup restore needs no reload hook.
  */
 
+const fs = require('fs');
 const { expiryMs, maxPayoutForRange } = require('./app-order-history');
 const { nextExpiryMs } = require('./up-dip-setup');
 const { parseFiniteNumber } = require('./vision-client');
@@ -84,11 +85,30 @@ const pickOnGrid = (price, seenFloor, expiry, params) => {
  *   getLatest: () => {coinbase: Latest, index: Latest, btcUsd?: Latest}, clock?: () => number, logger: {warn: Function, error: Function}}} deps
  */
 const createAppQuotes = ({ statePath, readJSON, writeJSON, getLatest, clock = Date.now, logger }) => {
+  /** @type {{signature: string, quotes: AppQuote[]} | null} */
+  let cache = null;
   /** @returns {AppQuote[]} */
   const read = () => {
-    quarantineIfUnreadable(statePath, logger);
+    const stat = fs.statSync(statePath, { throwIfNoEntry: false });
+    if (!stat) {
+      cache = null;
+      return [];
+    }
+    const signature = `${stat.size}:${stat.mtimeMs}`;
+    if (cache?.signature === signature) return cache.quotes;
+    if (quarantineIfUnreadable(statePath, logger)) {
+      cache = null;
+      return [];
+    }
     const stored = readJSON(statePath, null)?.quotes;
-    return Array.isArray(stored) ? stored : [];
+    const quotes = Array.isArray(stored) ? stored : [];
+    cache = { signature, quotes };
+    return quotes;
+  };
+
+  const save = (quotes) => {
+    cache = null;
+    writeJSON(statePath, { quotes });
   };
 
   const fresh = (latest, now) => (latest && now - latest.at <= SOURCE_FRESH_MS ? latest.value : null);
@@ -159,7 +179,7 @@ const createAppQuotes = ({ statePath, readJSON, writeJSON, getLatest, clock = Da
     const same = quotes.find((q) => minute(q.capturedAt) === minute(quote.capturedAt)
       && q.range === quote.range && q.floor === quote.floor && q.up === quote.up && q.down === quote.down);
     if (same) return { quote: same };
-    writeJSON(statePath, { quotes: [...quotes, quote].slice(-MAX_QUOTES) });
+    save([...quotes, quote].slice(-MAX_QUOTES));
     return result;
   };
 
@@ -168,7 +188,7 @@ const createAppQuotes = ({ statePath, readJSON, writeJSON, getLatest, clock = Da
     const quotes = read();
     const last = quotes[quotes.length - 1];
     if (!last || last.recordedAt !== parseFiniteNumber(recordedAt)) return { error: 'that is not the last recorded quote' };
-    writeJSON(statePath, { quotes: quotes.slice(0, -1) });
+    save(quotes.slice(0, -1));
     return {};
   };
 

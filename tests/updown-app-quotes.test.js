@@ -266,3 +266,51 @@ describe('an unreadable file', () => {
     assert.equal(make().halfSpread(2000).value, 35);
   });
 });
+
+describe('quote file cache', () => {
+  it('reuses an unchanged file and sees external replacements and removals', (t) => {
+    const quotes = make();
+    const original = quotes.record(MANUAL).quote;
+    const readFileSync = fs.readFileSync;
+    let reads = 0;
+    t.mock.method(fs, 'readFileSync', (p, ...args) => {
+      if (p === statePath) reads++;
+      return readFileSync(p, ...args);
+    });
+    const restore = (halfSpread, mtime) => {
+      fs.writeFileSync(statePath, JSON.stringify({ quotes: [{ ...original, halfSpread }] }));
+      fs.utimesSync(statePath, mtime, mtime);
+    };
+    restore(49, 1000);
+    assert.equal(quotes.halfSpread(2000).value, 49);
+    const firstReads = reads;
+    assert.ok(firstReads > 0);
+    assert.ok(quotes.pick(61138, NOW, UP_DIP_PARAMS));
+    assert.equal(quotes.getStatus().last.halfSpread, 49);
+    assert.equal(reads, firstReads);
+
+    restore(50, 2000); // mtime changed at the same size
+    assert.equal(quotes.halfSpread(2000).value, 50);
+    restore(5, 2000); // size changed at the same mtime
+    assert.equal(quotes.halfSpread(2000).value, 5);
+    fs.unlinkSync(statePath);
+    assert.equal(quotes.halfSpread(2000).value, 35);
+    assert.equal(quotes.pick(61138, NOW, UP_DIP_PARAMS), null);
+    restore(8, 2000); // the same signature as before deletion
+    assert.equal(quotes.getStatus().last.halfSpread, 8);
+  });
+
+  it('invalidates after record and removal even when stat metadata is unchanged', (t) => {
+    const quotes = make();
+    quotes.record(MANUAL);
+    const statSync = fs.statSync;
+    const stat = statSync(statePath);
+    t.mock.method(fs, 'statSync', (p, ...args) => (p === statePath ? stat : statSync(p, ...args)));
+    assert.equal(quotes.halfSpread(2000).value, 49);
+    clock = NOW + 1000;
+    const { quote } = quotes.record({ ...MANUAL, up: 61182, down: 61064 });
+    assert.equal(quotes.halfSpread(2000).value, 59);
+    assert.deepEqual(quotes.remove(quote.recordedAt), {});
+    assert.equal(quotes.halfSpread(2000).value, 49);
+  });
+});
