@@ -1,1 +1,0 @@
-- Use the keyboard to upload UpDown contract screenshots, with screen-reader announcements for errors, analysis progress, extracted values, and successful saves.

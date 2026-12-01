@@ -307,6 +307,13 @@ describe('findMergeTarget', () => {
     assert.equal(result.id, 'b1');
   });
 
+  it('counts bodyCount (e.g. orphan-gated bodies filtered out of the candidates) against the cap', () => {
+    const eligible = [makeBody({ id: 'b1', tpPrice: 110000 })];
+    // One eligible body far from the candidate TP; a second, gated body still occupies a slot.
+    assert.equal(findMergeTarget(eligible, makeNewBuy(), { candidateTpPrice: 101000, maxBodies: 2 }), null, 'below the cap without bodyCount');
+    assert.equal(findMergeTarget(eligible, makeNewBuy(), { candidateTpPrice: 101000, maxBodies: 2, bodyCount: 2 }).id, 'b1', 'forced merge at the cap');
+  });
+
   it('recover-orphan-buys call shape (options object) forces merge at capacity', () => {
     const bodies = [
       makeBody({ id: 'b1', tpPrice: 102000 }),

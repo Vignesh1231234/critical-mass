@@ -1,1 +1,0 @@
-- Require at least 100 in quote currency for the initial capital entered when adding a fund, and validate its capital and deployment caps before saving.

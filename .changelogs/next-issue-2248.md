@@ -1,1 +1,0 @@
-- Disable dependency lifecycle scripts during admin, PM2, and Docker installs.

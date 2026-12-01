@@ -1,1 +1,0 @@
-- Humanize cross-field and preset validation errors, and align Size Auto-Management field labels with the configuration form.

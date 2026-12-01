@@ -1,1 +1,0 @@
-- Backup restores now leave rollback files and migration locks on the destination machine and reject ambiguous spellings of protected archive paths.

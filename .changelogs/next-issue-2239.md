@@ -1,1 +1,0 @@
-- Reduce disk activity from idle Up Dip paper books and status refreshes while saving trade activity immediately.

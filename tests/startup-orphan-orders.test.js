@@ -556,6 +556,23 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.equal(gateOf(second.eng)[orphan.orderId].maxExecuted, 0.003);
   });
 
+  it('a confirmed cancel that found execution on a single-candidate orphan gates that body — no full-size TP for asset that was sold', async () => {
+    const { size, price } = await plannedTpFor(makeBody());
+    const pair = nextPair();
+    const winner = sell(pair, { size, originalSize: size, price, createdTime: '2026-11-21T07:00:00Z' });
+    const loser = sell(pair, { size, originalSize: size, price, createdTime: '2026-11-21T08:00:00Z' });
+    const { events, eng } = await startWith(pair, [makeBody()], {
+      openOrders: () => [winner, loser],
+      safeCancelOrder: async (orderId) => (orderId === loser.orderId
+        ? { cancelled: true, filled: false, filledSize: 0.003 }
+        : { cancelled: true, filled: false, filledSize: 0 }),
+      getOrder: async (orderId) => ({ status: 'CANCELLED', filledSize: orderId === loser.orderId ? 0.003 : 0 }),
+    });
+    assert.deepEqual(events.filter(e => e[0] === 'placeBodyTpOrder'), [], 'no fresh TP sized for the full body');
+    assert.deepEqual(gateOf(eng)[loser.orderId]?.matchedBodyIds, [BODY_ID], 'its one candidate body is held');
+    assert.equal(gateOf(eng)[loser.orderId].maxExecuted, 0.003);
+  });
+
   it('P1#1 / D: two unresolved orphans are two entries; the reconcile tick releases each only when its order ends unfilled; a zero-candidate entry holds no body', async () => {
     const { size, price } = await plannedTpFor(twin('probe-d'));
     const pair = nextPair();

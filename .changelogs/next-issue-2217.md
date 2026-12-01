@@ -1,1 +1,0 @@
-- Crypto.com reconciliation now retries malformed trade-history responses without skipping trades. The adapter also rejects malformed open-order responses and finds fills when the exchange clock runs ahead of the host.

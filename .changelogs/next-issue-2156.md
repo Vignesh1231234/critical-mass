@@ -1,1 +1,0 @@
-- Refresh the fund header and Overview across open tabs as a draining fund closes or a closed fund reopens.

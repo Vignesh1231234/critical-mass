@@ -1,1 +1,0 @@
-- UpDown keeps app-imported trade amounts read-only while you edit trade details. Add Trade opens a blank form directly from an existing trade edit.

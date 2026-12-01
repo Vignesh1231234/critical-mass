@@ -1,1 +1,0 @@
-- Simplified configuration loading and validation so fund paths and backup snapshots initialize independently.

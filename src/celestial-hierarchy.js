@@ -144,18 +144,19 @@ const createNewBody = (newBuy, buyOrderId) => {
  * @param {number} [opts.maxUsdcDeployed] - Maximum capital deployed (unused, accepted for call-site consistency)
  * @param {number} opts.candidateTpPrice - What TP price the new buy would get
  * @param {number} opts.maxBodies - Maximum allowed bodies
+ * @param {number} [opts.bodyCount] - Bodies counted against maxBodies when `bodies` is a filtered subset (defaults to bodies.length)
  * @param {number} [opts.pendingOrderCount] - Current pending order count
  * @param {number} [opts.maxOpenOrders] - Maximum open orders allowed
  * @param {number} [opts.proximityScale=1.0] - Scale factor for tier proximity thresholds (0.25=conservative..3.0=aggressive)
  * @returns {CelestialBody|null}
  */
-const findMergeTarget = (bodies, newBuy, { candidateTpPrice, maxBodies, pendingOrderCount, maxOpenOrders, proximityScale = 1.0 }) => {
+const findMergeTarget = (bodies, newBuy, { candidateTpPrice, maxBodies, bodyCount = bodies.length, pendingOrderCount, maxOpenOrders, proximityScale = 1.0 }) => {
   if (bodies.length === 0) return null;
 
   // Forced merge when at body capacity or order slot budget is full
   const orderBudgetFull = pendingOrderCount !== undefined && maxOpenOrders !== undefined
     && (pendingOrderCount + 1 >= maxOpenOrders);
-  if (bodies.length >= maxBodies || orderBudgetFull) {
+  if (bodyCount >= maxBodies || orderBudgetFull) {
     let closest = null;
     let closestDist = Infinity;
     for (const body of bodies) {

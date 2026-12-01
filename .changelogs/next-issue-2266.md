@@ -1,1 +1,0 @@
-- Clarify how Long-Term Bias preset suggestions differ from automatic entry sizing, how Macro Regime settings apply, when Ladder auto-switches, and what happens at the Celestial Body cap. Dashboard help also explains which data the base size and take-profit optimizers use.

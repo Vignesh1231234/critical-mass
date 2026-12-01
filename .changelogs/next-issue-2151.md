@@ -1,1 +1,0 @@
-- Check Status now shows the active take-profit for an imported buy and completes the manual trade with the closing sell details once the take-profit is booked.

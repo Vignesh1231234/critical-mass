@@ -1,1 +1,0 @@
-- Cap Docker Compose container logs at five 10 MiB files to prevent logs from filling the host disk.

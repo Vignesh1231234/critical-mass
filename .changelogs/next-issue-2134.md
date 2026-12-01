@@ -1,1 +1,0 @@
-- Redact AI provider credentials from error messages shown in the admin UI, saved in run history, or written to logs.

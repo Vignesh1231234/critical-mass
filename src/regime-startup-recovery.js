@@ -1087,13 +1087,12 @@ const createStartupRecovery = ({
    * status through the executor's bounded safeCancelOrder. An unconfirmed
    * cancel gates the order (it may still be live), holding its candidate
    * bodies while the reconcile tick retries the cancel. A sale found in the
-   * cancel window is reported with its quantity, never booked. It gates its
-   * candidates only when it may have sold a body's asset ambiguously: more
-   * than one candidate body, or an order already gated with candidates (such
-   * an entry never auto-releases). A sale by an order sized for no body
-   * reduces no body's quantity, so a confirmed cancel of it gates nothing.
-   * An executed orphan refused adoption for its price (`priceMismatch`) gates
-   * every size candidate. The executed quantity includes the gate entry's
+   * cancel window is reported with its quantity, never booked. Because it is
+   * not booked, the sale gates every candidate body (one or several, plus
+   * those of an earlier gate entry, which never auto-releases): a candidate
+   * keeps its full assetQty, so a fresh TP for it would sell asset that is
+   * gone. A sale by an order sized for no body reduces no body's quantity, so
+   * a confirmed cancel of it gates nothing. The executed quantity includes the gate entry's
    * persisted high-water mark, which a listing or cancel response may omit.
    * @param {{order: import('./types').OpenOrder, matchedBodies: Object[], partial: boolean, priceMismatch?: boolean}} entry
    */
@@ -1117,10 +1116,10 @@ const createStartupRecovery = ({
     const executed = Math.max(Number(result.filledSize) || 0, Number(order.filledSize) || 0, orphanGate.get(order.orderId)?.maxExecuted || 0);
     if (executed > 0 || outcome === 'filled') {
       const candidates = new Set([...(orphanGate.get(order.orderId)?.matchedBodyIds || []), ...matchedBodyIds]);
-      if (candidates.size > 1 || (candidates.size > 0 && (priceMismatch || orphanGate.get(order.orderId)))) {
+      if (candidates.size > 0) {
         orphanGate.add(order.orderId, { matchedBodyIds, executed, reason: priceMismatch ? 'executed at a price that is not its body\'s planned TP' : 'executed while no body owned it' });
       } else {
-        orphanGate.remove(order.orderId, `cancel confirmed; its ${executed} ${baseCurrency} sale is attributed to no single body`);
+        orphanGate.remove(order.orderId, `cancel confirmed; its ${executed} ${baseCurrency} sale was sized for no body`);
       }
       logger.warn(
         `⚠️ [${exchange}] Orphaned engine order ${id8} on ${productId} ${outcome === 'filled' ? 'filled before its cancel took' : `${partial ? 'remainder ' : ''}cancelled`} — ${executed} ${baseCurrency} executed while no body owned it (not booked); manual review required`,
