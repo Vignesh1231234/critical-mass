@@ -32,8 +32,11 @@ const validateConfigUpdate = (schema, update) => {
         errors.push(`${key}: must be an integer`);
         continue;
       }
-      if (rule.min !== undefined && value < rule.min) {
-        errors.push(`${key}: must be >= ${rule.min}`);
+      const belowMinimum = rule.exclusiveMin ? value <= rule.min : value < rule.min;
+      if (rule.min !== undefined && belowMinimum && !(rule.allowZero && value === 0)) {
+        const operator = rule.exclusiveMin ? '>' : '>=';
+        const zeroOption = rule.allowZero ? '0 or ' : '';
+        errors.push(`${key}: must be ${zeroOption}${operator} ${rule.min}`);
         continue;
       }
       if (rule.max !== undefined && value > rule.max) {

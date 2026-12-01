@@ -1,0 +1,1 @@
+- Reject inverted regime and preset bounds, unsafe timer values, and out-of-range settings before saving.

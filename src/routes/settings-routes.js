@@ -21,6 +21,7 @@ const { performRestore } = require('../restore-coordinator');
 const { createGatewayWriters } = require('../gateway-writers');
 const { drainPendingWrites } = require('../pending-writes');
 const { validateConfigUpdate, AGGRESSIVENESS_SCHEMA, BACKUP_CONFIG_SCHEMA, validateNotificationConfigUpdate } = require('../config-validator');
+const { PresetValidationError } = require('../config-settings/aggressiveness');
 const { asyncRoute } = require('./route-utils');
 
 /**
@@ -78,7 +79,12 @@ module.exports = (app, deps) => {
       return res.status(400).json({ success: false, errors });
     }
 
-    updateAggressivenessPresets(sanitized);
+    try {
+      updateAggressivenessPresets(sanitized);
+    } catch (err) {
+      if (!(err instanceof PresetValidationError)) throw err;
+      return res.status(400).json({ success: false, errors: err.errors });
+    }
     settingsLogger('/api/presets/aggressiveness').info('ℹ️ 🔧 Aggressiveness presets updated', {
       action: 'update-presets',
       levels: Object.keys(sanitized),

@@ -145,16 +145,44 @@ describe('aggressiveness preset save/read/apply contract', () => {
     const { app } = setup();
     for (const key of PRESET_KEYS) {
       for (const value of [PRESET_FIELD_RULES[key].min, PRESET_FIELD_RULES[key].max]) {
-        const saved = await savePreset(app, { [key]: value });
+        // The max interval's schema floor is below the minimum possible min
+        // interval. Test its effective floor and keep the paired values ordered.
+        const intervalFloor = PRESET_FIELD_RULES.minIntervalMs.min;
+        const effectiveValue = key === 'maxIntervalMs' ? Math.max(value, intervalFloor) : value;
+        const update = { [key]: effectiveValue };
+        if (key === 'minIntervalMs') update.maxIntervalMs = effectiveValue;
+        if (key === 'maxIntervalMs') update.minIntervalMs = intervalFloor;
+        const saved = await savePreset(app, update);
         assert.equal(saved.statusCode, 200, key);
         const read = await getPresets(app);
-        assert.equal(read.body.presets.moderate[key], value, key);
+        assert.equal(read.body.presets.moderate[key], effectiveValue, key);
         const applied = await invoke(app, 'PUT /api/:exchange/regime/config',
           fundReq({ aggressiveness: 'moderate', ...read.body.presets.moderate }));
         assert.equal(applied.statusCode, 200, JSON.stringify(applied.body));
-        assert.equal(applied.body.config[key], value, key);
+        assert.equal(applied.body.config[key], effectiveValue, key);
       }
     }
+  });
+
+  it('rejects full and one-sided inversions against the stored preset without writing any level', async () => {
+    const { app } = setup();
+    assert.equal((await savePreset(app, { minIntervalMs: 90_000, maxIntervalMs: 150_000 })).statusCode, 200);
+    const before = await getPresets(app);
+    for (const update of [
+      { minIntervalMs: 100_000, maxIntervalMs: 90_000 },
+      { minIntervalMs: 180_000 },
+      { maxIntervalMs: 80_000 },
+    ]) {
+      const rejected = await invoke(app, 'PUT /api/presets/aggressiveness', {
+        body: { conservative: { kFactor: 0.7 }, moderate: update },
+      });
+      assert.equal(rejected.statusCode, 400);
+      assert.deepEqual(rejected.body.errors, ['moderate.minIntervalMs must not exceed maxIntervalMs']);
+      assert.deepEqual((await getPresets(app)).body, before.body);
+    }
+    const saved = await savePreset(app, { maxIntervalMs: 90_000 });
+    assert.equal(saved.statusCode, 200);
+    assert.equal(saved.body.presets.moderate.minIntervalMs, saved.body.presets.moderate.maxIntervalMs);
   });
 
   it('rejects conflicting ranges and invalid merge proximity without partial writes or IPC', async () => {

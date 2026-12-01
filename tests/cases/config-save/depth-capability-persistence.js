@@ -24,7 +24,7 @@ it('full UI saves retain stored depth values while explicit legacy API edits sti
   paths.DATA_DIR = tempRoot
   configUtils._resetConfigCacheForTests()
   configUtils.updateFundConfig('coinbase', 'BTC-USDC', { productId: 'BTC-USDC',
-    regime: { minDepthUsdc: 4321, depthPauseMs: 12345, maxSpreadBps: 40, flashMoveMult: 2 } })
+    regime: { minDepthUsdc: 4321, depthPauseMs: 0, maxSpreadBps: 40, flashMoveMult: 2 } })
   configUtils.updateFundConfig('coinbase', 'LTC-USDC', { productId: 'LTC-USDC', regime: { maxSpreadBps: 40 } })
   configUtils.updateFundConfig('coinbase', 'LTC-USDC', { regime: { maxSpreadBps: 35 } })
   const withoutDepth = configUtils.getFundConfig('coinbase', 'LTC-USDC').regime
@@ -38,16 +38,19 @@ it('full UI saves retain stored depth values while explicit legacy API edits sti
   configUtils._resetConfigCacheForTests()
   let saved = configUtils.getRegimeConfig('coinbase', 'BTC-USDC')
   assert.equal(saved.minDepthUsdc, 4321)
-  assert.equal(saved.depthPauseMs, 12345)
+  assert.equal(saved.depthPauseMs, 0)
   assert.equal(saved.maxSpreadBps, 35)
   assert.equal(saved.flashMoveMult, 4)
   configUtils.updateNotificationConfig({ events: { spread_pause: false } })
   assert.equal(configUtils.getNotificationConfig().events.depth_pause, false)
-  const explicit = prepareConfigUpdate({ exchange: 'coinbase', pair: 'BTC-USDC', fullConfig: true,
+  const invalid = prepareConfigUpdate({ exchange: 'coinbase', pair: 'BTC-USDC', fullConfig: true,
     updates: {}, rawRegime: { minDepthUsdc: 9876, depthPauseMs: 0 } })
+  assert.equal(invalid.valid, false)
+  const explicit = prepareConfigUpdate({ exchange: 'coinbase', pair: 'BTC-USDC', fullConfig: true,
+    updates: {}, rawRegime: { minDepthUsdc: 9876, depthPauseMs: 12345 } })
   assert.equal(explicit.valid, true)
   await persistConfigUpdate('coinbase', 'BTC-USDC', explicit, { request: async () => ({ success: true }) })
   saved = configUtils.getRegimeConfig('coinbase', 'BTC-USDC')
   assert.equal(saved.minDepthUsdc, 9876)
-  assert.equal(saved.depthPauseMs, 0)
+  assert.equal(saved.depthPauseMs, 12345)
 })

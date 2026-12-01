@@ -6,339 +6,150 @@
 
 const { validateConfigUpdate } = require('./config-validation');
 const { DEFAULT_AGGRESSIVENESS_PRESETS, PRESET_FIELD_RULES, LEGACY_PRESET_FIELD_RULES } = require('./regime-preset-contract');
-const { validateBaseSizeUsdc, validateMaxUsdcDeployed } = require('./regime-sizing-contract');
+const { BASE_SIZE_USDC_BOUNDS, MAX_USDC_DEPLOYED_MIN } = require('./regime-sizing-contract');
 const { REGIME_DEFAULTS, NOTIFICATION_DEFAULTS, BACKUP_INTERVAL_BOUNDS, SENTINEL_POLL_INTERVAL_BOUNDS, SENTINEL_MAX_ALERTS_BOUNDS, UPDOWN_PRICE_SOURCES } = require('./config-utils');
 
 const REGIME_ALLOWED_KEYS = new Set(Object.keys(REGIME_DEFAULTS));
+// Node schedules out-of-range timer delays at 1 ms.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const POSITIVE_TIMER_RULE = { type: 'number', min: 1, max: MAX_TIMER_DELAY_MS, integer: true };
 
 /** Primitive contract for every supported regime setting; preset bounds stay shared. */
 const REGIME_FIELD_RULES = {
   enabled: { type: 'boolean' },
-  aggressiveness: { type: 'string', enum: ['conservative', 'moderate', 'aggressive', 'maximum'] },
-  atrPeriod: { type: 'number' },
-  kFactor: { type: 'number' },
-  minIntervalMs: { type: 'number' },
-  maxIntervalMs: { type: 'number' },
-  momentumMult: { type: 'number' },
-  volExpansionMult: { type: 'number' },
-  volContractionMult: { type: 'number' },
-  vwapPeriodHours: { type: 'number' },
-  trendConfirmationPeriods: { type: 'number' },
-  minOrderSizeUsdc: { type: 'number' },
-  baseSizeUsdc: { type: 'number' },
-  harvestScale: { type: 'number' },
-  cautionScale: { type: 'number' },
-  trendScale: { type: 'number' },
-  maxCycleBuys: { type: 'number' },
-  cycleResetHours: { type: 'number' },
-  liquidityFactorCap: { type: 'number' },
-  divergenceScalePct: { type: 'number' },
-  tpMult: { type: 'number' },
-  tpMinPercent: { type: 'number' },
-  tpMaxPercent: { type: 'number' },
-  tpUpdateThresholdPct: { type: 'number' },
-  holdbackRatio: { type: 'number' },
+  aggressiveness: { type: 'string', enum: Object.keys(DEFAULT_AGGRESSIVENESS_PRESETS) },
+  atrPeriod: { type: 'number', min: 5, max: 30 },
+  momentumMult: { type: 'number', min: 1, max: 2.5 },
+  volExpansionMult: { type: 'number', min: 1.2, max: 2 },
+  volContractionMult: { type: 'number', min: 0.5, max: 3 },
+  vwapPeriodHours: { type: 'number', min: 1, max: 168 },
+  trendConfirmationPeriods: { type: 'number', min: 1, max: 100, integer: true },
+  minOrderSizeUsdc: { type: 'number', min: 1, max: 100 },
+  baseSizeUsdc: { type: 'number', ...BASE_SIZE_USDC_BOUNDS },
+  harvestScale: { type: 'number', min: 0, max: 10 },
+  cycleResetHours: { type: 'number', min: 0, max: 720 },
+  liquidityFactorCap: { type: 'number', min: 1, max: 10 },
+  divergenceScalePct: { type: 'number', min: 0.5, max: 20 },
+  tpMult: { type: 'number', min: 0.1, max: 10 },
+  tpMinPercent: { type: 'number', min: 0.01, max: 10 },
+  tpMaxPercent: { type: 'number', min: 0.1, max: 50 },
+  tpUpdateThresholdPct: { type: 'number', min: 0.01, max: 50 },
+  holdbackRatio: { type: 'number', min: 0, max: 1 },
   celestialEnabled: { type: 'boolean' },
-  maxCelestialBodies: { type: 'number' },
-  mergeProximityScale: { type: 'number' },
+  maxCelestialBodies: { type: 'number', min: 1, max: 1000, integer: true },
   tpAutoManaged: { type: 'boolean' },
-  tpEvaluationCycles: { type: 'number' },
-  tpEvaluationMaxHours: { type: 'number' },
-  tpMinSampleSize: { type: 'number' },
-  tpAbsoluteMin: { type: 'number' },
-  tpAbsoluteMax: { type: 'number' },
-  tpMaxChangePercent: { type: 'number' },
+  tpEvaluationCycles: { type: 'number', min: 1, max: 100 },
+  tpEvaluationMaxHours: { type: 'number', min: 1, max: 168 },
+  tpMinSampleSize: { type: 'number', min: 3, max: 100 },
+  tpAbsoluteMin: { type: 'number', min: 0.01, max: 1 },
+  tpAbsoluteMax: { type: 'number', min: 1, max: 10 },
+  tpMaxChangePercent: { type: 'number', min: 5, max: 50 },
   sizeAutoManaged: { type: 'boolean' },
-  sizeEvaluationCycles: { type: 'number' },
-  sizeEvaluationMaxHours: { type: 'number' },
-  sizeMinSampleSize: { type: 'number' },
-  sizeAbsoluteMinBase: { type: 'number' },
-  sizeAbsoluteMaxBase: { type: 'number' },
-  sizeTargetUtilization: { type: 'number' },
-  sizeMaxChangePercent: { type: 'number' },
+  sizeEvaluationCycles: { type: 'number', min: 1, max: 100 },
+  sizeEvaluationMaxHours: { type: 'number', min: 1, max: 168 },
+  sizeMinSampleSize: { type: 'number', min: 1, max: 50 },
+  sizeAbsoluteMinBase: { type: 'number', min: 1, max: 100 },
+  sizeAbsoluteMaxBase: { type: 'number', min: 50, max: 2000 },
+  sizeTargetUtilization: { type: 'number', min: 0.5, max: 0.99 },
+  sizeMaxChangePercent: { type: 'number', min: 5, max: 50 },
   sizeAutoCycleBuys: { type: 'boolean' },
-  sizeMinCycleBuys: { type: 'number' },
-  sizeMaxCycleBuys: { type: 'number' },
-  maxAssetExposure: { type: 'number' },
-  depositedCapital: { type: 'number' },
-  maxUsdcDeployed: { type: 'number' },
-  maxDrawdownPercent: { type: 'number' },
-  drawdownResetHours: { type: 'number' },
-  entryOffsetBps: { type: 'number' },
-  entryOffsetUpBps: { type: 'number' },
-  entryOffsetDownBps: { type: 'number' },
-  entryMaxRetries: { type: 'number' },
-  cancelRateLimitMs: { type: 'number' },
-  orderStaleMs: { type: 'number' },
-  staleDataMs: { type: 'number' },
-  staleOrdersMs: { type: 'number' },
-  maxRestErrors: { type: 'number' },
-  maxRateLimits: { type: 'number' },
-  maxLatencyMs: { type: 'number' },
-  safeRecoveryMs: { type: 'number' },
-  wsConnectGraceMs: { type: 'number' },
-  maxOpenOrders: { type: 'number' },
-  reconcileIntervalMs: { type: 'number' },
-  fillDriftSweepMs: { type: 'number' },
-  maxSpreadBps: { type: 'number' },
-  spreadPauseMs: { type: 'number' },
-  minDepthUsdc: { type: 'number' },
-  depthPauseMs: { type: 'number' },
-  flashMoveMult: { type: 'number' },
-  flashCooldownMs: { type: 'number' },
+  sizeMinCycleBuys: { type: 'number', min: 5, max: 50 },
+  sizeMaxCycleBuys: { type: 'number', min: 20, max: 200 },
+  maxAssetExposure: { type: 'number', min: 0.01, max: 10, allowZero: true },
+  depositedCapital: { type: 'number', min: 100, max: Number.MAX_VALUE, allowZero: true },
+  maxUsdcDeployed: { type: 'number', min: MAX_USDC_DEPLOYED_MIN, max: Number.MAX_VALUE },
+  maxDrawdownPercent: { type: 'number', min: 0, max: 100, exclusiveMin: true },
+  drawdownResetHours: { type: 'number', min: 0, max: 720 },
+  entryMaxRetries: { type: 'number', min: 0, max: 20, integer: true },
+  cancelRateLimitMs: { type: 'number', min: 0, max: MAX_TIMER_DELAY_MS, integer: true },
+  staleDataMs: POSITIVE_TIMER_RULE,
+  staleOrdersMs: POSITIVE_TIMER_RULE,
+  maxRestErrors: { type: 'number', min: 1, max: 100, integer: true },
+  maxRateLimits: { type: 'number', min: 1, max: 100, integer: true },
+  maxLatencyMs: POSITIVE_TIMER_RULE,
+  safeRecoveryMs: POSITIVE_TIMER_RULE,
+  wsConnectGraceMs: POSITIVE_TIMER_RULE,
+  maxOpenOrders: { type: 'number', min: 1, max: 1000, integer: true },
+  reconcileIntervalMs: { type: 'number', min: 5_000, max: MAX_TIMER_DELAY_MS, integer: true },
+  fillDriftSweepMs: { type: 'number', min: 60_000, max: MAX_TIMER_DELAY_MS, integer: true, allowZero: true },
+  maxSpreadBps: { type: 'number', min: 1, max: 10_000 },
+  spreadPauseMs: POSITIVE_TIMER_RULE,
+  minDepthUsdc: { type: 'number', min: 0, max: 10_000_000 },
+  depthPauseMs: POSITIVE_TIMER_RULE,
+  flashMoveMult: { type: 'number', min: 1, max: 20 },
+  flashCooldownMs: POSITIVE_TIMER_RULE,
   cancelEntriesOnFlash: { type: 'boolean' },
   macroEnabled: { type: 'boolean' },
-  macroUpdateIntervalMs: { type: 'number' },
-  macroHysteresis: { type: 'number' },
-  macroAccumulationThreshold: { type: 'number' },
-  macroDeclineThreshold: { type: 'number' },
-  macroMarkupThreshold: { type: 'number' },
-  macroAccumulationSizeMult: { type: 'number' },
-  macroAccumulationTpMult: { type: 'number' },
-  macroAccumulationOffsetMult: { type: 'number' },
-  macroMarkupSizeMult: { type: 'number' },
-  macroMarkupTpMult: { type: 'number' },
-  macroMarkupOffsetMult: { type: 'number' },
-  macroDeclineSizeMult: { type: 'number' },
-  macroDeclineTpMult: { type: 'number' },
-  macroDeclineOffsetMult: { type: 'number' },
+  macroUpdateIntervalMs: { type: 'number', min: 60_000, max: 600_000 },
+  macroHysteresis: { type: 'number', min: 0, max: 20 },
+  macroAccumulationThreshold: { type: 'number', min: -100, max: 100 },
+  macroDeclineThreshold: { type: 'number', min: -100, max: 100 },
+  macroMarkupThreshold: { type: 'number', min: -100, max: 100 },
+  macroAccumulationSizeMult: { type: 'number', min: 0.1, max: 3, allowZero: true },
+  macroAccumulationTpMult: { type: 'number', min: 0.1, max: 3 },
+  macroAccumulationOffsetMult: { type: 'number', min: 0.1, max: 3 },
+  macroMarkupSizeMult: { type: 'number', min: 0.1, max: 3, allowZero: true },
+  macroMarkupTpMult: { type: 'number', min: 0.1, max: 3 },
+  macroMarkupOffsetMult: { type: 'number', min: 0.1, max: 3 },
+  macroDeclineSizeMult: { type: 'number', min: 0.1, max: 3, allowZero: true },
+  macroDeclineTpMult: { type: 'number', min: 0.1, max: 3 },
+  macroDeclineOffsetMult: { type: 'number', min: 0.1, max: 3 },
   longTermBiasEnabled: { type: 'boolean' },
-  longTermLookbackDays: { type: 'number' },
-  longTermUpdateIntervalMs: { type: 'number' },
+  longTermLookbackDays: { type: 'number', min: 30, max: 1825, integer: true },
+  longTermUpdateIntervalMs: { type: 'number', min: 60_000, max: MAX_TIMER_DELAY_MS, integer: true },
   autoAggressivenessEnabled: { type: 'boolean' },
-  autoAggressivenessMinMult: { type: 'number' },
-  autoAggressivenessMaxMult: { type: 'number' },
-  autoAggressivenessGovernorStart: { type: 'number' },
-  autoAggressivenessGovernorEnd: { type: 'number' },
-  aggressivenessSuggestionHours: { type: 'number' },
+  autoAggressivenessMinMult: { type: 'number', min: 0.1, max: 3 },
+  autoAggressivenessMaxMult: { type: 'number', min: 0.1, max: 3 },
+  autoAggressivenessGovernorStart: { type: 'number', min: 0, max: 1 },
+  autoAggressivenessGovernorEnd: { type: 'number', min: 0, max: 1 },
+  aggressivenessSuggestionHours: { type: 'number', min: 0.01, max: 720 },
   entryMode: { type: 'string', enum: ['reactive', 'ladder'] },
-  ladderMaxAthDropPct: { type: 'number' },
+  ladderMaxAthDropPct: { type: 'number', min: 10, max: 95 },
   ladderSpacingMode: { type: 'string', enum: ['linear', 'sqrt', 'exponential'] },
   ladderSizeMode: { type: 'string', enum: ['flat', 'linear', 'sqrt', 'fibonacci'] },
   ladderAutoSwitch: { type: 'boolean' },
-  ladderAutoSwitchVolMult: { type: 'number' },
-  ladderMinSpacingPct: { type: 'number' },
+  ladderAutoSwitchVolMult: { type: 'number', min: 1, max: 10 },
+  ladderMinSpacingPct: { type: 'number', min: 0.01, max: 5 },
   ...PRESET_FIELD_RULES,
 };
 
-/**
- * Prove the primitive and enum contract before any coercive comparisons.
- * @param {unknown} config
- * @returns {config is Partial<RegimeStrategyConfig>}
- */
-const hasRegimeFieldTypes = (config) => typeof config === 'object'
-  && config !== null && !Array.isArray(config)
-  && validateConfigUpdate(REGIME_FIELD_RULES, config).errors.length === 0;
+// Each pair defines both its ordering constraint and which current value
+// must accompany a one-sided update.
+const REGIME_CROSS_FIELD_PARTNERS = /** @type {const} */ ([
+  ['tpMinPercent', '<', 'tpMaxPercent'],
+  ['minIntervalMs', '<=', 'maxIntervalMs'],
+  ['tpAbsoluteMin', '<', 'tpAbsoluteMax'],
+  ['sizeAbsoluteMinBase', '<=', 'sizeAbsoluteMaxBase'],
+  ['sizeMinCycleBuys', '<=', 'sizeMaxCycleBuys'],
+  ['macroDeclineThreshold', '<', 'macroAccumulationThreshold'],
+  ['macroAccumulationThreshold', '<', 'macroMarkupThreshold'],
+  ['autoAggressivenessMinMult', '<=', 'autoAggressivenessMaxMult'],
+  ['autoAggressivenessGovernorStart', '<', 'autoAggressivenessGovernorEnd'],
+]);
 
 /**
- * Validate regime strategy configuration
+ * Validate regime strategy configuration.
  * @param {unknown} config - Untrusted regime config to validate
  * @returns {import('./types').RegimeValidationResult}
  */
 const validateRegimeConfig = (config) => {
-  if (!hasRegimeFieldTypes(config)) {
-    return { valid: false, errors: validateConfigUpdate(REGIME_FIELD_RULES, config).errors };
-  }
-  const errors = [];
+  const { errors, value } = validateConfigUpdate(REGIME_FIELD_RULES, config);
+  if (errors.length > 0) return { valid: false, errors };
 
-  // Aggressiveness level validation
-  if (config.aggressiveness !== undefined) {
-    const validLevels = Object.keys(DEFAULT_AGGRESSIVENESS_PRESETS);
-    if (!validLevels.includes(config.aggressiveness)) {
-      errors.push('aggressiveness must be one of: conservative, moderate, aggressive, maximum');
+  for (const [lowerKey, operator, upperKey] of REGIME_CROSS_FIELD_PARTNERS) {
+    const lower = value[lowerKey];
+    const upper = value[upperKey];
+    if (lower === undefined || upper === undefined) continue;
+    if (operator === '<' && lower >= upper) {
+      errors.push(`${lowerKey} must be less than ${upperKey}`);
+    } else if (operator === '<=' && lower > upper) {
+      errors.push(`${lowerKey} must not exceed ${upperKey}`);
     }
-  }
-
-  if (config.aggressivenessSuggestionHours !== undefined &&
-      (config.aggressivenessSuggestionHours < 0.01 || config.aggressivenessSuggestionHours > 720)) {
-    errors.push('aggressivenessSuggestionHours must be between 0.01 and 720');
-  }
-
-  // Volatility Clock validation
-  if (config.atrPeriod !== undefined && (config.atrPeriod < 5 || config.atrPeriod > 30)) {
-    errors.push('atrPeriod must be between 5 and 30');
-  }
-
-  // Regime Detection validation
-  if (config.momentumMult !== undefined && (config.momentumMult < 1.0 || config.momentumMult > 2.5)) {
-    errors.push('momentumMult must be between 1.0 and 2.5');
-  }
-  if (config.volExpansionMult !== undefined && (config.volExpansionMult < 1.2 || config.volExpansionMult > 2.0)) {
-    errors.push('volExpansionMult must be between 1.2 and 2.0');
-  }
-
-  // Position Sizing validation
-  if (config.minOrderSizeUsdc !== undefined && (config.minOrderSizeUsdc < 1 || config.minOrderSizeUsdc > 100)) {
-    errors.push('minOrderSizeUsdc must be between 1 and 100');
-  }
-  if (config.baseSizeUsdc !== undefined) {
-    const err = validateBaseSizeUsdc(config.baseSizeUsdc);
-    if (err) errors.push(err);
-  }
-  if (config.divergenceScalePct !== undefined && (config.divergenceScalePct < 0.5 || config.divergenceScalePct > 20)) {
-    errors.push('divergenceScalePct must be between 0.5 and 20');
-  }
-
-  // Take-Profit validation
-  if (config.tpMinPercent !== undefined && (config.tpMinPercent < 0.01 || config.tpMinPercent > 10.0)) {
-    errors.push('tpMinPercent must be between 0.01 and 10.0');
-  }
-  if (config.tpMaxPercent !== undefined && (config.tpMaxPercent < 0.1 || config.tpMaxPercent > 50.0)) {
-    errors.push('tpMaxPercent must be between 0.1 and 50.0');
-  }
-  if (config.holdbackRatio !== undefined && (config.holdbackRatio < 0.0 || config.holdbackRatio > 1.0)) {
-    errors.push('holdbackRatio must be between 0.0 and 1.0');
-  }
-
-  // TP Auto-Management validation
-  if (config.tpEvaluationCycles !== undefined && (config.tpEvaluationCycles < 1 || config.tpEvaluationCycles > 100)) {
-    errors.push('tpEvaluationCycles must be between 1 and 100');
-  }
-  if (config.tpEvaluationMaxHours !== undefined && (config.tpEvaluationMaxHours < 1 || config.tpEvaluationMaxHours > 168)) {
-    errors.push('tpEvaluationMaxHours must be between 1 and 168 (1 week)');
-  }
-  if (config.tpMinSampleSize !== undefined && (config.tpMinSampleSize < 3 || config.tpMinSampleSize > 100)) {
-    errors.push('tpMinSampleSize must be between 3 and 100');
-  }
-  if (config.tpAbsoluteMin !== undefined && (config.tpAbsoluteMin < 0.01 || config.tpAbsoluteMin > 1.0)) {
-    errors.push('tpAbsoluteMin must be between 0.01 and 1.0');
-  }
-  if (config.tpAbsoluteMax !== undefined && (config.tpAbsoluteMax < 1.0 || config.tpAbsoluteMax > 10.0)) {
-    errors.push('tpAbsoluteMax must be between 1.0 and 10.0');
-  }
-  if (config.tpMaxChangePercent !== undefined && (config.tpMaxChangePercent < 5 || config.tpMaxChangePercent > 50)) {
-    errors.push('tpMaxChangePercent must be between 5 and 50');
-  }
-
-  // Size Auto-Management validation
-  if (config.sizeEvaluationCycles !== undefined && (config.sizeEvaluationCycles < 1 || config.sizeEvaluationCycles > 100)) {
-    errors.push('sizeEvaluationCycles must be between 1 and 100');
-  }
-  if (config.sizeEvaluationMaxHours !== undefined && (config.sizeEvaluationMaxHours < 1 || config.sizeEvaluationMaxHours > 168)) {
-    errors.push('sizeEvaluationMaxHours must be between 1 and 168 (1 week)');
-  }
-  if (config.sizeMinSampleSize !== undefined && (config.sizeMinSampleSize < 1 || config.sizeMinSampleSize > 50)) {
-    errors.push('sizeMinSampleSize must be between 1 and 50');
-  }
-  if (config.sizeAbsoluteMinBase !== undefined && (config.sizeAbsoluteMinBase < 1 || config.sizeAbsoluteMinBase > 100)) {
-    errors.push('sizeAbsoluteMinBase must be between 1 and 100');
-  }
-  if (config.sizeAbsoluteMaxBase !== undefined && (config.sizeAbsoluteMaxBase < 50 || config.sizeAbsoluteMaxBase > 2000)) {
-    errors.push('sizeAbsoluteMaxBase must be between 50 and 2000');
-  }
-  if (config.sizeTargetUtilization !== undefined && (config.sizeTargetUtilization < 0.5 || config.sizeTargetUtilization > 0.99)) {
-    errors.push('sizeTargetUtilization must be between 0.5 and 0.99');
-  }
-  if (config.sizeMaxChangePercent !== undefined && (config.sizeMaxChangePercent < 5 || config.sizeMaxChangePercent > 50)) {
-    errors.push('sizeMaxChangePercent must be between 5 and 50');
-  }
-  if (config.sizeMinCycleBuys !== undefined && (config.sizeMinCycleBuys < 5 || config.sizeMinCycleBuys > 50)) {
-    errors.push('sizeMinCycleBuys must be between 5 and 50');
-  }
-  if (config.sizeMaxCycleBuys !== undefined && (config.sizeMaxCycleBuys < 20 || config.sizeMaxCycleBuys > 200)) {
-    errors.push('sizeMaxCycleBuys must be between 20 and 200');
-  }
-
-  // Legacy satellite config aliases silently accepted (mapped to celestial equivalents)
-
-  // Celestial Hierarchy validation
-  if (config.maxCelestialBodies !== undefined && (!Number.isInteger(config.maxCelestialBodies) || config.maxCelestialBodies < 1 || config.maxCelestialBodies > 1000)) {
-    errors.push('maxCelestialBodies must be an integer between 1 and 1000');
-  }
-
-  // Ladder / Entry Mode validation
-  if (config.entryMode !== undefined) {
-    const allowedEntryModes = ['reactive', 'ladder'];
-    if (!allowedEntryModes.includes(config.entryMode)) {
-      errors.push(`entryMode must be one of: ${allowedEntryModes.join(', ')}`);
-    }
-  }
-  if (config.ladderMaxAthDropPct !== undefined && (config.ladderMaxAthDropPct < 10 || config.ladderMaxAthDropPct > 95)) {
-    errors.push('ladderMaxAthDropPct must be between 10 and 95');
-  }
-  if (config.ladderSpacingMode !== undefined) {
-    const allowedSpacing = ['linear', 'sqrt', 'exponential'];
-    if (!allowedSpacing.includes(config.ladderSpacingMode)) {
-      errors.push(`ladderSpacingMode must be one of: ${allowedSpacing.join(', ')}`);
-    }
-  }
-  if (config.ladderSizeMode !== undefined) {
-    const allowedSizing = ['flat', 'linear', 'sqrt', 'fibonacci'];
-    if (!allowedSizing.includes(config.ladderSizeMode)) {
-      errors.push(`ladderSizeMode must be one of: ${allowedSizing.join(', ')}`);
-    }
-  }
-  if (config.ladderMinSpacingPct !== undefined && (config.ladderMinSpacingPct < 0.01 || config.ladderMinSpacingPct > 5.0)) {
-    errors.push('ladderMinSpacingPct must be between 0.01 and 5.0');
-  }
-
-  // Macro Regime validation
-  if (config.macroHysteresis !== undefined && (config.macroHysteresis < 0 || config.macroHysteresis > 20)) {
-    errors.push('macroHysteresis must be between 0 and 20');
-  }
-  if (config.macroDeclineThreshold !== undefined && config.macroAccumulationThreshold !== undefined
-    && config.macroDeclineThreshold >= config.macroAccumulationThreshold) {
-    errors.push('macroDeclineThreshold must be less than macroAccumulationThreshold');
-  }
-  if (config.macroAccumulationThreshold !== undefined && config.macroMarkupThreshold !== undefined
-    && config.macroAccumulationThreshold >= config.macroMarkupThreshold) {
-    errors.push('macroAccumulationThreshold must be less than macroMarkupThreshold');
-  }
-  if (config.macroUpdateIntervalMs !== undefined && (config.macroUpdateIntervalMs < 60000 || config.macroUpdateIntervalMs > 600000)) {
-    errors.push('macroUpdateIntervalMs must be between 60000 (1 min) and 600000 (10 min)');
-  }
-  const macroMultFields = [
-    'macroAccumulationSizeMult', 'macroAccumulationTpMult', 'macroAccumulationOffsetMult',
-    'macroMarkupSizeMult', 'macroMarkupTpMult', 'macroMarkupOffsetMult',
-    'macroDeclineSizeMult', 'macroDeclineTpMult', 'macroDeclineOffsetMult',
-  ];
-  for (const field of macroMultFields) {
-    if (field.endsWith('SizeMult') && config[field] === 0) continue;
-    if (config[field] !== undefined && (config[field] < 0.1 || config[field] > 3.0)) {
-      errors.push(`${field} must be between 0.1 and 3.0`);
-    }
-  }
-
-  for (const field of ['autoAggressivenessMinMult', 'autoAggressivenessMaxMult']) {
-    if (config[field] !== undefined && (config[field] < 0.1 || config[field] > 3.0)) {
-      errors.push(`${field} must be between 0.1 and 3.0`);
-    }
-  }
-  if (config.autoAggressivenessMinMult !== undefined && config.autoAggressivenessMaxMult !== undefined
-    && config.autoAggressivenessMinMult > config.autoAggressivenessMaxMult) {
-    errors.push('autoAggressivenessMinMult must not exceed autoAggressivenessMaxMult');
-  }
-  for (const field of ['autoAggressivenessGovernorStart', 'autoAggressivenessGovernorEnd']) {
-    if (config[field] !== undefined && (config[field] < 0 || config[field] > 1)) {
-      errors.push(`${field} must be between 0 and 1`);
-    }
-  }
-  if (config.autoAggressivenessGovernorStart !== undefined && config.autoAggressivenessGovernorEnd !== undefined
-    && config.autoAggressivenessGovernorStart >= config.autoAggressivenessGovernorEnd) {
-    errors.push('autoAggressivenessGovernorStart must be less than autoAggressivenessGovernorEnd');
-  }
-
-  // Risk Caps validation
-  if (config.maxAssetExposure !== undefined && config.maxAssetExposure !== 0 && (config.maxAssetExposure < 0.01 || config.maxAssetExposure > 10.0)) {
-    errors.push('maxAssetExposure must be 0 (uncapped) or between 0.01 and 10.0');
-  }
-  if (config.depositedCapital !== undefined && config.depositedCapital !== 0 && config.depositedCapital < 100) {
-    errors.push('depositedCapital must be 0 (auto-derive) or at least 100');
-  }
-  if (config.maxUsdcDeployed !== undefined) {
-    const err = validateMaxUsdcDeployed(config.maxUsdcDeployed);
-    if (err) errors.push(err);
-  }
-  if (config.maxDrawdownPercent !== undefined && (!(config.maxDrawdownPercent > 0) || config.maxDrawdownPercent > 100)) {
-    errors.push('maxDrawdownPercent must be greater than 0 and at most 100');
-  }
-  if (config.drawdownResetHours !== undefined && (config.drawdownResetHours < 0 || config.drawdownResetHours > 720)) {
-    errors.push('drawdownResetHours must be between 0 (disabled) and 720 (30 days)');
   }
 
   return errors.length > 0
     ? { valid: false, errors }
-    : { valid: true, errors: [], value: config };
+    : { valid: true, errors: [], value: /** @type {Partial<RegimeStrategyConfig>} */ (config) };
 };
 
 /**
@@ -361,23 +172,6 @@ const sanitizeRegimeConfig = (update) => {
     else droppedKeys.push(key);
   }
   return { value, droppedKeys };
-};
-
-// Cross-field regime pairs whose validity depends on each other (e.g. a TP
-// floor must stay below the TP ceiling). A partial update touching only one
-// half of a pair must still be checked against the *other* half's real
-// current value, or a lone `tpMinPercent` bump would be validated against
-// `undefined` instead of the fund's actual `tpMaxPercent`.
-const REGIME_CROSS_FIELD_PARTNERS = {
-  tpMinPercent: ['tpMaxPercent'],
-  tpMaxPercent: ['tpMinPercent'],
-  macroDeclineThreshold: ['macroAccumulationThreshold'],
-  macroAccumulationThreshold: ['macroDeclineThreshold', 'macroMarkupThreshold'],
-  macroMarkupThreshold: ['macroAccumulationThreshold'],
-  autoAggressivenessMinMult: ['autoAggressivenessMaxMult'],
-  autoAggressivenessMaxMult: ['autoAggressivenessMinMult'],
-  autoAggressivenessGovernorStart: ['autoAggressivenessGovernorEnd'],
-  autoAggressivenessGovernorEnd: ['autoAggressivenessGovernorStart'],
 };
 
 /**
@@ -408,12 +202,12 @@ const validateAndSanitizeRegimeConfig = (rawUpdate, currentConfig = {}) => {
   const { value, droppedKeys } = sanitizeRegimeConfig(rawUpdate);
 
   const validationSubset = { ...value };
-  for (const [key, partners] of Object.entries(REGIME_CROSS_FIELD_PARTNERS)) {
-    if (validationSubset[key] === undefined) continue;
-    for (const partner of partners) {
-      if (!Object.prototype.hasOwnProperty.call(validationSubset, partner) && currentConfig?.[partner] !== undefined) {
-        validationSubset[partner] = currentConfig[partner];
-      }
+  for (const [lowerKey, , upperKey] of REGIME_CROSS_FIELD_PARTNERS) {
+    if (Object.hasOwn(value, lowerKey) && !Object.hasOwn(value, upperKey) && currentConfig?.[upperKey] !== undefined) {
+      validationSubset[upperKey] = currentConfig[upperKey];
+    }
+    if (Object.hasOwn(value, upperKey) && !Object.hasOwn(value, lowerKey) && currentConfig?.[lowerKey] !== undefined) {
+      validationSubset[lowerKey] = currentConfig[lowerKey];
     }
   }
   const result = validateRegimeConfig(validationSubset);
