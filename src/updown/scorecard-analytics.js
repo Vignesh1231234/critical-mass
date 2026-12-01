@@ -97,15 +97,22 @@ const buildIndicatorTimeframeHeatmap = (
   timeframes = ALL_TFS,
 ) => {
   const predictionById = new Map(predictions.map(p => [p.id, p]));
+  /** @type {Map<string, string[]>} */
+  const timeframesByWindow = new Map();
+  for (const tf of timeframes) {
+    if (!timeframesByWindow.has(tf)) timeframesByWindow.set(tf, []);
+    timeframesByWindow.get(tf).push(tf);
+  }
   const heatmap = {};
   for (const ind of indicators) {
     heatmap[ind] = {};
     for (const tf of timeframes) heatmap[ind][tf] = { correct: 0, total: 0, accuracy: null };
   }
   for (const outcome of outcomes) {
+    const outcomeTimeframes = outcome.alignedIndicators ? timeframesByWindow.get(outcome.window) : timeframes;
+    if (!outcomeTimeframes) continue;
     for (const ind of indicators) {
-      for (const tf of timeframes) {
-        if (outcome.alignedIndicators && tf !== outcome.window) continue;
+      for (const tf of outcomeTimeframes) {
         let exact = outcome.indicatorTfResults?.[ind]?.[tf]?.correct;
         if (exact === undefined) {
           const prediction = predictionById.get(outcome.predictionId);
@@ -185,47 +192,75 @@ const buildIndicatorAccuracyOverTime = (outcomes) => {
 };
 
 /**
- * Build failure patterns for indicator combinations
+ * Count exact failing subsets and find their totals from the presence histogram.
+ * @template {number | bigint} Mask
  * @param {Array<Object>} outcomes
+ * @param {Mask} emptyMask
+ * @param {(index: number) => Mask} bitAt
+ * @param {(left: Mask, right: Mask) => Mask} union
+ * @param {(mask: Mask, subset: Mask) => boolean} contains
  * @returns {Array<Object>}
  */
-const buildFailurePatterns = (outcomes) => {
-  const comboFailures = {};
+const aggregateFailurePatterns = (outcomes, emptyMask, bitAt, union, contains) => {
+  const indicatorBits = [...INDICATORS].sort().map((indicator, index) => ({
+    indicator,
+    bit: bitAt(index),
+  }));
+  /** @type {Map<Mask, number>} */
+  const maskCounts = new Map();
+  /** @type {Map<Mask, number>} */
+  const failByMask = new Map();
   for (const o of outcomes) {
-    if (o.compositeCorrect !== false) continue;
-    const failedInds = [];
-    for (const ind of INDICATORS) {
-      const indResult = o.indicatorResults?.[ind];
-      if (indResult && indResult.predictions > 0 && indResult.correct === 0) {
-        failedInds.push(ind);
+    let presentMask = emptyMask;
+    let failMask = emptyMask;
+    let failedIndicators = 0;
+    for (const { indicator, bit } of indicatorBits) {
+      const result = o.indicatorResults?.[indicator];
+      if (!(result?.predictions > 0)) continue;
+      presentMask = union(presentMask, bit);
+      if (o.compositeCorrect === false && result.correct === 0) {
+        failMask = union(failMask, bit);
+        failedIndicators++;
       }
     }
-    if (failedInds.length < 2) continue;
-    const key = failedInds.sort().join('+');
-    if (!comboFailures[key]) comboFailures[key] = { indicators: failedInds, count: 0, total: 0 };
-    comboFailures[key].count++;
-  }
-  // Also count total occurrences where these indicators appeared together
-  for (const o of outcomes) {
-    for (const key of Object.keys(comboFailures)) {
-      const inds = comboFailures[key].indicators;
-      const allPresent = inds.every(ind => {
-        const indResult = o.indicatorResults?.[ind];
-        return indResult && indResult.predictions > 0;
-      });
-      if (allPresent) comboFailures[key].total++;
+    maskCounts.set(presentMask, (maskCounts.get(presentMask) ?? 0) + 1);
+    if (failedIndicators >= 2) {
+      failByMask.set(failMask, (failByMask.get(failMask) ?? 0) + 1);
     }
   }
-  return Object.values(comboFailures)
-    .filter(p => p.total >= 3)
-    .map(p => ({
-      indicators: p.indicators,
-      failures: p.count,
-      total: p.total,
-      failureRate: Math.round(p.count / p.total * 10000) / 100,
-    }))
-    .sort((a, b) => b.failureRate - a.failureRate)
-    .slice(0, 20);
+
+  const patterns = [];
+  // Map iteration preserves first occurrence order when failure rates tie.
+  for (const [failMask, failures] of failByMask) {
+    let total = 0;
+    for (const [presentMask, count] of maskCounts) {
+      if (contains(presentMask, failMask)) total += count;
+    }
+    if (total < 3) continue;
+    const indicators = indicatorBits.filter(({ bit }) => contains(failMask, bit))
+      .map(({ indicator }) => indicator);
+    patterns.push({
+      indicators,
+      failures,
+      total,
+      failureRate: Math.round(failures / total * 10000) / 100,
+    });
+  }
+  return patterns.sort((a, b) => b.failureRate - a.failureRate).slice(0, 20);
+};
+
+/** @param {Array<Object>} outcomes */
+const buildFailurePatterns = (outcomes) => {
+  if (INDICATORS.length > 30) {
+    return aggregateFailurePatterns(outcomes, 0n,
+      index => 1n << BigInt(index),
+      (left, right) => left | right,
+      (mask, subset) => (mask & subset) === subset);
+  }
+  return aggregateFailurePatterns(outcomes, 0,
+    index => 1 << index,
+    (left, right) => left | right,
+    (mask, subset) => (mask & subset) === subset);
 };
 
 /**

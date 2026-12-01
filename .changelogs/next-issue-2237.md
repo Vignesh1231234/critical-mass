@@ -1,0 +1,1 @@
+- Speed up the UpDown Scorecard Analysis by aggregating indicator failure patterns and skipping unrelated timeframes for aligned outcomes.

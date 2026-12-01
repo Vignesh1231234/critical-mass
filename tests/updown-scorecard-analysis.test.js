@@ -61,6 +61,60 @@ describe('shared outcome interpretation', () => {
     }
   })
 
+  it('counts exact failures and overlapping presence while retaining the order of tied rates', () => {
+    const miss = { predictions: 2, correct: 0 }
+    const hit = { predictions: 2, correct: 1 }
+    const absent = { predictions: 0, correct: 0 }
+    const rows = [
+      outcome('first-pair', { compositeCorrect: false, indicatorResults: { rsi: miss, macd: miss } }),
+      outcome('second-pair', { compositeCorrect: false, indicatorResults: { rsi: miss, bollinger: miss } }),
+      outcome('triple', { compositeCorrect: false, indicatorResults: { rsi: miss, macd: miss, bollinger: miss } }),
+      outcome('hit', { indicatorResults: { rsi: hit, macd: hit, bollinger: hit } }),
+      outcome('unscored', { compositeCorrect: null, indicatorResults: { rsi: miss, macd: miss, bollinger: miss } }),
+      outcome('rare-pair', { compositeCorrect: false, indicatorResults: { cci: miss, obv: miss } }),
+      outcome('rare-hit', { indicatorResults: { cci: hit, obv: hit } }),
+      outcome('single-failure', { compositeCorrect: false, indicatorResults: { cci: miss, obv: absent } }),
+    ]
+
+    assert.deepEqual(buildScorecardAnalysis(rows).failurePatterns, [
+      { indicators: ['bollinger', 'macd', 'rsi'], failures: 1, total: 3, failureRate: 33.33 },
+      { indicators: ['macd', 'rsi'], failures: 1, total: 4, failureRate: 25 },
+      { indicators: ['bollinger', 'rsi'], failures: 1, total: 4, failureRate: 25 },
+    ])
+  })
+
+  it('counts aligned heatmap outcomes only in their own catalog window', () => {
+    const rows = [
+      {
+        type: 'prediction',
+        id: 'scored',
+        timeframes: {
+          '1m': { scores: { rsi: 30 } },
+          '5m': { scores: { rsi: -30 } },
+          '15m': { scores: { rsi: 30 } },
+        },
+      },
+      outcome('scored', { indicatorTfResults: { rsi: { '5m': { correct: null } } } }),
+      outcome('scored', {
+        window: '1m',
+        alignedIndicators: true,
+        indicatorTfResults: { rsi: { '1m': { correct: false }, '5m': { correct: true } } },
+      }),
+      outcome('scored', { window: '15m', alignedIndicators: true, priceChangeBps: -100 }),
+      outcome('scored', {
+        window: 'contract',
+        alignedIndicators: true,
+        indicatorTfResults: { rsi: { '1m': { correct: true } } },
+      }),
+    ]
+
+    const { heatmap } = buildScorecardAnalysis(rows)
+    assert.deepEqual(heatmap.rsi['1m'], { correct: 1, total: 2, accuracy: 50 })
+    assert.deepEqual(heatmap.rsi['5m'], { correct: 0, total: 0, accuracy: null })
+    assert.deepEqual(heatmap.rsi['15m'], { correct: 1, total: 2, accuracy: 50 })
+    assert.deepEqual(heatmap.rsi['1w'], { correct: 0, total: 0, accuracy: null })
+  })
+
   it('preserves an empty response and the canonical catalog', () => {
     const analysis = buildScorecardAnalysis([])
     assert.equal(analysis.success, true)
