@@ -1,1 +1,0 @@
-- UpDown asks for confirmation before restarting the gateway and tells you when the restart request is accepted or fails.

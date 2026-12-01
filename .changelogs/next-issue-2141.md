@@ -1,1 +1,0 @@
-- UpDown charts announce their names and timeframes to screen readers, and the Scorecard Analysis heatmap supports table navigation with sample counts for each indicator and timeframe.

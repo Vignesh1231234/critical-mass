@@ -1,1 +1,0 @@
-- Sentinel now limits feed headlines and drops oversized article links to keep alerts, saved state, and AI requests small. Existing oversized alerts are repaired when loaded.

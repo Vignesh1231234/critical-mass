@@ -1,1 +1,0 @@
-- Take-profit edits and body roll-ups reject invalid inputs before contacting the engine. Take-profit edits now allow up to 60 seconds for the existing order to be cancelled and replaced.

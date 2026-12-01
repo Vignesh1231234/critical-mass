@@ -1,1 +1,0 @@
-- Make the Regime dashboard's available-capital adjustment keyboard accessible, with clearly named actions and focus restoration after closing.

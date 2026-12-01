@@ -1,1 +1,0 @@
-- Protect new backup archives and transaction logs, including migration copies, with owner-only permissions on POSIX hosts.

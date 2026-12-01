@@ -1,1 +1,0 @@
-- Preserve a fund's configured dry-run mode when broadcasting that it has reopened.

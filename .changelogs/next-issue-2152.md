@@ -1,1 +1,0 @@
-- The gateway now compresses and rotates its PM2 logs, keeping five archives per file. Native startup no longer downloads a log rotation module. On a dedicated native PM2 daemon, uninstall the old `pm2-logrotate` module before starting the upgraded gateway.

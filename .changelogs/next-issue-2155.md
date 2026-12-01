@@ -1,1 +1,0 @@
-- Apply Macro Regime, Long-Term Bias, reconciliation, and fill drift polling changes immediately when saving settings on a running fund.

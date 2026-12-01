@@ -1,1 +1,0 @@
-- The Systems page's Body Types cards and the Overview fund cards show their rotating 3D celestial bodies again. Each canvas starts when it first scrolls into view, renders only while visible in an active tab, and stays still when the OS asks for reduced motion.

@@ -1,1 +1,0 @@
-- Manual trade pairing suggestions can now be selected with the keyboard using an accessible button.

@@ -1,1 +1,0 @@
-- Restoring a backup reloads UpDown and its paper books while keeping any of those services that were stopped before the restore stopped.

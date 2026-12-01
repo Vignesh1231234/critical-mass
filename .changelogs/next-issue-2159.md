@@ -1,1 +1,0 @@
-- Removed the inactive Cancel Rate Limit setting from Order Execution and dropped obsolete regime settings from the example config. Existing configs still load and save.

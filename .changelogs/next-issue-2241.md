@@ -1,1 +1,0 @@
-- UpDown reuses indicators until completed candles or their scoring weights change, and saves each paper fill and its signal history in a single write.

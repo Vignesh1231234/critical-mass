@@ -1,1 +1,0 @@
-- Configure Long-Term Bias and Auto Aggressiveness for each fund and see the live Auto sizing multiplier and capital governor on the regime dashboard.
