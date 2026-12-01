@@ -42,9 +42,10 @@ const restQueueTiming = new AsyncLocalStorage();
  *   @param {string} productId - Product ID
  *   @returns {Promise<{baseIncrement: string, quoteIncrement: string, baseMinSize: string, quoteMinSize: string, price: number}>}
  *
- * placeMarketBuy(productId, quoteAmount) - Place market buy order
+ * placeMarketBuy(productId, quoteAmount, options) - Place market buy order
  *   @param {string} productId - Product ID
  *   @param {number} quoteAmount - Amount in quote currency to spend
+ *   @param {{clientOrderId?: string}} [options] - Client order id to send (random when omitted)
  *   @returns {Promise<{orderId: string, clientOrderId: string, success: boolean, errorMessage?: string}>}
  *
  * placeLimitSell(productId, baseAmount, price) - Place limit sell order

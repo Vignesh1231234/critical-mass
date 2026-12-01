@@ -385,11 +385,12 @@ const createCryptocomAdapter = (keysPath = null) => {
    * Place a market buy order using notional (quote amount)
    * @param {string} productId - Product ID
    * @param {number} quoteAmount - Amount in quote currency to spend
+   * @param {{clientOrderId?: string}} [options] - Client order id to send (random when omitted)
    * @returns {Promise<MarketBuyResult>} Order result
    */
-  adapter.placeMarketBuy = async (productId, quoteAmount) => {
+  adapter.placeMarketBuy = async (productId, quoteAmount, options = {}) => {
     const instrument = toCryptocomSymbol(productId);
-    const clientOrderId = crypto.randomUUID().replace(/-/g, '');
+    const clientOrderId = options.clientOrderId || crypto.randomUUID().replace(/-/g, '');
 
     // Get product details for quantity precision
     const details = await adapter.getProductDetails(productId);

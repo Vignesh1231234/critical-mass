@@ -97,6 +97,27 @@ afterEach(() => {
   if (keysPath && fs.existsSync(keysPath)) fs.unlinkSync(keysPath);
 });
 
+it('sends the supplied market-buy client order id and generates one when omitted', async () => {
+  const adapter = createCoinbaseAdapter(keysPath);
+  const sentIds = [];
+  global.fetch = async (url, options) => {
+    assert.equal(new URL(url).pathname, '/api/v3/brokerage/orders');
+    sentIds.push(JSON.parse(options.body).client_order_id);
+    return { ok: true, status: 200, json: async () => ({ success: true, order_id: 'buy-1' }) };
+  };
+
+  const suppliedId = '4a9948a3-ed57-4aa3-be38-f15fd5dd4266';
+  const supplied = await adapter.placeMarketBuy('BTC-USDC', 100, { clientOrderId: suppliedId });
+  const generated = await adapter.placeMarketBuy('BTC-USDC', 100);
+
+  assert.equal(supplied.success, true);
+  assert.equal(generated.success, true);
+  assert.equal(supplied.clientOrderId, suppliedId);
+  assert.match(generated.clientOrderId, /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
+  assert.notEqual(generated.clientOrderId, suppliedId);
+  assert.deepEqual(sentIds, [suppliedId, generated.clientOrderId]);
+});
+
 // ---------------------------------------------------------------------------
 // #199 — order-placement POSTs are not blind-retried on a network error
 // ---------------------------------------------------------------------------

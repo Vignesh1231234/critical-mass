@@ -361,8 +361,17 @@ const fundIntent = (scope, action, side, details = {}) =>
   scope?.exchange ? { exchange: scope.exchange, pair: scope.pair, action, side, ...details } : null;
 
 /**
- * Save the same client id the adapter sends, so a crash before the response
- * arrives still leaves an exchange lookup key. Use each adapter's native format.
+ * Generate a client id in the exchange's native format for a durable fund intent.
+ * @param {{exchange: string}|null} scope
+ */
+const createDcaClientOrderId = (scope) => {
+  if (!scope?.exchange) return undefined;
+  const uuid = randomUUID();
+  return scope.exchange === 'coinbase' ? uuid : uuid.replace(/-/g, '');
+};
+
+/**
+ * Place a limit sell with the same client id saved in its placement intent.
  * @param {ExchangeAdapter} adapter
  * @param {string} productId
  * @param {number} size
@@ -373,8 +382,7 @@ const fundIntent = (scope, action, side, details = {}) =>
  * @param {((placement: {orderId: string, clientOrderId?: string|null}) => void|Promise<void>)|null} [onAccepted]
  */
 const placeDcaLimitSell = (adapter, productId, size, price, scope, action, dcaSellCoverage, onAccepted = null) => {
-  const uuid = scope?.exchange ? randomUUID() : undefined;
-  const clientOrderId = scope?.exchange === 'coinbase' ? uuid : uuid?.replace(/-/g, '');
+  const clientOrderId = createDcaClientOrderId(scope);
   return placeWithUnknownReconcile(
     adapter,
     productId,
@@ -404,11 +412,14 @@ const executeDailyBuy = async (config, usdcAmount, adapter = null, scope = null,
   // the POST may have executed) is reconciled by client_order_id rather than
   // re-placed — re-placing an order that actually filled is the double-spend
   // this guards against (issue #226).
+  const clientOrderId = createDcaClientOrderId(scope);
   const buyResult = await placeWithUnknownReconcile(
     adapter,
     config.productId,
-    () => adapter.placeMarketBuy(config.productId, usdcAmount),
-    { intent: fundIntent(scope, 'dca_buy', 'buy', { sizeUsdc: usdcAmount }), onAccepted }
+    () => clientOrderId
+      ? adapter.placeMarketBuy(config.productId, usdcAmount, { clientOrderId })
+      : adapter.placeMarketBuy(config.productId, usdcAmount),
+    { intent: fundIntent(scope, 'dca_buy', 'buy', { sizeUsdc: usdcAmount, clientOrderId }), onAccepted }
   );
 
   if (!buyResult.success) {

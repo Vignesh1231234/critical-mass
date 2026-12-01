@@ -1,0 +1,1 @@
+- DCA market buys save their client order ID before submission so Adopt can find them on the exchange after a crash.

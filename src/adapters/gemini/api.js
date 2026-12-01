@@ -337,11 +337,12 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
    * Gemini doesn't have true market orders, so we use IOC limit at slightly above market
    * @param {string} productId - Product ID
    * @param {number} quoteAmount - Amount in quote currency to spend
+   * @param {{clientOrderId?: string}} [options] - Client order id to send (random when omitted)
    * @returns {Promise<MarketBuyResult>} Order result
    */
-  adapter.placeMarketBuy = async (productId, quoteAmount) => {
+  adapter.placeMarketBuy = async (productId, quoteAmount, options = {}) => {
     const symbol = toGeminiSymbol(productId);
-    const clientOrderId = crypto.randomUUID().replace(/-/g, '');
+    const clientOrderId = options.clientOrderId || crypto.randomUUID().replace(/-/g, '');
 
     // Fetch product details so amount/price honor the symbol's tick sizes.
     // Gemini rejects (InvalidQuantity/InvalidPrice) any value finer than the
