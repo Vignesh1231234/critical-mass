@@ -1207,16 +1207,6 @@ const createStartupRecovery = ({
         { orderId: order.orderId, clientOrderId: order.clientOrderId ?? null, size: order.size, price: order.price }
       );
     }
-    for (const { order, bodies } of plan.hold) {
-      // Not adopted: its executed tranche sold while no body owned it, and
-      // booking that through the body-TP path is unverified. Not cancelled:
-      // it is selling exactly what one of these bodies would sell.
-      for (const body of bodies) holdBodyTp(body, order.orderId, 'partially filled orphan');
-      logger.warn(
-        `⚠️ [${exchange}] Orphaned engine sell ${order.orderId.slice(0, 8)} on ${productId} is partially filled (${order.filledSize} of ${placedSizeOf(order)} ${baseCurrency} executed while no body owned it) and was sized for body ${bodyIds(bodies)} — not adopting or cancelling it, and no TP is placed for that body this run; manual review required`,
-        { orderId: order.orderId, clientOrderId: order.clientOrderId, filledSize: order.filledSize, size: order.size, price: order.price, heldBodyIds: bodies.map(b => b.id) }
-      );
-    }
     let adopted = 0;
     for (const { body, order } of plan.adopt) {
       await containOrphanAction(order, [body], () => {

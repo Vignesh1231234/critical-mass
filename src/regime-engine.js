@@ -3069,6 +3069,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
         + completedMergeTpOrders.pendingTimerCount,
       updateMetrics,
       ensureTakeProfitPlaced,
+      planBodyTp,
       refreshDrawdownGuard,
       getOrderExecutor: () => orderExecutor,
       resetCycle: () => resetCycle(),

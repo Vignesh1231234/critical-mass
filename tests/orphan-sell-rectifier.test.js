@@ -30,10 +30,10 @@ describe('planUntrackedSellRectification', () => {
     const result = plan([
       sell('buy', { side: 'BUY' }), sell('tracked'), sell('empty', { size: 0 }),
     ], [], { trackedOrderIds: new Set(['tracked']) });
-    assert.deepEqual(result, { adopt: [], cancel: [], hold: [], foreign: [], pending: [] });
+    assert.deepEqual(result, { adopt: [], cancel: [], foreign: [], pending: [] });
   });
 
-  it('classifies untagged and other funds\' sells as foreign; a partially filled tagged sell is held when its ORIGINAL size matches a body', () => {
+  it('classifies untagged and other funds\' sells as foreign; a partially filled tagged sell is adopted when its ORIGINAL size matches a body', () => {
     const result = plan([
       sell('untagged', { clientOrderId: crypto.randomUUID() }),
       sell('missing', { clientOrderId: undefined }),
@@ -41,8 +41,7 @@ describe('planUntrackedSellRectification', () => {
       sell('partial', { filledSize: 0.002, size: 0.008 }),
     ], [body('b1')]);
     assert.deepEqual(ids(result.foreign), ['untagged', 'missing', 'other-fund']);
-    assert.deepEqual(result.hold.map(h => [h.order.orderId, h.bodies.map(b => b.id)]), [['partial', ['b1']]]);
-    assert.deepEqual(result.adopt, [], 'a partial is never adopted');
+    assert.deepEqual(result.adopt.map(a => [a.order.orderId, a.body.id]), [['partial', 'b1']]);
     assert.deepEqual(result.cancel, []);
   });
 

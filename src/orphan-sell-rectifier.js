@@ -17,12 +17,15 @@
  *      TP for any body still without one. Each cancel carries the bodies the
  *      order's size matched (ambiguity, or a second orphan for one body), so
  *      the caller can hold their TPs if the cancel cannot be confirmed.
- *   3. Engine tag but already partially filled: when a body without a TP
- *      matches by the order's ORIGINAL size → HOLD (leave the order, place no
- *      second TP for those bodies). With no matching body → CANCEL the
- *      remainder (the executed part was never booked and stays unbooked).
- *      A partial is never adopted: its executed tranche sold while no body
- *      owned it.
+ *   3. Engine tag but already partially filled: matched by its ORIGINAL size
+ *      exactly like case 1 → ADOPT. The normal partial-sell path then books
+ *      the tranche that executed before adoption (it freezes the order, books
+ *      its trade-level fills once at the prorated cost and re-places a TP for
+ *      the remainder — proven against the real executor poll in
+ *      startup-orphan-partial-adoption.test.js). When a partial and an
+ *      unfilled orphan claim one body, the partial wins so its sale is booked.
+ *      With no matching body → CANCEL the remainder (the executed part was
+ *      never booked and stays unbooked).
  *   4. No engine tag (another fund, DCA, manual trades, the user, or an engine
  *      order placed before tagging existed) → LEAVE (info). Never touched.
  *
@@ -40,8 +43,7 @@ const { isEngineClientOrderId } = require('./engine-client-order-id');
  * @typedef {import('./types').OpenOrder} OpenOrder
  * @typedef {{order: OpenOrder, body: Object}} OrphanAdoption
  * @typedef {{order: OpenOrder, matchedBodies: Object[], partial: boolean}} OrphanCancel
- * @typedef {{order: OpenOrder, bodies: Object[]}} OrphanHold
- * @typedef {{adopt: OrphanAdoption[], cancel: OrphanCancel[], hold: OrphanHold[], foreign: OpenOrder[], pending: OpenOrder[]}} OrphanSellPlan
+ * @typedef {{adopt: OrphanAdoption[], cancel: OrphanCancel[], foreign: OpenOrder[], pending: OpenOrder[]}} OrphanSellPlan
  */
 
 /**
@@ -79,7 +81,7 @@ const planUntrackedSellRectification = ({
   priceIncrement, sellQtyAt, plannedTpPrice, isPendingPlacement = () => false,
 }) => {
   /** @type {OrphanSellPlan} */
-  const plan = { adopt: [], cancel: [], hold: [], foreign: [], pending: [] };
+  const plan = { adopt: [], cancel: [], foreign: [], pending: [] };
   const untracked = orders.filter(o => String(o.side || '').toUpperCase() === 'SELL'
     && !trackedOrderIds.has(o.orderId) && o.size > 0);
 
@@ -116,18 +118,14 @@ const planUntrackedSellRectification = ({
       if (sameQuantity(sellQty, size)) sized.push({ body, sizeDiff });
     }
     const matchedBodies = sized.map(m => m.body);
-    if (order.filledSize > 0) {
-      if (matchedBodies.length > 0) plan.hold.push({ order, bodies: matchedBodies });
-      else plan.cancel.push({ order, matchedBodies, partial: true });
-      continue;
-    }
+    const partial = order.filledSize > 0;
     let matches = sized;
     if (matches.length > 1) {
       const priced = matches.filter(m => priceDiff(m.body, order) <= priceTolerance);
       matches = priced.length === 1 ? priced : [];
     }
     if (matches.length !== 1) {
-      plan.cancel.push({ order, matchedBodies, partial: false });
+      plan.cancel.push({ order, matchedBodies, partial });
       continue;
     }
     const [{ body, sizeDiff }] = matches;
@@ -136,12 +134,13 @@ const planUntrackedSellRectification = ({
   }
 
   for (const [body, claimed] of claims) {
-    const ranked = [...claimed].sort((a, b) => (a.sizeDiff - b.sizeDiff)
+    const ranked = [...claimed].sort((a, b) => ((Number(b.order.filledSize) || 0) - (Number(a.order.filledSize) || 0))
+      || (a.sizeDiff - b.sizeDiff)
       || (priceDiff(body, a.order) - priceDiff(body, b.order))
       || String(a.order.createdTime || '').localeCompare(String(b.order.createdTime || ''))
       || String(a.order.orderId).localeCompare(String(b.order.orderId)));
     plan.adopt.push({ order: ranked[0].order, body });
-    for (const { order } of ranked.slice(1)) plan.cancel.push({ order, matchedBodies: [body], partial: false });
+    for (const { order } of ranked.slice(1)) plan.cancel.push({ order, matchedBodies: [body], partial: order.filledSize > 0 });
   }
   return plan;
 };

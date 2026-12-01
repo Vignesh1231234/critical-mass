@@ -302,19 +302,18 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.ok(has(lines, 'warn', '0.002 BTC executed'), JSON.stringify(lines.filter(l => l[0] === 'warn')));
   });
 
-  it('a partially filled tagged orphan sized for a body is neither adopted nor cancelled, and that body gets no second TP', async () => {
+  it('a partially filled tagged orphan sized for a body (by its original size) is adopted — the normal partial path books it', async () => {
     const { size, price } = await plannedTpFor(makeBody());
     const pair = nextPair();
     const orphan = sell(pair, { size: size - 0.001, originalSize: size, filledSize: 0.001, price, status: 'PARTIALLY_FILLED' });
-    const { eng, events, bodies, lines } = await startWith(pair, [makeBody()], { openOrders: () => [orphan] });
+    const { eng, events, bodies, restores } = await startWith(pair, [makeBody()], { openOrders: () => [orphan] });
 
     assert.deepEqual(events, [], 'not cancelled, and no TP placed beside it');
-    assert.equal(bodies[0].tpOrderId, null, 'not adopted');
-    assert.ok(has(lines, 'warn', `${orphan.orderId.slice(0, 8)}`));
-    assert.ok(has(lines, 'warn', 'partially filled'));
-
+    assert.equal(bodies[0].tpOrderId, orphan.orderId, 'adopted');
+    assert.equal(bodies[0].assetOnOrder, size, 'owned at the size it was placed for');
+    assert.deepEqual(restores.map(r => r.assetOnOrder), [size]);
     await eng._test.ensureTakeProfitPlaced();
-    assert.deepEqual(events, [], 'the TP safety net holds that body too, for the rest of this run');
+    assert.deepEqual(events, [], 'the body is covered');
   });
 
   it('an unresolved orphan cancel holds the TP of every body the orphan was sized for, until the next startup', async () => {
