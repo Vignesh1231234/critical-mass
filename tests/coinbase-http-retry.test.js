@@ -6,6 +6,8 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
+const { restQueueTiming } = require('../src/adapters/base-adapter');
+const { useVirtualClock } = require('./virtual-clock');
 const { createCoinbaseAdapter } = require('../src/adapters/coinbase/api');
 
 // GET-only 429/502/503/504 retry with backoff, Retry-After and per-attempt
@@ -39,14 +41,19 @@ const res = (status, body = {}, headers = {}) => ({
 });
 
 /** @param {any[]} responses */
-const setup = (responses) => {
+const setup = (responses, sleep = async (_ms) => {}) => {
   const calls = [];
   const sleeps = [];
   global.fetch = async (url, opts) => {
     calls.push({ url, opts });
-    return responses[Math.min(calls.length - 1, responses.length - 1)];
+    const response = responses[Math.min(calls.length - 1, responses.length - 1)];
+    if (response instanceof Error) throw response;
+    return response;
   };
-  const adapter = createCoinbaseAdapter(keysPath, { sleep: async (ms) => { sleeps.push(ms); }, random: () => 0 });
+  const adapter = createCoinbaseAdapter(keysPath, { sleep: async (ms) => {
+    sleeps.push(ms);
+    await sleep(ms);
+  }, random: () => 0 });
   return { adapter, calls, sleeps };
 };
 
@@ -89,5 +96,60 @@ describe('coinbase GET 429/5xx retry', () => {
       assert.equal(calls.length, 1);
       assert.equal(sleeps.length, 0);
     }
+  });
+});
+
+const fetchFailure = (code) =>
+  new TypeError('fetch failed', { cause: Object.assign(new Error('transport failure'), { code }) });
+
+describe('coinbase transport failures', () => {
+  for (const code of [
+    'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'ECONNREFUSED', 'EPIPE', 'EAI_AGAIN', 'ENETUNREACH',
+    'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+  ]) {
+    it(`retries GET when native fetch wraps ${code}`, async () => {
+      const { adapter, calls, sleeps } = setup([fetchFailure(code), res(200, { accounts: [] })]);
+      await getPrice(adapter);
+      assert.equal(calls.length, 2);
+      assert.deepEqual(sleeps, [1000]);
+    });
+  }
+
+  it('accounts for both transport and HTTP backoffs in health queue timing', async (t) => {
+    const clock = useVirtualClock(t);
+    const { adapter } = setup(
+      [fetchFailure('ECONNRESET'), res(429, {}, { 'retry-after': '2' }), res(200, { accounts: [] })],
+      (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    );
+    const timing = { queuedMs: 0 };
+    await clock.run(restQueueTiming.run(timing, () => getPrice(adapter)));
+    assert.equal(timing.queuedMs, 3000);
+  });
+
+  it('preserves the transport cause when GET retries are exhausted', async () => {
+    const failure = fetchFailure('ECONNRESET');
+    const { adapter, calls, sleeps } = setup([failure]);
+    await assert.rejects(() => getPrice(adapter), (err) => {
+      assert.equal(err.status, 'network');
+      assert.equal(err.endpoint, 'GET /api/v3/brokerage/accounts?limit=250');
+      assert.equal(err.cause, failure);
+      assert.match(err.message, /fetch failed: ECONNRESET: transport failure/);
+      return true;
+    });
+    assert.equal(calls.length, 4);
+    assert.deepEqual(sleeps, [1000, 2000, 4000]);
+  });
+
+  it('retains the dispatched client order id on a placement failure without retrying', async () => {
+    const { adapter, calls, sleeps } = setup([fetchFailure('ECONNRESET')]);
+    await assert.rejects(() => adapter.placeMarketBuy('BTC-USDC', 20), (err) => {
+      const { client_order_id: clientOrderId } = JSON.parse(calls[0].opts.body);
+      assert.ok(clientOrderId);
+      assert.equal(err.clientOrderId, clientOrderId);
+      assert.equal(err.status, 'unknown');
+      return true;
+    });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(sleeps, []);
   });
 });

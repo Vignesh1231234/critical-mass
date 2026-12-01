@@ -14,7 +14,7 @@
   "scripts/test.js": 1,
   "server.js": 10,
   "src/adapters/base-adapter.js": 14,
-  "src/adapters/coinbase/api.js": 29,
+  "src/adapters/coinbase/api.js": 28,
   "src/adapters/cryptocom/api.js": 32,
   "src/adapters/gemini/api.js": 32,
   "src/backtest-engine.js": 7,

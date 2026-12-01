@@ -306,3 +306,24 @@ describe('Crypto.com error translation', () => {
     await assert.rejects(() => adapter.getAccountBalance('BTC'), (err) => err.status === 404 && err.orderNotFound === true);
   });
 });
+
+describe('Crypto.com transport failures', () => {
+  it('preserves the fetch cause and endpoint for private and public requests', async () => {
+    const cause = Object.assign(new Error('connection timed out'), { code: 'UND_ERR_CONNECT_TIMEOUT' });
+    const failure = new TypeError('fetch failed', { cause });
+    global.fetch = async () => { throw failure; };
+
+    for (const [request, endpoint] of [
+      [() => adapter.getAccountBalance('USDT'), 'private/user-balance'],
+      [() => adapter.getCurrentPrice('BTC-USDT'), 'public/get-tickers'],
+    ]) {
+      await assert.rejects(request, (err) => {
+        assert.equal(err.status, 'network');
+        assert.equal(err.endpoint, endpoint);
+        assert.equal(err.cause, failure);
+        assert.match(err.message, /fetch failed: UND_ERR_CONNECT_TIMEOUT: connection timed out$/);
+        return true;
+      });
+    }
+  });
+});

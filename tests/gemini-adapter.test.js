@@ -682,3 +682,25 @@ describe('Gemini client-id array lookup', () => {
     });
   }
 });
+
+describe('Gemini transport failures', () => {
+  it('preserves the fetch cause and endpoint for private and public requests', async () => {
+    const cause = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+    const failure = new TypeError('fetch failed', { cause });
+    global.fetch = async () => { throw failure; };
+    const adapter = createGeminiAdapter(keysPath);
+
+    for (const [request, endpoint] of [
+      [() => adapter.getAccountBalance('USD'), 'POST /v1/balances'],
+      [() => adapter.getCurrentPrice('BTC-USD'), '/v1/pubticker/btcusd'],
+    ]) {
+      await assert.rejects(request, (err) => {
+        assert.equal(err.status, 'network');
+        assert.equal(err.endpoint, endpoint);
+        assert.equal(err.cause, failure);
+        assert.match(err.message, /fetch failed: read ECONNRESET$/);
+        return true;
+      });
+    }
+  });
+});

@@ -2,8 +2,8 @@
 const path = require('path');
 const crypto = require('crypto');
 const { getAuthHeaders } = require('./auth');
-const { createBaseAdapter, createAmbiguousPlacementError, isUsableOrderId, buildFill, createPriceUnavailableError } = require('../base-adapter');
-const { withAbortTimeout, createNetworkError } = require('../http');
+const { createBaseAdapter, createAmbiguousPlacementError, isUsableOrderId, buildFill, createPriceUnavailableError, awaitAndAccountQueuedTime } = require('../base-adapter');
+const { withAbortTimeout, createNetworkError, describeTransportError } = require('../http');
 const { incrementToDecimals, floorToIncrement, finiteFloat, sleep: defaultSleep } = require('../../shared-utils');
 const { createContextLogger } = require('../../logger');
 const { DATA_DIR } = require('../../paths');
@@ -32,6 +32,11 @@ const HTTP_RETRY_MAX = 2;
 const HTTP_RETRY_BASE_MS = 1000;
 const HTTP_RETRY_CEILING_MS = 10000;
 const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+const RETRYABLE_NETWORK_CODES = new Set([
+  'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EPIPE', 'EAI_AGAIN', 'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+]);
+const RETRYABLE_NETWORK_MESSAGE = /ETIMEDOUT|ECONNRESET|socket disconnected|TLS connection|network socket|timeout|aborted/;
 // Returned from the deadline-scoped request body to ask the attempt loop to retry.
 const HTTP_RETRY = Symbol('coinbase-http-retry');
 const CLIENT_ORDER_LOOKUP_MAX_PAGES = 64;
@@ -123,28 +128,11 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
   adapter.hasValidKeys = keyLoader.hasValidKeys;
   adapter.loadCredentials = keyLoader.loadCredentials;
 
-  /**
-   * Check if error is a transient network error that should be retried
-   * @param {Error} err - Error object
-   * @returns {boolean}
-   */
-  const isTransientNetworkError = (err) => {
-    const msg = err.message || '';
-    const code = err.code || '';
-    // Network errors that are transient and should be retried
-    return code === 'ETIMEDOUT' ||
-           code === 'ECONNRESET' ||
-           code === 'ECONNREFUSED' ||
-           code === 'ENOTFOUND' ||
-           code === 'EPIPE' ||
-           msg.includes('ETIMEDOUT') ||
-           msg.includes('ECONNRESET') ||
-           msg.includes('socket disconnected') ||
-           msg.includes('TLS connection') ||
-           msg.includes('network socket') ||
-           msg.includes('timeout') ||
-           msg.includes('aborted');
-  };
+  // Native fetch wraps socket and DNS failures in a TypeError whose cause
+  // carries the transport code. Also accept unwrapped errors and deadlines.
+  const isTransientNetworkError = (err) =>
+    [err, err?.cause].some((error) => RETRYABLE_NETWORK_CODES.has(error?.code)
+      || RETRYABLE_NETWORK_MESSAGE.test(error?.message ?? ''));
 
   /**
    * Whether this endpoint places a new order. A network error on one of these
@@ -189,7 +177,7 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
     let pendingDelayMs = 0;
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (pendingDelayMs > 0) {
-        await sleep(pendingDelayMs);
+        await awaitAndAccountQueuedTime(sleep(pendingDelayMs));
         pendingDelayMs = 0;
       }
       // Sign per attempt: the JWT expires after 120s, so a late retry must not
@@ -322,14 +310,14 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
           delayMs: delay,
           attempt: attempt + 1,
           retries,
-          error: lastError.message,
+          error: describeTransportError(lastError),
         });
         pendingDelayMs = delay;
         continue;
       }
 
       // Non-retryable error or out of retries
-      throw createNetworkError(`Coinbase API network error: ${lastError.message}`, `${method} ${apiPath}`);
+      throw createNetworkError(`Coinbase API network error: ${describeTransportError(lastError)}`, `${method} ${apiPath}`, lastError);
     }
   };
 
