@@ -91,6 +91,7 @@ it('macro updates expose one sustained fund advisory and emit it through the not
     assert.equal(events.length, 1);
     assert.equal(events[0].data.pair, 'BTC-USD');
     assert.equal(events[0].data.suggestedLevel, 'maximum');
+    assert.match(events[0].message, /Apply manually to switch presets\.$/);
     assert.equal(engine.getState().longTermBias.advisory.currentLevel, 'moderate');
     await engine.update(1);
     assert.equal(events.length, 1);
