@@ -207,7 +207,7 @@ const createOperatorActions = ({
     // cleared (or removed) that body's TP — an orphaned sell (2026-11-21).
     const placing = [source, target].find(b => tpPlacementInFlight?.has(b.id));
     if (placing) {
-      return { success: false, busy: true, message: `A TP placement for body ${placing.id.slice(-8)} is in flight — try again` };
+      return { success: false, message: `A TP placement for body ${placing.id.slice(-8)} is in flight — try again` };
     }
 
     // Check both orders for partial fills before merging
