@@ -31,6 +31,7 @@ const { buildPartialFillData, isBuyAlreadyCommitted, isUnsettledBuyRow } = requi
 const { restorePersistedCycleId, repairHistoricalFillAnnotations } = require('./regime-fill-annotations');
 const { planUntrackedSellRectification, placedSizeOf } = require('./orphan-sell-rectifier');
 const { DEFAULT_FEE_RATE_PER_SIDE } = require('../shared/fee-defaults.mjs');
+const { describePlacementIntents } = require('./placement-intent-storage');
 
 /**
  * @param {Object} deps
@@ -1107,6 +1108,17 @@ const createStartupRecovery = ({
     for (const body of (positionState.celestialBodies || [])) {
       if (body.tpOrderId) trackedSellIds.add(body.tpOrderId);
     }
+    // Orders a persisted placement intent may still own belong to the
+    // placement reconciler (it knows the intended body). An unreadable intent
+    // file could hide any of them, so then every tagged order waits.
+    const intents = describePlacementIntents(exchange, pair);
+    const intentsUnreadable = intents.some(i => i.id === 'unreadable-intent-file');
+    const intentByOrder = new Map();
+    for (const intent of intents) {
+      if (intent.clientOrderId) intentByOrder.set(intent.clientOrderId, intent);
+      if (intent.orderId) intentByOrder.set(intent.orderId, intent);
+    }
+    const intentFor = (order) => intentByOrder.get(order.clientOrderId) || intentByOrder.get(order.orderId);
     const plan = planUntrackedSellRectification({
       orders: exchangeOpenOrders,
       trackedOrderIds: trackedSellIds,
@@ -1116,7 +1128,16 @@ const createStartupRecovery = ({
       priceIncrement: getPriceIncrement(),
       sellQtyAt: adoptableTpSellQtyAt,
       plannedTpPrice: plannedBodyTpPrice,
+      isPendingPlacement: (order) => intentsUnreadable || !!intentFor(order),
     });
+
+    for (const order of plan.pending) {
+      const intent = intentFor(order);
+      logger.info(
+        `ℹ️ [${exchange}] Open sell ${order.orderId.slice(0, 8)} on ${productId} belongs to unresolved placement intent ${intent ? `${intent.id} (${intent.action ?? 'order'})` : '(intent file unreadable)'} — leaving it to placement reconciliation`,
+        { orderId: order.orderId, clientOrderId: order.clientOrderId, intentId: intent?.id ?? null }
+      );
+    }
 
     for (const order of plan.foreign) {
       logger.info(

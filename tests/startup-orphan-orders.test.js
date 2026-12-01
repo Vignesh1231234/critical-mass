@@ -31,6 +31,7 @@ websocketFeedModule.createWebSocketFeed = () => ({ connect: () => {}, disconnect
 
 const { createRegimeEngine } = require('../src/regime-engine');
 const { createEngineClientOrderId } = require('../src/engine-client-order-id');
+const { recordPlacementIntent, updatePlacementIntent, getBlockingPlacementIntents, describePlacementIntents } = require('../src/placement-intent-storage');
 
 const engines = [];
 after(async () => {
@@ -80,7 +81,7 @@ const nextPair = () => `__orphan_${process.pid}_${++pairSeq}__`;
  * exchange-side and executor-side action, in order, on `events`.
  */
 const DEFAULT_PRODUCT = { baseMinSize: '0.00001', baseIncrement: '0.00000001', quoteIncrement: '0.01' };
-const makeEngine = (pair, { openOrders = () => [], cancelOrder, getOrder, getOrderFills, productDetails = DEFAULT_PRODUCT } = {}) => {
+const makeEngine = (pair, { openOrders = () => [], cancelOrder, getOrder, getOrderFills, findOrderByClientOrderId, productDetails = DEFAULT_PRODUCT } = {}) => {
   const events = [];
   const restores = [];
   const eng = createRegimeEngine('coinbase', pair, { dryRun: false, productId: 'BTC-USDC' }, {});
@@ -96,8 +97,17 @@ const makeEngine = (pair, { openOrders = () => [], cancelOrder, getOrder, getOrd
       return cancelOrder ? cancelOrder(orderId) : { success: true };
     },
     loadCredentials: () => ({ apiKey: 'test', apiSecret: 'test' }),
+    ...(findOrderByClientOrderId ? { findOrderByClientOrderId } : {}),
   });
   eng._test.setOrderExecutor({
+    capabilities: { liveReconciliation: true },
+    adoptPlacement: (order, intent) => {
+      restores.push({ bodyId: intent.bodyId, tpOrderId: order.orderId, assetOnOrder: intent.size, tpPrice: intent.price });
+      return { tracked: true, message: 'adopted' };
+    },
+    getPendingOrdersList: () => [],
+    isBodyTpOrder: () => false,
+    isTrackedTpOrder: () => false,
     setPriceIncrement: () => {},
     getPendingCounts: () => ({ total: 0 }),
     getOrderPlacedAt: () => null,
@@ -111,6 +121,11 @@ const makeEngine = (pair, { openOrders = () => [], cancelOrder, getOrder, getOrd
     },
     cancelBodyTpOrder: async () => ({ cancelled: true, filled: false, filledSize: 0 }),
     placeBodyTpOrder: async (size, price, bodyId) => {
+      // The real executor refuses every placement while an intent blocks the fund.
+      if (getBlockingPlacementIntents('coinbase', pair).length > 0) {
+        events.push(['placementRefused', bodyId]);
+        return { success: false, pending: true, errorMessage: 'unresolved placement intent' };
+      }
       events.push(['placeBodyTpOrder', bodyId, size, price]);
       return { success: true, orderId: `tp-fresh-${events.length}` };
     },
@@ -321,5 +336,33 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.notEqual(bodies[0].tpOrderId, orphan.orderId, 'not adopted');
     assert.deepEqual(events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder']);
     assert.equal(events[1][2], 1, 'the body gets its own 1-unit TP');
+  });
+
+  it('leaves an orphan that belongs to an unresolved placement intent to the placement reconciler, which attaches it to its own body', async () => {
+    const twin = (id) => makeBody({ id, buyOrders: [{ orderId: `buy-${id}`, price: 90000, assetQty: 0.01, sizeUsdc: 900 }], sourceOrderIds: [`buy-${id}`] });
+    const { size, price } = await plannedTpFor(twin('probe-x'));
+    const pair = nextPair();
+    const orphan = sell(pair, { size, originalSize: size, price });
+    // A crash after dispatch: the intent names body X and the client id, and
+    // its process is gone (a foreign instance's dispatching row blocks).
+    const intent = recordPlacementIntent({ exchange: 'coinbase', pair, productId: 'BTC-USDC', action: 'body_tp', side: 'sell',
+      price, size, bodyId: 'body-x', clientOrderId: orphan.clientOrderId });
+    updatePlacementIntent('coinbase', pair, intent.id, { instanceId: 'crashed-process' });
+
+    const { eng, events, bodies, lines } = await startWith(pair, [twin('body-x'), twin('body-y')], {
+      openOrders: () => [orphan],
+      findOrderByClientOrderId: async (clientOrderId) => (clientOrderId === orphan.clientOrderId
+        ? { orderId: orphan.orderId, status: 'OPEN', filledSize: 0, price, size } : null),
+    });
+
+    assert.ok(!events.some(e => e[0] === 'cancelOrder'), 'never cancelled');
+    assert.deepEqual(bodies.map(b => b.tpOrderId), [null, null], 'adopted onto neither twin by size');
+    assert.ok(has(lines, 'info', `Open sell ${orphan.orderId.slice(0, 8)} on BTC-USDC belongs to unresolved placement intent ${intent.id}`));
+
+    await eng._test.reconcilePendingPlacements();
+    const live = eng._getPositionState().celestialBodies;
+    assert.equal(live.find(b => b.id === 'body-x').tpOrderId, orphan.orderId, 'the reconciler attaches it to the intent\'s body');
+    assert.equal(live.find(b => b.id === 'body-y').tpOrderId, null);
+    assert.deepEqual(describePlacementIntents('coinbase', pair), [], 'intent resolved');
   });
 });

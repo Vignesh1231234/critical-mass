@@ -30,7 +30,7 @@ describe('planUntrackedSellRectification', () => {
     const result = plan([
       sell('buy', { side: 'BUY' }), sell('tracked'), sell('empty', { size: 0 }),
     ], [], { trackedOrderIds: new Set(['tracked']) });
-    assert.deepEqual(result, { adopt: [], cancel: [], partiallyFilled: [], foreign: [] });
+    assert.deepEqual(result, { adopt: [], cancel: [], partiallyFilled: [], foreign: [], pending: [] });
   });
 
   it('classifies untagged and other funds\' sells as foreign, partially filled tagged sells as partial', () => {
@@ -98,5 +98,15 @@ describe('planUntrackedSellRectification', () => {
       sellQtyAt: (b, price) => { seen.push([b.id, price]); return 0.01; },
     });
     assert.deepEqual(seen, [['b1', 123]]);
+  });
+
+  it('a tagged order a placement intent may own is pending — neither adopted nor cancelled; untagged stays foreign', () => {
+    const result = plan([sell('intent-owned'), sell('untagged', { clientOrderId: 'x' })], [body('b1')], {
+      isPendingPlacement: () => true,
+    });
+    assert.deepEqual(ids(result.pending), ['intent-owned']);
+    assert.deepEqual(ids(result.foreign), ['untagged']);
+    assert.deepEqual(result.adopt, []);
+    assert.deepEqual(result.cancel, []);
   });
 });

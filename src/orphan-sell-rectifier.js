@@ -20,6 +20,10 @@
  *   4. No engine tag (another fund, DCA, manual trades, the user, or an engine
  *      order placed before tagging existed) → LEAVE (info). Never touched.
  *
+ * Before any of that, a tagged order that belongs to a persisted placement
+ * intent (a dispatch whose outcome was never recorded) is PENDING: the
+ * placement reconciler owns it, and knows the exact body it was placed for.
+ *
  * Pure: the caller supplies the sizing and pricing callbacks and performs the
  * exchange calls and state changes.
  */
@@ -29,7 +33,7 @@ const { isEngineClientOrderId } = require('./engine-client-order-id');
 /**
  * @typedef {import('./types').OpenOrder} OpenOrder
  * @typedef {{order: OpenOrder, body: Object}} OrphanAdoption
- * @typedef {{adopt: OrphanAdoption[], cancel: OpenOrder[], partiallyFilled: OpenOrder[], foreign: OpenOrder[]}} OrphanSellPlan
+ * @typedef {{adopt: OrphanAdoption[], cancel: OpenOrder[], partiallyFilled: OpenOrder[], foreign: OpenOrder[], pending: OpenOrder[]}} OrphanSellPlan
  */
 
 /**
@@ -59,14 +63,15 @@ const sameQuantity = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), M
  * @param {number} args.priceIncrement - Product price increment (price tolerance)
  * @param {(body: Object, price: number) => number|null} args.sellQtyAt - Quantity the engine would submit for the body's TP at `price` (after the executor's and adapter's rounding), or null when the body would not be given a TP there
  * @param {(body: Object) => number|null} args.plannedTpPrice - Price the body's TP would be placed at now, or null
+ * @param {(order: OpenOrder) => boolean} [args.isPendingPlacement] - Whether the order belongs to an unresolved placement intent
  * @returns {OrphanSellPlan}
  */
 const planUntrackedSellRectification = ({
   orders, trackedOrderIds, bodies, exchange, pair,
-  priceIncrement, sellQtyAt, plannedTpPrice,
+  priceIncrement, sellQtyAt, plannedTpPrice, isPendingPlacement = () => false,
 }) => {
   /** @type {OrphanSellPlan} */
-  const plan = { adopt: [], cancel: [], partiallyFilled: [], foreign: [] };
+  const plan = { adopt: [], cancel: [], partiallyFilled: [], foreign: [], pending: [] };
   const untracked = orders.filter(o => String(o.side || '').toUpperCase() === 'SELL'
     && !trackedOrderIds.has(o.orderId) && o.size > 0);
 
@@ -88,6 +93,10 @@ const planUntrackedSellRectification = ({
   for (const order of untracked) {
     if (!isEngineClientOrderId(order.clientOrderId, exchange, pair)) {
       plan.foreign.push(order);
+      continue;
+    }
+    if (isPendingPlacement(order)) {
+      plan.pending.push(order);
       continue;
     }
     if (order.filledSize > 0) {
