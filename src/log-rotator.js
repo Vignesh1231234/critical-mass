@@ -1,5 +1,5 @@
 // @ts-check
-const { constants: fsConstants, createWriteStream } = require('node:fs');
+const { createWriteStream } = require('node:fs');
 const { open, readdir, rename, rm, stat } = require('node:fs/promises');
 const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
@@ -80,7 +80,7 @@ async function rotate(file, source, size, stamp, retain, archives, shutdown) {
       await pipeline(
         source.createReadStream({ autoClose: false, start: copied, end: size - 1 }),
         createGzip({ level }),
-        createWriteStream(temporary, { flags: fsConstants.O_WRONLY | fsConstants.O_APPEND }),
+        createWriteStream(temporary, { flags: 'a' }),
         { signal },
       );
       copied = size;
