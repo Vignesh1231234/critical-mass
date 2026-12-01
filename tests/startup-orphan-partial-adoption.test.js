@@ -106,12 +106,11 @@ const makeExchange = () => {
   return { orders, methods, fill };
 };
 
-describe('startup adopts a partially filled orphan; the real executor poll books it (review round 2)', () => {
-  it('books the pre-adoption tranche exactly once at the prorated cost, keeps the remainder, then completes the body', async (t) => {
+const runScenario = async (t, { preIngested }) => {
     const fetchCalls = [];
     t.mock.method(global, 'fetch', async (url) => { fetchCalls.push(String(url)); throw new Error('network disabled in test'); });
 
-    const pair = `__orphan_partial_${process.pid}__`;
+    const pair = `__orphan_partial_${process.pid}_${preIngested ? 'pre' : 'fresh'}__`;
     const exchange = makeExchange();
     const shared = getAdapter('coinbase');
     for (const [name, impl] of Object.entries(exchange.methods)) {
@@ -145,6 +144,16 @@ describe('startup adopts a partially filled orphan; the real executor poll books
     });
     exchange.fill('orphan-partial', 0.0025);
     exchange.fill('orphan-partial', 0.0015);
+    if (preIngested) {
+      // The trade rows reached the ledger before startup (e.g. a drift sweep
+      // while the order was unowned): booking takes planSellBooking's replay
+      // branch instead of booking freshly ingested rows.
+      for (const row of await exchange.methods.getOrderFills('orphan-partial')) eng.getFillLedger().ingestFill(row);
+    }
+    const ledger = eng.getFillLedger();
+    const buyConsumption = () => ledger.getFillsForOrder('buy-partial-1')[0].consumedBy || {};
+    const heldOpenCost = () => ledger.getDerivedRealizedPnL().heldOpenBuyCostBasis;
+    near(heldOpenCost(), 900, 'the whole buy is open before any sale', CENT);
 
     assert.equal((await eng.start()).success, true);
     const live = () => eng._getPositionState().celestialBodies.find(b => b.id === body.id);
@@ -157,7 +166,6 @@ describe('startup adopts a partially filled orphan; the real executor poll books
     await exec.checkPendingOrderFills();
     await flush(() => live()?.tpOrderId?.startsWith('placed-'), 'the re-placed remainder TP');
 
-    const ledger = eng.getFillLedger();
     const orphanRows = ledger.getFillsForOrder('orphan-partial');
     near(orphanRows.reduce((s, r) => s + Number(r.size), 0), 0.004, 'pre-adoption tranche booked');
     assert.equal(orphanRows.length, 2, 'each trade ingested once');
@@ -166,6 +174,11 @@ describe('startup adopts a partially filled orphan; the real executor poll books
     const expectedPnl = 0.004 * tpPrice - 360;
     near(eng._getPositionState().realizedPnL, expectedPnl, 'realized = proceeds − prorated cost', CENT);
     assert.equal(exchange.orders.get('orphan-partial').status, 'CANCELLED', 'remainder frozen');
+    // Per-sell annotations are written to every row of the order and read once.
+    assert.equal(new Set(orphanRows.map(r => r.bodyPnl)).size, 1, 'one bodyPnl value on every row of the order');
+    near(orphanRows[0].bodyPnl, expectedPnl, 'bodyPnl = proceeds − prorated cost', CENT);
+    near(buyConsumption()['orphan-partial'], 0.004, 'the buy records what this sell consumed');
+    near(heldOpenCost(), 540, 'heldOpenBuyCostBasis after the partial', CENT);
 
     // A second poll books nothing more.
     await exec.checkPendingOrderFills();
@@ -184,6 +197,17 @@ describe('startup adopts a partially filled orphan; the real executor poll books
     const remainderPnl = remainderTp.size * remainderTp.price - 540 * (remainderTp.size / 0.006);
     near(eng._getPositionState().realizedPnL, expectedPnl + remainderPnl, 'both sales booked once each', 2 * CENT);
     near(eng._getPositionState().realizedAssetPnL, 0.006 - remainderTp.size, 'the remainder TP\'s planned holdback is kept as reserves');
+    near(buyConsumption()[remainderTp.orderId], 0.006, 'the closing sale consumes the rest (sold + holdback)');
+    near(heldOpenCost(), 0, 'nothing of the buy is open once the body completes', CENT);
     assert.deepEqual(fetchCalls, [], 'no network');
+};
+
+describe('startup adopts a partially filled orphan; the real executor poll books it (review round 2)', () => {
+  it('books the pre-adoption tranche exactly once at the prorated cost, keeps the remainder, then completes the body', async (t) => {
+    await runScenario(t, { preIngested: false });
+  });
+
+  it('books it the same way when the orphan\'s trade rows were already in the ledger before startup (replay branch)', async (t) => {
+    await runScenario(t, { preIngested: true });
   });
 });
