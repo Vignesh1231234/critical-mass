@@ -14,9 +14,15 @@
  *      the order's price is taken; otherwise the order is not adopted. A body
  *      adopts at most one order — the closest — and the rest are cancelled.
  *   2. Engine tag, no adopting body → CANCEL. Startup then places the right
- *      TP for any body still without one.
- *   3. Engine tag but already partially filled → LEAVE (warn). Cancelling it
- *      would strand a sale no body books.
+ *      TP for any body still without one. Each cancel carries the bodies the
+ *      order's size matched (ambiguity, or a second orphan for one body), so
+ *      the caller can hold their TPs if the cancel cannot be confirmed.
+ *   3. Engine tag but already partially filled: when a body without a TP
+ *      matches by the order's ORIGINAL size → HOLD (leave the order, place no
+ *      second TP for those bodies). With no matching body → CANCEL the
+ *      remainder (the executed part was never booked and stays unbooked).
+ *      A partial is never adopted: its executed tranche sold while no body
+ *      owned it.
  *   4. No engine tag (another fund, DCA, manual trades, the user, or an engine
  *      order placed before tagging existed) → LEAVE (info). Never touched.
  *
@@ -33,7 +39,9 @@ const { isEngineClientOrderId } = require('./engine-client-order-id');
 /**
  * @typedef {import('./types').OpenOrder} OpenOrder
  * @typedef {{order: OpenOrder, body: Object}} OrphanAdoption
- * @typedef {{adopt: OrphanAdoption[], cancel: OpenOrder[], partiallyFilled: OpenOrder[], foreign: OpenOrder[], pending: OpenOrder[]}} OrphanSellPlan
+ * @typedef {{order: OpenOrder, matchedBodies: Object[], partial: boolean}} OrphanCancel
+ * @typedef {{order: OpenOrder, bodies: Object[]}} OrphanHold
+ * @typedef {{adopt: OrphanAdoption[], cancel: OrphanCancel[], hold: OrphanHold[], foreign: OpenOrder[], pending: OpenOrder[]}} OrphanSellPlan
  */
 
 /**
@@ -71,7 +79,7 @@ const planUntrackedSellRectification = ({
   priceIncrement, sellQtyAt, plannedTpPrice, isPendingPlacement = () => false,
 }) => {
   /** @type {OrphanSellPlan} */
-  const plan = { adopt: [], cancel: [], partiallyFilled: [], foreign: [], pending: [] };
+  const plan = { adopt: [], cancel: [], hold: [], foreign: [], pending: [] };
   const untracked = orders.filter(o => String(o.side || '').toUpperCase() === 'SELL'
     && !trackedOrderIds.has(o.orderId) && o.size > 0);
 
@@ -99,24 +107,27 @@ const planUntrackedSellRectification = ({
       plan.pending.push(order);
       continue;
     }
-    if (order.filledSize > 0) {
-      plan.partiallyFilled.push(order);
-      continue;
-    }
     const size = placedSizeOf(order);
-    let matches = [];
+    const sized = [];
     for (const body of openBodies) {
       const sellQty = sellQtyAt(body, order.price);
       if (sellQty == null) continue;
       const sizeDiff = Math.abs(sellQty - size);
-      if (sameQuantity(sellQty, size)) matches.push({ body, sizeDiff });
+      if (sameQuantity(sellQty, size)) sized.push({ body, sizeDiff });
     }
+    const matchedBodies = sized.map(m => m.body);
+    if (order.filledSize > 0) {
+      if (matchedBodies.length > 0) plan.hold.push({ order, bodies: matchedBodies });
+      else plan.cancel.push({ order, matchedBodies, partial: true });
+      continue;
+    }
+    let matches = sized;
     if (matches.length > 1) {
       const priced = matches.filter(m => priceDiff(m.body, order) <= priceTolerance);
       matches = priced.length === 1 ? priced : [];
     }
     if (matches.length !== 1) {
-      plan.cancel.push(order);
+      plan.cancel.push({ order, matchedBodies, partial: false });
       continue;
     }
     const [{ body, sizeDiff }] = matches;
@@ -130,7 +141,7 @@ const planUntrackedSellRectification = ({
       || String(a.order.createdTime || '').localeCompare(String(b.order.createdTime || ''))
       || String(a.order.orderId).localeCompare(String(b.order.orderId)));
     plan.adopt.push({ order: ranked[0].order, body });
-    for (const { order } of ranked.slice(1)) plan.cancel.push(order);
+    for (const { order } of ranked.slice(1)) plan.cancel.push({ order, matchedBodies: [body], partial: false });
   }
   return plan;
 };

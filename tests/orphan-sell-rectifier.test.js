@@ -23,17 +23,17 @@ const plan = (orders, bodies, over = {}) => planUntrackedSellRectification({
   priceIncrement: 0.01,
   sellQtyAt: () => 0.01, plannedTpPrice: () => null, ...over,
 });
-const ids = (orders) => orders.map(o => o.orderId);
+const ids = (orders) => orders.map(o => (o.order ?? o).orderId);
 
 describe('planUntrackedSellRectification', () => {
   it('ignores buys, tracked sells and empty sells', () => {
     const result = plan([
       sell('buy', { side: 'BUY' }), sell('tracked'), sell('empty', { size: 0 }),
     ], [], { trackedOrderIds: new Set(['tracked']) });
-    assert.deepEqual(result, { adopt: [], cancel: [], partiallyFilled: [], foreign: [], pending: [] });
+    assert.deepEqual(result, { adopt: [], cancel: [], hold: [], foreign: [], pending: [] });
   });
 
-  it('classifies untagged and other funds\' sells as foreign, partially filled tagged sells as partial', () => {
+  it('classifies untagged and other funds\' sells as foreign; a partially filled tagged sell is held when its ORIGINAL size matches a body', () => {
     const result = plan([
       sell('untagged', { clientOrderId: crypto.randomUUID() }),
       sell('missing', { clientOrderId: undefined }),
@@ -41,9 +41,21 @@ describe('planUntrackedSellRectification', () => {
       sell('partial', { filledSize: 0.002, size: 0.008 }),
     ], [body('b1')]);
     assert.deepEqual(ids(result.foreign), ['untagged', 'missing', 'other-fund']);
-    assert.deepEqual(ids(result.partiallyFilled), ['partial']);
-    assert.deepEqual(result.adopt, []);
+    assert.deepEqual(result.hold.map(h => [h.order.orderId, h.bodies.map(b => b.id)]), [['partial', ['b1']]]);
+    assert.deepEqual(result.adopt, [], 'a partial is never adopted');
     assert.deepEqual(result.cancel, []);
+  });
+
+  it('a partially filled tagged sell no body matches is cancelled (remainder), flagged partial', () => {
+    const result = plan([sell('partial', { filledSize: 0.002, size: 0.008 })], [body('b1')], { sellQtyAt: () => 0.02 });
+    assert.deepEqual(result.cancel.map(c => [c.order.orderId, c.partial, c.matchedBodies.length]), [['partial', true, 0]]);
+  });
+
+  it('every cancel names the bodies the order\'s size matched, so an unresolved cancel can hold them', () => {
+    const ambiguous = plan([sell('o1')], [body('b1'), body('b2')]);
+    assert.deepEqual(ambiguous.cancel.map(c => c.matchedBodies.map(b => b.id)), [['b1', 'b2']]);
+    const second = plan([sell('o1', { createdTime: '1' }), sell('o2', { createdTime: '2' })], [body('b1')]);
+    assert.deepEqual(second.cancel.map(c => [c.order.orderId, c.matchedBodies.map(b => b.id)]), [['o2', ['b1']]]);
   });
 
   it('requires the exact submitted size (float noise only), and only bodies without a TP that hold asset', () => {

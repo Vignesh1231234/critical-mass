@@ -81,25 +81,39 @@ const nextPair = () => `__orphan_${process.pid}_${++pairSeq}__`;
  * exchange-side and executor-side action, in order, on `events`.
  */
 const DEFAULT_PRODUCT = { baseMinSize: '0.00001', baseIncrement: '0.00000001', quoteIncrement: '0.01' };
-const makeEngine = (pair, { openOrders = () => [], cancelOrder, getOrder, getOrderFills, findOrderByClientOrderId, productDetails = DEFAULT_PRODUCT } = {}) => {
+const makeEngine = (pair, { openOrders = () => [], cancelOrder, getOrder, getOrderFills, findOrderByClientOrderId, safeCancelOrder, productDetails = DEFAULT_PRODUCT } = {}) => {
   const events = [];
   const restores = [];
+  const cancelled = new Set();
   const eng = createRegimeEngine('coinbase', pair, { dryRun: false, productId: 'BTC-USDC' }, {});
-  eng._test.setAdapter({
+  const adapter = {
     getProductDetails: async () => productDetails,
     getCurrentPrice: async () => 92000,
     getOpenOrders: async () => openOrders(),
     getAccountBalance: async () => ({ available: 0, hold: 0 }),
-    getOrder: getOrder || (async () => ({ status: 'OPEN', filledSize: 0 })),
+    getOrder: getOrder || (async (orderId) => ({ status: cancelled.has(orderId) ? 'CANCELLED' : 'OPEN', filledSize: 0 })),
     getOrderFills: getOrderFills || (async () => []),
     cancelOrder: async (orderId) => {
       events.push(['cancelOrder', orderId]);
-      return cancelOrder ? cancelOrder(orderId) : { success: true };
+      const result = cancelOrder ? await cancelOrder(orderId) : { success: true };
+      if (result.success) cancelled.add(orderId);
+      return result;
     },
     loadCredentials: () => ({ apiKey: 'test', apiSecret: 'test' }),
     ...(findOrderByClientOrderId ? { findOrderByClientOrderId } : {}),
-  });
+  };
+  eng._test.setAdapter(adapter);
   eng._test.setOrderExecutor({
+    // Same contract as the executor's safeCancelOrder (cancel, then read the
+    // order to a terminal verdict), without its real-time poll delays.
+    safeCancelOrder: safeCancelOrder || (async (orderId) => {
+      const ack = await adapter.cancelOrder(orderId);
+      const status = await adapter.getOrder(orderId);
+      if (status?.status === 'FILLED') return { cancelled: false, filled: true, filledSize: status.filledSize };
+      if (status?.status === 'CANCELLED') return { cancelled: true, filled: false, filledSize: status.filledSize || 0 };
+      void ack;
+      return { cancelled: false, filled: false, filledSize: 0 };
+    }),
     capabilities: { liveReconciliation: true },
     adoptPlacement: (order, intent) => {
       restores.push({ bodyId: intent.bodyId, tpOrderId: order.orderId, assetOnOrder: intent.size, tpPrice: intent.price });
@@ -274,14 +288,85 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.ok(!lines.some(([level, line]) => level === 'warn' && line.includes('was not placed by this fund')), 'info, not a warning');
   });
 
-  it('leaves a partially filled tagged orphan alone and warns, naming it', async () => {
+  it('cancels the remainder of a partially filled tagged orphan no body matches, warning with the executed quantity', async () => {
     const pair = nextPair();
     const orphan = sell(pair, { size: 0.003, originalSize: 0.005, filledSize: 0.002, status: 'PARTIALLY_FILLED' });
-    const { events, lines } = await startWith(pair, [], { openOrders: () => [orphan] });
+    const { events, lines } = await startWith(pair, [makeBody()], {
+      openOrders: () => [orphan],
+      getOrder: async () => ({ status: 'CANCELLED', filledSize: 0.002 }),
+    });
 
-    assert.deepEqual(events, [], 'a partially filled orphan is never cancelled');
-    assert.ok(has(lines, 'warn', orphan.orderId.slice(0, 8)));
+    assert.deepEqual(events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder'], 'remainder cancelled, then the body gets its own TP');
+    assert.equal(events[0][1], orphan.orderId);
+    assert.ok(has(lines, 'warn', `${orphan.orderId.slice(0, 8)}`));
+    assert.ok(has(lines, 'warn', '0.002 BTC executed'), JSON.stringify(lines.filter(l => l[0] === 'warn')));
+  });
+
+  it('a partially filled tagged orphan sized for a body is neither adopted nor cancelled, and that body gets no second TP', async () => {
+    const { size, price } = await plannedTpFor(makeBody());
+    const pair = nextPair();
+    const orphan = sell(pair, { size: size - 0.001, originalSize: size, filledSize: 0.001, price, status: 'PARTIALLY_FILLED' });
+    const { eng, events, bodies, lines } = await startWith(pair, [makeBody()], { openOrders: () => [orphan] });
+
+    assert.deepEqual(events, [], 'not cancelled, and no TP placed beside it');
+    assert.equal(bodies[0].tpOrderId, null, 'not adopted');
+    assert.ok(has(lines, 'warn', `${orphan.orderId.slice(0, 8)}`));
     assert.ok(has(lines, 'warn', 'partially filled'));
+
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(events, [], 'the TP safety net holds that body too, for the rest of this run');
+  });
+
+  it('an unresolved orphan cancel holds the TP of every body the orphan was sized for, until the next startup', async () => {
+    const twin = (id) => makeBody({ id, buyOrders: [{ orderId: `buy-${id}`, price: 90000, assetQty: 0.01, sizeUsdc: 900 }], sourceOrderIds: [`buy-${id}`] });
+    const { size, price } = await plannedTpFor(twin('probe-twin'));
+    const pair = nextPair();
+    // Two identical bodies make the match ambiguous, so the orphan is cancelled.
+    const orphan = sell(pair, { size, originalSize: size, price });
+    let cancelWorks = false;
+    const opts = {
+      openOrders: () => [orphan],
+      cancelOrder: async () => ({ success: cancelWorks }),
+    };
+    const first = await startWith(pair, [twin('twin-a'), twin('twin-b')], opts);
+    assert.deepEqual(first.events, [['cancelOrder', orphan.orderId]], 'no replacement TP beside an orphan that may still be live');
+    assert.ok(has(first.lines, 'warn', `Failed to cancel orphaned engine order ${orphan.orderId.slice(0, 8)}`));
+    await first.eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(first.events, [['cancelOrder', orphan.orderId]], 'the safety net holds them as well');
+    await first.eng.stop();
+
+    cancelWorks = true;
+    const second = await startWith(pair, [twin('twin-a'), twin('twin-b')], opts);
+    assert.deepEqual(second.events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder', 'placeBodyTpOrder'], 'once cancelled, both bodies get TPs');
+  });
+
+  it('a fill discovered while cancelling an orphan is reported with the executed quantity', async () => {
+    const pair = nextPair();
+    const orphan = sell(pair, { size: 0.004, originalSize: 0.004 });
+    const { lines } = await startWith(pair, [], {
+      openOrders: () => [orphan],
+      safeCancelOrder: async () => ({ cancelled: false, filled: true, filledSize: 0.004 }),
+    });
+    assert.ok(has(lines, 'warn', `${orphan.orderId.slice(0, 8)}`));
+    assert.ok(has(lines, 'warn', '0.004 BTC executed'), JSON.stringify(lines.filter(l => l[0] === 'warn')));
+  });
+
+  it('a failing orphan cancel or adoption never fails the fund\'s start, and the other orphans are still handled', async () => {
+    const pair = nextPair();
+    const boom = sell(pair, { orderId: 'aaaaaaaa-boom' });
+    const fine = sell(pair, { orderId: 'bbbbbbbb-fine' });
+    const seen = [];
+    const { lines } = await startWith(pair, [], {
+      openOrders: () => [boom, fine],
+      safeCancelOrder: async (orderId) => {
+        seen.push(orderId);
+        if (orderId === boom.orderId) throw new Error('exchange exploded');
+        return { cancelled: true, filled: false, filledSize: 0 };
+      },
+    });
+    assert.deepEqual(seen, [boom.orderId, fine.orderId]);
+    assert.ok(has(lines, 'warn', 'exchange exploded'));
+    assert.ok(has(lines, 'info', `Cancelled orphaned engine order ${fine.orderId.slice(0, 8)}`));
   });
 
   it('keeps an orphan whose cancel failed and retries it on the next startup', async () => {
@@ -291,8 +376,7 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     const opts = {
       openOrders: () => [orphan],
       cancelOrder: async () => ({ success: cancelWorks }),
-      getOrder: async () => ({ status: 'OPEN', filledSize: 0 }),
-    };
+      };
     const first = await startWith(pair, [], opts);
     assert.deepEqual(first.events, [['cancelOrder', orphan.orderId]]);
     assert.ok(has(first.lines, 'warn', `Failed to cancel orphaned engine order ${orphan.orderId.slice(0, 8)}`));
@@ -304,15 +388,15 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.ok(has(second.lines, 'info', `Cancelled orphaned engine order ${orphan.orderId.slice(0, 8)}`));
   });
 
-  it('adopts only the closest of two orphans sized for the same body and cancels the other', async () => {
+  it('adopts only one of two orphans sized for the same body (the earlier) and cancels the other', async () => {
     const { size, price } = await plannedTpFor(makeBody());
     const pair = nextPair();
-    const exact = sell(pair, { size, originalSize: size, price, orderId: 'orphan-exact' });
-    const offByOne = sell(pair, { size: size + 0.00000001, originalSize: size + 0.00000001, price, orderId: 'orphan-off-by-one' });
-    const { events, bodies } = await startWith(pair, [makeBody()], { openOrders: () => [offByOne, exact] });
+    const first = sell(pair, { size, originalSize: size, price, orderId: 'orphan-first', createdTime: '2026-11-21T07:53:41Z' });
+    const second = sell(pair, { size, originalSize: size, price, orderId: 'orphan-second', createdTime: '2026-11-21T07:54:41Z' });
+    const { events, bodies } = await startWith(pair, [makeBody()], { openOrders: () => [second, first] });
 
-    assert.equal(bodies[0].tpOrderId, 'orphan-exact');
-    assert.deepEqual(events, [['cancelOrder', 'orphan-off-by-one']]);
+    assert.equal(bodies[0].tpOrderId, 'orphan-first');
+    assert.deepEqual(events, [['cancelOrder', 'orphan-second']]);
   });
 
   it('does not adopt an orphan sized for a different quantity than the body now holds', async () => {

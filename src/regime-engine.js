@@ -651,6 +651,9 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   const recentlyProcessedSellFills = createTtlStore(FILL_DEDUP_TTL_MS); // Dedup guard: prevents sell orders from being processed twice across WS/reconcile/polling
   const recentlyProcessedBuyFills = createTtlStore(FILL_DEDUP_TTL_MS); // Dedup guard: prevents buy orders from being processed twice across WS/polling (would duplicate the body at full size)
   const tpPlacementInFlight = new Set(); // Dedup guard: prevents concurrent placeBodyTp calls for the same body
+  // Bodies whose TP startup holds back for this run (an orphan sized for them
+  // may still be live); filled by startup recovery, read by the TP loop.
+  const startupTpHolds = new Map();
 
   // Transition-only logging guards (#187). These states persist across many
   // updateMetrics cycles (a body lacking a TP, a sub-min "dust" body waiting to
@@ -2042,7 +2045,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     exchange, baseCurrency, isDryRun, config, logger,
     positionState, fillLedger, regimeDetector, positionSizer,
     getMacroRegime: () => macroRegime,
-    tpPlacementInFlight, dustWaitLoggedQty,
+    tpPlacementInFlight, dustWaitLoggedQty, tpHolds: startupTpHolds,
     getAdapter: () => adapter,
     getOrderExecutor: () => orderExecutor,
     getMarketState: () => marketState,
@@ -2579,7 +2582,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     lookupOrNull, restoredEntryStaleMs, calculateDynamicTpPercent,
     handleOrderFill, knownTpCancelExecution, bookTpCancelExecution, catchUpTerminalEntry,
     cancelBodyTpForReplace, placeBodyTp, placeTakeProfitOrder,
-    planBodyTp, sizeBodyTpAt, linkBodyBuysToTp,
+    planBodyTp, sizeBodyTpAt, linkBodyBuysToTp, startupTpHolds,
     recoverUnbookedOwnedEntryTranches, sealLegacyClosure,
     loadLiveState, saveLiveState, refreshRealizedFromCyclePairs,
     syncActiveCycleIdAfterRecalc, resyncLiveCycleCountersAfterRecalc,

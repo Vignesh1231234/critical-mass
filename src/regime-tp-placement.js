@@ -47,6 +47,9 @@ const createTpPlacement = ({
   positionState, fillLedger, regimeDetector, getMacroRegime, positionSizer,
   // Placement guard and log throttle owned by the engine
   tpPlacementInFlight, dustWaitLoggedQty,
+  // bodyId -> hold: startup found an orphan sized for the body that may still
+  // be live; the body-TP loop below places none for it this run.
+  tpHolds = new Map(),
   getAdapter, getOrderExecutor, getMarketState, getPriceIncrement, getProductDetails,
   lookupOrNull,
   // Live fill pipeline
@@ -436,6 +439,7 @@ const createTpPlacement = ({
         // a body removed meanwhile (merged away, closed) is never given a TP.
         if (options.yieldWhile?.()) return;
         if (!(positionState.celestialBodies || []).includes(body)) continue;
+        if (tpHolds.has(body.id)) continue;
         if (!body.tpOrderId) {
           await placeBodyTp(body);
         }

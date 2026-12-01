@@ -46,6 +46,10 @@ const make = (overrides = {}, { adapter: adapterOver = {}, executor: executorOve
     removeBodyTracking: log('removeBodyTracking'),
     restorePendingOrder: () => {},
     restoreBodyTpOrder: () => {},
+    safeCancelOrder: async (orderId) => {
+      const ack = await adapter.cancelOrder(orderId);
+      return { cancelled: !!ack.success, filled: false, filledSize: 0 };
+    },
     ...executorOver,
   };
   const deps = {
@@ -242,3 +246,40 @@ describe('restore-to-startup recovery-buy ownership (#1893)', () => {
     fs.rmSync(path.join(JUNK_DIR, 'pending-corrective-buys.json'));
   });
 });
+
+describe('orphan rectification never fails the fund\'s start (review round 1, M3)', () => {
+  it('a throwing rectification pass is logged, startup completes, and TP-less bodies are held while one of this fund\'s sells is untracked', async () => {
+    const { createEngineClientOrderId } = require('../src/engine-client-order-id');
+    const warnings = [];
+    const orphan = {
+      orderId: 'orphan-throw-1', side: 'SELL', status: 'OPEN', size: 0.5, originalSize: 0.5, price: 200, filledSize: 0,
+      clientOrderId: createEngineClientOrderId('coinbase', TEST_PAIR),
+    };
+    const { api, calls, positionState } = make({
+      logger: { ...noopLogger, warn: (m) => warnings.push(m) },
+      sizeBodyTpAt: () => { throw new Error('sizing exploded'); },
+      loadLiveState: () => {
+        positionState.celestialBodies = [{ id: 'body-eeeeeeee', tier: 'ASTEROID', assetQty: 0.01, costBasis: 1, avgPrice: 100, tpOrderId: null, buyOrders: [] }];
+        return true;
+      },
+    }, { adapter: { getOpenOrders: async () => [orphan] } });
+
+    assert.equal(await api.restoreAll(), null, 'startup completes');
+    assert.ok(warnings.some(w => w.includes('Orphaned-order rectification failed: sizing exploded')), warnings.join('\n'));
+    assert.ok(!calls.includes('placeBodyTp'), 'no possibly-second TP beside an orphan nobody could classify');
+    assert.ok(calls.includes('saveLiveState'));
+  });
+
+  it('with no untracked sell of this fund, a failing pass holds nothing', async () => {
+    const { api, calls, positionState } = make({
+      planBodyTp: () => { throw new Error('never reached'); },
+      loadLiveState: () => {
+        positionState.celestialBodies = [{ id: 'body-ffffffff', tier: 'ASTEROID', assetQty: 0.01, costBasis: 1, avgPrice: 100, tpOrderId: null, buyOrders: [] }];
+        return true;
+      },
+    });
+    await api.restoreAll();
+    assert.ok(calls.includes('placeBodyTp'));
+  });
+});
+
