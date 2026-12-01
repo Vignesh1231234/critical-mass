@@ -1285,6 +1285,104 @@ describe('Manual Trade Import', () => {
   // -----------------------------------------------------------------------
   // Terminal recovery attempts and their continuation (issue #1034)
   // -----------------------------------------------------------------------
+  describe('checking a pending take-profit', () => {
+    const buyOrderId = 'manual-buy';
+    const sellOrderId = 'body-tp';
+    let importer;
+    let adapter;
+    let trade;
+
+    beforeEach(async () => {
+      adapter = createFakeAdapter({ fillsByOrder: {
+        [buyOrderId]: [makeFill({ tradeId: 'manual-buy-fill', size: 0.005 })],
+      } });
+      importer = createImporter({ adapter, injectBody: async () => ({ tpPlaced: true }) });
+      const imported = await importer.importBuy({ buyOrderId, createBody: true });
+      assert.equal(imported.success, true);
+      trade = imported.trade;
+      assert.equal(trade.status, STATUS.TP_PENDING);
+    });
+
+    const check = () => importer.checkPendingBuy({ tradeId: trade.id });
+
+    const ingestSell = (orderId, tradeId, size, price, tradeTime) => {
+      fillLedger.ingestFill({ orderId, tradeId, side: 'sell', size, price, netFee: 0, tradeTime },
+        null, { skipPersist: true, cycleId: null });
+    };
+
+    it('reports the live body and its resting order after acquiring the buy lock', async () => {
+      const { saveFundRegimeState } = require('../src/regime-state-store');
+      saveFundRegimeState(EXCHANGE, PAIR, {
+        position: { celestialBodies: [{ id: 'merged-body', sourceOrderIds: [buyOrderId], tpOrderId: sellOrderId, tpPrice: 110000 }] },
+      });
+      let pending;
+      await store.withBuyLock(buyOrderId, async () => {
+        pending = check();
+        await sleepTick();
+        assert.equal(store.getById(trade.id).lastCheck, undefined);
+      });
+      const result = await pending;
+
+      assert.equal(result.success, true);
+      assert.equal(result.trade.status, STATUS.TP_PENDING);
+      assert.match(result.message, /Body merged-body is active \(TP pending\).*body-tp.*110000/);
+      assert.equal(readManualTradesFile().trades[0].lastCheck.message, result.message);
+      assert.deepEqual(adapter.calls.getOrder, []);
+    });
+
+    for (const linkage of ['consumedBy', 'sellOrderId']) {
+      it(`completes a retired body's trade from the booked sell linked through ${linkage}`, async () => {
+        const bookedBodyId = linkage === 'consumedBy' ? 'merged-body' : trade.bodyId;
+        fillLedger.annotateFillsByOrderId(buyOrderId, linkage === 'consumedBy'
+          ? { consumedBy: { [sellOrderId]: 0.005 } }
+          : { sellOrderId });
+        ingestSell(sellOrderId, 'sell-later', 0.003, 120000, '2026-09-02T12:01:00Z');
+        ingestSell(sellOrderId, 'sell-earlier', 0.001, 100000, '2026-09-02T12:00:00Z');
+        fillLedger.commitSellBooking(sellOrderId, { bodyId: bookedBodyId, isBodyOwned: true, bodyPnl: 60 }, { soldSize: 0.004 });
+        fillLedger.persist();
+
+        const [result, concurrent] = await Promise.all([check(), check()]);
+        assert.equal(result.success, true);
+        assert.equal(result.completed, true);
+        assert.match(result.message, /closed by take-profit sell body-tp/);
+        assert.deepEqual(concurrent, result);
+        assert.equal(result.trade.status, STATUS.COMPLETED);
+        assert.equal(result.trade.sellOrderId, sellOrderId);
+        assert.equal(result.trade.sellPrice, 115000);
+        assert.equal(result.trade.sellSize, 0.004);
+        assert.equal(result.trade.sellQuoteAmount, 460);
+        assert.equal(result.trade.sellTimestamp, Date.parse('2026-09-02T12:01:00Z'));
+        assert.deepEqual(result.trade.sellFillTradeIds, ['sell-earlier', 'sell-later']);
+        assert.equal(result.trade.lastCheck.message, result.message);
+        assert.deepEqual(readManualTradesFile().trades[0], result.trade);
+        assert.deepEqual(adapter.calls.getOrder, []);
+        assert.deepEqual(adapter.calls.getOrderFills, [buyOrderId]);
+      });
+    }
+
+    it('reports missing body evidence, including when linked sells are only attributed or partially booked', async () => {
+      const assertMissing = async () => {
+        const result = await check();
+        assert.equal(result.success, true);
+        assert.equal(result.completed, undefined);
+        assert.equal(result.trade.status, STATUS.TP_PENDING);
+        assert.equal(result.trade.sellOrderId, null);
+        assert.equal(result.message, `Body ${trade.bodyId} not found in active position or fill ledger`);
+        assert.equal(readManualTradesFile().trades[0].lastCheck.message, result.message);
+      };
+      await assertMissing();
+
+      ingestSell(sellOrderId, 'partial-sell', 0.001, 110000, '2026-09-02T12:00:00Z');
+      fillLedger.annotateFillsByOrderId(buyOrderId, { sellOrderId });
+      fillLedger.annotateFillsByOrderId(sellOrderId, { bodyId: trade.bodyId, isBodyOwned: true });
+      await assertMissing();
+
+      fillLedger.commitSellBooking(sellOrderId, { bodyId: trade.bodyId, isBodyOwned: true, bodyPnl: 10, partialFill: true }, { soldSize: 0.001 });
+      fillLedger.annotateFillsByOrderId(buyOrderId, { consumedBy: { [sellOrderId]: 0.001 } });
+      await assertMissing();
+    });
+  });
+
   describe('recovery after a terminal buy (#1034)', () => {
     const sellFills = [makeFill({ tradeId: 'rec-sell-1', side: 'sell', price: 100000, size: 0.003 })];
     const tick = () => new Promise((r) => setImmediate(r));
