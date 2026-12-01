@@ -20,6 +20,8 @@ const createBuyBooking = ({
   recentlyProcessedBuyFills, pendingMergeTpOrders, completeMergeSnapshot,
   getAdapter, getOrderExecutor, getPriceIncrement, lookupOrNull, saveLiveState,
   handleOrderFill, cancelBodyTpForReplace, placeBodyTp, placeBodyTpWithRetry, calculateDynamicTpPercent,
+  // The orphan gate (src/orphan-gate.js): a candidate body is never a merge target.
+  orphanGate = { blocks: () => false },
 }) => {
   /**
    * Drop a terminal order from the persisted pending-entry / ladder lists.
@@ -396,7 +398,7 @@ const createBuyBooking = ({
         );
         if (Math.abs(sellQty - body.assetOnOrder) > 0.00000001) {
           logger.warn(`⚠️ [${exchange}] Stale TP detected for body ${body.id.slice(-8)}: onOrder=${body.assetOnOrder}, expected=${sellQty} — cancelling for re-place`);
-          if (await cancelBodyTpForReplace(body, 'Post-merge stale-size') === 'cancelled') {
+          if (!orphanGate.blocks(body.id) && await cancelBodyTpForReplace(body, 'Post-merge stale-size') === 'cancelled') {
             await placeBodyTp(body);
           }
         }
@@ -466,8 +468,10 @@ const createBuyBooking = ({
     // Calculate candidate TP price for merge proximity check
     const candidateTpPrice = roundPrice(summary.avgPrice * (1 + calculateDynamicTpPercent() / 100), getPriceIncrement());
 
-    // Find merge target among existing celestial bodies
-    const bodies = positionState.celestialBodies || [];
+    // Find merge target among existing celestial bodies. A body a gated
+    // orphan may be selling is never one: the merge cancels its TP and the
+    // gate forbids the re-place.
+    const bodies = (positionState.celestialBodies || []).filter(b => !orphanGate.blocks(b.id));
     const mergeTarget = celestialHierarchy.findMergeTarget(
       bodies, newBuy, {
         maxUsdcDeployed: config.maxUsdcDeployed,

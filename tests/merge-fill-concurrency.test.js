@@ -1178,3 +1178,380 @@ describe('#718 merge-snapshot complete fill during a roll-up cancel', () => {
     assert.ok(Math.abs(derived.heldOpenBuyCostBasis - bodyCost) < 0.01, 'held cost matches the bodies');
   });
 });
+
+// ---------------------------------------------------------------------------
+// ensureTakeProfitPlaced — the TP safety net yields to in-flight mutations
+// ---------------------------------------------------------------------------
+
+// Incident 2026-11-21 (Coinbase BTC-USDC): a roll-up cancelled the source
+// body's TP and cleared its tpOrderId, and while the merge awaited the target
+// leg the metrics tick's safety net saw a body with no TP and placed one. The
+// merge then removed the source body, leaving that TP owned by no body.
+describe('ensureTakeProfitPlaced — yields while a merge, reconcile or fill is mutating the position', () => {
+  const placedFor = [];
+  const recordingExecutor = (over = {}) => ({
+    placeBodyTpOrder: async (_qty, _price, bodyId) => {
+      placedFor.push(bodyId);
+      return { success: true, orderId: `tp-race-${placedFor.length}` };
+    },
+    ...over,
+  });
+  beforeEach(() => { placedFor.length = 0; });
+
+  it('places no TP for the roll-up source while the merge holds its lock, and only the merged body gets one', async () => {
+    const targetCancel = deferred();
+    const targetCancelStarted = deferred();
+    const eng = makeEngine({
+      bodies: [makeBody('race-src', 50000, 0.01, 'tp-race-src'), makeBody('race-tgt', 51000, 0.02, 'tp-race-tgt')],
+      executor: recordingExecutor({
+        cancelBodyTpOrder: async (bodyId) => {
+          if (bodyId === 'race-tgt') {
+            targetCancelStarted.resolve();
+            await targetCancel.promise;
+          }
+          return { cancelled: true, filled: false, filledSize: 0 };
+        },
+      }),
+    });
+
+    const merge = eng.manualMergeBody('race-src', { targetId: 'race-tgt' });
+    await targetCancelStarted.promise;
+    const src = eng._getPositionState().celestialBodies.find(b => b.id === 'race-src');
+    assert.equal(src.tpOrderId, null, 'the source TP is already cancelled — the incident window');
+
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(placedFor, [], 'the safety net must not place a TP while the merge is in progress');
+
+    targetCancel.resolve();
+    const result = await merge;
+    assert.equal(result.success, true, result.message);
+    assert.deepEqual(placedFor, ['race-tgt'], 'the merge re-places the merged body\'s TP inside its lock');
+
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(placedFor, ['race-tgt'], 'nothing is left without a TP');
+  });
+
+  for (const [label, set] of [
+    ['merge', (eng, v) => eng._test.setMergeInProgress(v)],
+    ['reconcile', (eng, v) => eng._test.setReconcileInProgress(v)],
+    ['fill', (eng, v) => eng._test.setFillInProgress(v ? 1 : 0)],
+  ]) {
+    it(`skips while a ${label} is in progress and places the missing TP on the next tick after it ends`, async () => {
+      const eng = makeEngine({
+        bodies: [makeBody(`no-tp-${label}`, 50000, 0.01, null)],
+        executor: recordingExecutor(),
+      });
+      set(eng, true);
+      await eng._test.ensureTakeProfitPlaced();
+      assert.deepEqual(placedFor, [], `no TP placement while the ${label} is in progress`);
+
+      set(eng, false);
+      await eng._test.ensureTakeProfitPlaced();
+      assert.deepEqual(placedFor, [`no-tp-${label}`]);
+    });
+  }
+});
+
+// The entry guard alone is not enough: the safety net's pass awaits each body's
+// placement, and a merge can start inside one of those awaits.
+describe('TP safety net and roll-ups across awaits (review round 1)', () => {
+  const placedFor = [];
+  beforeEach(() => { placedFor.length = 0; });
+
+  /** Executor whose TP placement for `heldBody` waits on a gate. */
+  const gatedExecutor = (heldBody, gate, started, over = {}) => ({
+    placeBodyTpOrder: async (_qty, _price, bodyId) => {
+      if (bodyId === heldBody) {
+        started.resolve();
+        await gate.promise;
+      }
+      placedFor.push(bodyId);
+      return { success: true, orderId: `tp-await-${bodyId}-${placedFor.length}` };
+    },
+    ...over,
+  });
+
+  it('a merge that starts while the pass awaits body A, and is still running when A returns, gets no TP for its source', async () => {
+    const gateA = deferred();
+    const startedA = deferred();
+    const targetCancel = deferred();
+    const targetCancelStarted = deferred();
+    const eng = makeEngine({
+      bodies: [makeBody('await-a', 49000, 0.01, null), makeBody('await-src', 50000, 0.01, 'tp-await-src'), makeBody('await-tgt', 51000, 0.02, 'tp-await-tgt')],
+      executor: gatedExecutor('await-a', gateA, startedA, {
+        cancelBodyTpOrder: async (bodyId) => {
+          if (bodyId === 'await-tgt') {
+            targetCancelStarted.resolve();
+            await targetCancel.promise;
+          }
+          return { cancelled: true, filled: false, filledSize: 0 };
+        },
+      }),
+    });
+
+    const pass = eng._test.ensureTakeProfitPlaced();
+    await startedA.promise;
+    const merge = eng.manualMergeBody('await-src', { targetId: 'await-tgt' });
+    await targetCancelStarted.promise; // the source TP is cancelled, tpOrderId cleared
+
+    gateA.resolve();
+    await pass;
+    assert.deepEqual(placedFor, ['await-a'], 'the pass stops once a merge is mutating the position');
+
+    targetCancel.resolve();
+    assert.equal((await merge).success, true);
+    assert.deepEqual(placedFor, ['await-a', 'await-tgt'], 'only the merged body gets a TP');
+  });
+
+  it('a body the merge removed while the pass awaited another body is skipped, not given a TP', async () => {
+    const gateA = deferred();
+    const startedA = deferred();
+    const eng = makeEngine({
+      bodies: [makeBody('gone-a', 49000, 0.01, null), makeBody('gone-src', 50000, 0.01, null), makeBody('gone-tgt', 51000, 0.02, 'tp-gone-tgt')],
+      executor: gatedExecutor('gone-a', gateA, startedA),
+    });
+
+    const pass = eng._test.ensureTakeProfitPlaced();
+    await startedA.promise;
+    const merge = await eng.manualMergeBody('gone-src', { targetId: 'gone-tgt' });
+    assert.equal(merge.success, true, merge.message);
+    assert.deepEqual(placedFor, ['gone-tgt'], 'the merge placed the merged TP');
+
+    gateA.resolve();
+    await pass;
+    assert.deepEqual(placedFor, ['gone-tgt', 'gone-a'], 'the removed source is never given a TP');
+  });
+
+  it('a roll-up is refused while a TP placement for its source or target is in flight', async () => {
+    for (const held of ['busy-src', 'busy-tgt']) {
+      placedFor.length = 0;
+      const gate = deferred();
+      const started = deferred();
+      const src = makeBody('busy-src', 50000, 0.01, held === 'busy-src' ? null : 'tp-busy-src');
+      const tgt = makeBody('busy-tgt', 51000, 0.02, held === 'busy-tgt' ? null : 'tp-busy-tgt');
+      const eng = makeEngine({ bodies: [src, tgt], executor: gatedExecutor(held, gate, started) });
+
+      const pass = eng._test.ensureTakeProfitPlaced();
+      await started.promise;
+      const result = await eng.manualMergeBody('busy-src', { targetId: 'busy-tgt' });
+      assert.equal(result.success, false, `${held}: merge must be refused`);
+      assert.match(result.message, /TP placement .*in flight/);
+      assert.equal(eng._getPositionState().celestialBodies.length, 2, 'nothing merged');
+
+      gate.resolve();
+      await pass;
+      assert.deepEqual(placedFor, [held]);
+    }
+  });
+});
+
+describe('TP safety net — long deferral warning (review round 1, M5)', () => {
+  it('warns once the safety net has been deferred by a mutation for 10 minutes, rate-limited, and resets when it runs again', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+    const warnings = [];
+    const originalWarn = console.warn;
+    console.warn = (line) => warnings.push(String(line));
+    try {
+      const eng = makeEngine({ bodies: [makeBody('deferred', 50000, 0.01, null)] });
+      eng._test.setReconcileInProgress(true);
+      const tick = async (advanceMs) => { t.mock.timers.tick(advanceMs); await eng._test.ensureTakeProfitPlaced(); };
+      const deferralWarnings = () => warnings.filter(w => w.includes('TP safety net deferred'));
+
+      await tick(0);
+      await tick(9 * 60_000);
+      assert.equal(deferralWarnings().length, 0, 'under 10 minutes: no warning');
+      await tick(60_000);
+      assert.equal(deferralWarnings().length, 1, 'at 10 minutes: one warning');
+      assert.match(deferralWarnings()[0], /reconcile/);
+      await tick(60_000);
+      await tick(5 * 60_000);
+      assert.equal(deferralWarnings().length, 1, 'rate-limited');
+      await tick(4 * 60_000);
+      assert.equal(deferralWarnings().length, 2, 'repeats every 10 minutes while still deferred');
+
+      eng._test.setReconcileInProgress(false);
+      await tick(60_000); // runs (places the TP), which resets the clock
+      eng._test.setReconcileInProgress(true);
+      eng._getPositionState().celestialBodies[0].tpOrderId = null;
+      await tick(60_000);
+      await tick(9 * 60_000);
+      assert.equal(deferralWarnings().length, 2, 'a fresh deferral starts its own 10 minutes');
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+});
+
+// The orphan gate (review round 5): an entry blocks only its candidate
+// bodies — no TP placement, no TP cancel-for-replace, no merge or reprice for
+// them — and every other body in the fund runs normally. A zero-candidate
+// entry blocks nothing. Candidate bodies that already have a TP keep it.
+describe('the orphan gate blocks only its candidate bodies (review round 5, item 1)', () => {
+  const gate = (eng, matchedBodyIds, orderId = 'orphan-gated-1') => {
+    const pos = eng._getPositionState();
+    pos.orphanGate = { orders: { ...(pos.orphanGate?.orders || {}), [orderId]: { matchedBodyIds, maxExecuted: 0, reason: 'cancel unconfirmed', since: Date.now() } } };
+  };
+
+  it('placeBodyTp refuses a candidate body, places for every other body, and a zero-candidate entry blocks nothing', async () => {
+    const placed = [];
+    const cancelled = [];
+    const eng = makeEngine({
+      bodies: [makeBody('cand-none', 50000, 0.01, null), makeBody('free-none', 50500, 0.01, null), makeBody('cand-has', 51000, 0.01, 'tp-cand-has')],
+      executor: {
+        placeBodyTpOrder: async (_q, _p, bodyId) => { placed.push(bodyId); return { success: true, orderId: `tp-${bodyId}` }; },
+        cancelBodyTpOrder: async (bodyId) => { cancelled.push(bodyId); return { cancelled: true }; },
+      },
+    });
+    gate(eng, ['cand-none', 'cand-has']);
+    gate(eng, [], 'orphan-zero');
+    const [cand, free, candHas] = eng._getPositionState().celestialBodies;
+    assert.equal(await eng._test.placeBodyTp(cand), false);
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(placed, ['free-none'], 'the non-candidate body gets its TP');
+    assert.deepEqual(cancelled, [], 'existing TPs are untouched');
+    assert.equal(cand.tpOrderId, null);
+    assert.equal(free.tpOrderId, 'tp-free-none');
+    assert.equal(candHas.tpOrderId, 'tp-cand-has');
+  });
+
+  it('a manual roll-up is refused when its source or target is a candidate, and runs when neither is', async () => {
+    const eng = makeEngine({
+      bodies: [makeBody('roll-src', 50000, 0.01, 'tp-roll-src'), makeBody('roll-tgt', 51000, 0.02, 'tp-roll-tgt'), makeBody('roll-cand', 52000, 0.02, null)],
+    });
+    gate(eng, ['roll-cand']);
+    for (const [src, tgt] of [['roll-cand', 'roll-tgt'], ['roll-src', 'roll-cand']]) {
+      const refused = await eng.manualMergeBody(src, { targetId: tgt });
+      assert.equal(refused.success, false);
+      assert.match(refused.message, /orphan gate/i);
+      assert.match(refused.message, /oll-cand/);
+    }
+    assert.equal(eng._getPositionState().celestialBodies.length, 3, 'nothing was merged');
+    const merged = await eng.manualMergeBody('roll-src', { targetId: 'roll-tgt' });
+    assert.equal(merged.success, true, merged.message);
+    assert.equal(eng._getPositionState().celestialBodies.length, 2);
+  });
+
+  it('Collapse All is refused while any body is a candidate, and runs when only zero-candidate entries exist', async () => {
+    const eng = makeEngine({
+      bodies: [makeBody('col-a', 50000, 0.01, 'tp-col-a'), makeBody('col-b', 51000, 0.02, null), makeBody('col-c', 52000, 0.02, 'tp-col-c')],
+    });
+    gate(eng, ['col-b']);
+    const refused = await eng.rollupAllBodies();
+    assert.equal(refused.success, false);
+    assert.match(refused.message, /orphan gate/i);
+    assert.equal(eng._getPositionState().celestialBodies.length, 3);
+
+    const free = makeEngine({ bodies: [makeBody('col-d', 50000, 0.01, 'tp-col-d'), makeBody('col-e', 51000, 0.02, 'tp-col-e')] });
+    gate(free, []);
+    const collapsed = await free.rollupAllBodies();
+    assert.equal(collapsed.success, true, collapsed.message);
+  });
+
+  it('dust consolidation never picks a candidate dust body or a candidate target, without a failure cooldown', async () => {
+    const eng = makeEngine({
+      bodies: [makeBody('dust-cand', 50000, 0.00005, null), makeBody('dust-tgt', 50001, 0.02, null)],
+    });
+    gate(eng, ['dust-cand']);
+    await eng._test.consolidateDustBodies();
+    assert.equal(eng._getPositionState().celestialBodies.length, 2);
+    assert.equal(eng._test.getFlags().dustMergeRetryAfter, 0, 'skipped, not a failure cooldown');
+
+    const other = makeEngine({
+      bodies: [makeBody('dust-free', 50000, 0.00005, null), makeBody('near-cand', 50001, 0.02, null), makeBody('far-free', 60000, 0.02, null)],
+    });
+    gate(other, ['near-cand']);
+    await other._test.consolidateDustBodies();
+    const bodies = other._getPositionState().celestialBodies;
+    assert.ok(bodies.some(b => b.id === 'near-cand' && Math.abs(b.assetQty - 0.02) < 1e-12), 'the candidate target was not grown');
+    assert.ok(!bodies.some(b => b.id === 'dust-free'), 'the dust merged into the non-candidate body instead');
+  });
+
+  it('setBodyTpPercent / setBodyTpPrice refuse a candidate body up front with a message naming the gate — its TP is never cancelled', async () => {
+    const cancelled = [];
+    const eng = makeEngine({
+      bodies: [makeBody('edit-cand', 50000, 0.01, 'tp-edit-cand'), makeBody('edit-free', 50000, 0.01, 'tp-edit-free')],
+      executor: { cancelBodyTpOrder: async (bodyId) => { cancelled.push(bodyId); return { cancelled: true }; } },
+    });
+    gate(eng, ['edit-cand']);
+    for (const result of [await eng.setBodyTpPercent('edit-cand', 3), await eng.setBodyTpPrice('edit-cand', 52000)]) {
+      assert.equal(result.success, false);
+      assert.match(result.message, /orphan gate/i);
+      assert.match(result.message, /orphan-g/);
+    }
+    assert.deepEqual(cancelled, []);
+    assert.equal(eng._getPositionState().celestialBodies[0].tpOrderId, 'tp-edit-cand');
+    const free = await eng.setBodyTpPercent('edit-free', 3);
+    assert.equal(free.success, true, free.message);
+    assert.deepEqual(cancelled, ['edit-free']);
+  });
+
+  it('extendBody refuses a candidate body before cancelling its TP', async () => {
+    const cancelled = [];
+    const eng = makeEngine({
+      bodies: [makeBody('ext-cand', 50000, 0.01, 'tp-ext-cand')],
+      executor: { cancelBodyTpOrder: async (bodyId) => { cancelled.push(bodyId); return { cancelled: true }; } },
+    });
+    gate(eng, ['ext-cand']);
+    const result = await eng.extendBody('ext-cand', { assetQty: 0.02, costBasis: 1000, avgPrice: 50000 }, 'buy-ext-new');
+    assert.equal(result.success, false);
+    assert.match(result.error, /orphan gate/i);
+    assert.deepEqual(cancelled, []);
+    assert.equal(eng._getPositionState().celestialBodies[0].assetQty, 0.01);
+  });
+
+  it('a buy fill never merges into a candidate body: it merges into a non-candidate, or becomes its own body', async () => {
+    const buy = (orderId) => [{ tradeId: `${orderId}-t1`, orderId, side: 'buy', price: '50000', size: '0.01', totalCommission: '0', rebate: '0', tradeTime: new Date().toISOString() }];
+    const cancelled = [];
+    // Budget full: findMergeTarget must merge into the body whose TP is closest.
+    const executor = { getPendingCounts: () => ({ total: 1_000_000 }), cancelBodyTpOrder: async (bodyId) => { cancelled.push(bodyId); return { cancelled: true }; } };
+    const eng = makeEngine({
+      bodies: [makeBody('buy-cand', 50000, 0.01, 'tp-buy-cand'), makeBody('buy-free', 60000, 0.01, 'tp-buy-free')],
+      adapter: { getOrderFills: async (orderId) => buy(orderId) },
+      executor,
+    });
+    gate(eng, ['buy-cand']);
+    await eng._test.handleOrderFill({ orderId: 'buy-gated-1', side: 'buy', filledSize: 0.01, averageFilledPrice: 50000 });
+    const bodies = eng._getPositionState().celestialBodies;
+    assert.equal(bodies.find(b => b.id === 'buy-cand').assetQty, 0.01, 'the candidate was not grown');
+    assert.ok(Math.abs(bodies.find(b => b.id === 'buy-free').assetQty - 0.02) < 1e-9, 'merged into the non-candidate');
+    assert.deepEqual(cancelled, ['buy-free']);
+
+    const solo = makeEngine({
+      bodies: [makeBody('solo-cand', 50000, 0.01, 'tp-solo-cand')],
+      adapter: { getOrderFills: async (orderId) => buy(orderId) },
+      executor: { ...executor, cancelBodyTpOrder: async (bodyId) => { cancelled.push(bodyId); return { cancelled: true }; } },
+    });
+    gate(solo, ['solo-cand']);
+    await solo._test.handleOrderFill({ orderId: 'buy-gated-2', side: 'buy', filledSize: 0.01, averageFilledPrice: 50000 });
+    assert.equal(solo._getPositionState().celestialBodies.length, 2, 'its own body');
+    assert.deepEqual(cancelled, ['buy-free'], 'the candidate\'s TP was never cancelled');
+  });
+
+  it('reconcile never cancels a candidate body\'s TP for a stale size or needsTpReprice', async () => {
+    const cancelled = [];
+    const cand = { ...makeBody('rec-cand', 50000, 0.01, 'tp-rec-cand'), assetOnOrder: 0.001, needsTpReprice: true };
+    const eng = makeEngine({
+      bodies: [cand],
+      executor: { cancelBodyTpOrder: async (bodyId) => { cancelled.push(bodyId); return { cancelled: true }; } },
+    });
+    gate(eng, ['rec-cand']);
+    await Promise.all(eng._test.reconcileBodyTps());
+    assert.deepEqual(cancelled, []);
+    assert.equal(cand.tpOrderId, 'tp-rec-cand');
+  });
+
+  it('a partial fill on a candidate body\'s TP is not frozen (no cancel, no re-place); the TP keeps working until it is terminal', async () => {
+    const adapterCancels = [];
+    const cand = makeBody('part-cand', 50000, 0.01, 'tp-part-cand');
+    const eng = makeEngine({
+      bodies: [cand],
+      adapter: { cancelOrder: async (orderId) => { adapterCancels.push(orderId); return { success: true }; } },
+      executor: { cancelBodyTpOrder: async (bodyId) => { adapterCancels.push(bodyId); return { cancelled: true }; } },
+    });
+    gate(eng, ['part-cand']);
+    await eng._test.handleOrderFill({ orderId: 'tp-part-cand', side: 'sell', status: 'PARTIALLY_FILLED', filledSize: 0.002, isPartialFill: true });
+    assert.deepEqual(adapterCancels, []);
+    assert.equal(cand.tpOrderId, 'tp-part-cand');
+    assert.equal(cand.assetQty, 0.01);
+  });
+});

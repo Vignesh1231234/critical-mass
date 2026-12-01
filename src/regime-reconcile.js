@@ -45,8 +45,15 @@ const createReconcileLoop = ({
   // Live fill pipeline and TP placement
   handleOrderFill, knownTpCancelExecution, bookTpCancelExecution,
   cancelBodyTpForReplace, placeBodyTp,
+  // The orphan gate (src/orphan-gate.js): a candidate body's TP is never
+  // cancelled for a re-size or a frozen partial
+  orphanGate = { blocks: () => false },
   // Steps a pass runs before it dispatches its own
   reconcilePendingPlacements, completeOwedCycleReset,
+  // Re-check the orphan gate (orphan-gate.js) so an entry leaves once its order ends unfilled
+  recheckOrphanGate = async () => {},
+  // Re-run an owed orphan-rectification pass (regime-startup-recovery.js), with backoff
+  retryOrphanRectification = async () => {},
   // State persistence (regime-state-persistence)
   saveLiveState,
 }) => {
@@ -411,6 +418,10 @@ const createReconcileLoop = ({
               }
             }
           } else if (bodyStatus.status === 'OPEN' || bodyStatus.status === 'PENDING' || bodyStatus.status === 'PARTIALLY_FILLED') {
+            // A body a gated orphan may be selling keeps its working TP as it
+            // is: a freeze or a re-size cancels it, and the gate forbids the
+            // re-place. Its fill books once the order is terminal.
+            if (orphanGate.blocks(body.id)) return;
             if (bodyStatus.filledSize > 0) {
               // Route partials through handleOrderFill — cancelPartialFillOrder
               // freezes the order and the partial-fill branch resizes the body,
@@ -539,6 +550,12 @@ const createReconcileLoop = ({
       fillLedger.resumeBuyCorrections();
       fillLedger.resumeSellCorrections();
       await reconcilePendingPlacements();
+      await recheckOrphanGate().catch((err) => {
+        logger.warn(`⚠️ [${exchange}] Orphan gate re-check failed (will retry next reconcile): ${err.message}`, { error: err.message });
+      });
+      await retryOrphanRectification().catch((err) => {
+        logger.warn(`⚠️ [${exchange}] Orphaned-order rectification re-run failed (will retry): ${err.message}`, { error: err.message });
+      });
       await completeOwedCycleReset().catch((err) => {
         logger.error(`❌ [${exchange}] Owed cycle reset failed (will retry next reconcile): ${err.message}`, { error: err.message });
       });

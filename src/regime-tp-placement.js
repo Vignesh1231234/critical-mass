@@ -40,13 +40,16 @@ const { PLACEMENT_RETRY_DELAY_MS } = require('./timing-constants');
 
 /**
  * @param {Object} deps
- * @returns {{calculateDynamicTpPercent: () => number, placeBodyTp: Function, placeBodyTpWithRetry: Function, placeTakeProfitOrder: Function}}
+ * @returns {{calculateDynamicTpPercent: () => number, placeBodyTp: Function, placeBodyTpWithRetry: Function, placeTakeProfitOrder: Function, planBodyTp: Function, sizeBodyTpAt: Function, linkBodyBuysToTp: Function}}
  */
 const createTpPlacement = ({
   exchange, baseCurrency, isDryRun, config, logger,
   positionState, fillLedger, regimeDetector, getMacroRegime, positionSizer,
   // Placement guard and log throttle owned by the engine
   tpPlacementInFlight, dustWaitLoggedQty,
+  // The orphan gate (src/orphan-gate.js): no TP is placed for a body a gated
+  // orphan may be selling (a candidate body).
+  orphanGate = { blocks: () => false, hasBlockingEntries: () => false, describeFor: () => '', add: () => {} },
   getAdapter, getOrderExecutor, getMarketState, getPriceIncrement, getProductDetails,
   lookupOrNull,
   // Live fill pipeline
@@ -55,6 +58,7 @@ const createTpPlacement = ({
   saveLiveStateGuarded,
 }) => {
   const negativePnlLoggedPrice = new WeakMap(); // body -> last rejected TP price; no persisted state
+  const gateLoggedFor = new Map(); // bodyId -> gate description last logged by placeBodyTp
 
   /**
    * Calculate base dynamic TP percentage (without tier adjustments)
@@ -78,32 +82,43 @@ const createTpPlacement = ({
   };
 
   /**
-   * Place or update TP order for a celestial body
-   * Calculates tier-specific TP, applies holdback, places via executor
+   * The sell quantity a body's TP carries at a given price: the position
+   * sizer's holdback split for the body's tier, or the full body (no
+   * holdback) when the holdback would push the sell below the exchange
+   * minimum. Null when even the full body is below the minimum (dust).
    * @param {Object} body - CelestialBody
-   * @returns {Promise<boolean>} Whether TP was successfully placed
+   * @param {number} tpPrice - TP price
+   * @returns {{sellQty: number, holdbackQty: number, fullQtyFallback: boolean}|{dust: true, fullQty: number, roundedFullQty: number, baseMinSize: number}}
    */
-  const placeBodyTp = async (body) => {
-    // Extract hints immediately so they never leak if we return early
-    const mergeMaxTpPct = body._maxTpPct ?? null;
-    const overrideTpPct = body._overrideTpPct ?? null;
-    delete body._maxTpPct;
-    delete body._overrideTpPct;
-
-    if (body.tpOrderId) {
-      logger.warn(`⚠️ [${exchange}] Body ${body.id.slice(-8)} already has TP ${body.tpOrderId.slice(0, 8)}, skipping duplicate placement`);
-      return false;
+  const sizeBodyTpAt = (body, tpPrice) => {
+    const tierCfg = celestialHierarchy.getTierConfig(body.tier);
+    const { sellQty, holdbackQty } = positionSizer.calculateTakeProfitSize(
+      body.assetQty, body.avgPrice, tpPrice, tierCfg.holdbackScale
+    );
+    if (getProductDetails()?.baseMinSize) {
+      const baseMinSize = parseFloat(getProductDetails().baseMinSize);
+      const baseIncrement = parseFloat(getProductDetails().baseIncrement) || 0.00000001;
+      if (floorToIncrement(sellQty, baseIncrement) < baseMinSize) {
+        const fullQty = roundAsset(body.assetQty);
+        const roundedFullQty = floorToIncrement(fullQty, baseIncrement);
+        if (roundedFullQty < baseMinSize) return { dust: true, fullQty, roundedFullQty, baseMinSize };
+        return { sellQty: fullQty, holdbackQty: 0, fullQtyFallback: true };
+      }
     }
+    return { sellQty, holdbackQty, fullQtyFallback: false };
+  };
 
-    // Prevent concurrent TP placement for the same body (race between fill handler and safety-net loop)
-    if (tpPlacementInFlight.has(body.id)) {
-      logger.warn(`⚠️ [${exchange}] Body ${body.id.slice(-8)} TP placement already in-flight, skipping`);
-      return false;
-    }
-
-    tpPlacementInFlight.add(body.id);
-    try {
-
+  /**
+   * Plan a body's TP without placing it: tier TP%, fee and holdback floors,
+   * override / manual / merge-cap precedence, price rounding, the P&L bump
+   * loop and the minimum-order fallback — exactly what placeBodyTp places.
+   * Returns `skip` (with the values its log line needs) when no TP would be
+   * placed. Pure apart from reading market state and product details.
+   * @param {Object} body - CelestialBody
+   * @param {{mergeMaxTpPct?: number|null, overrideTpPct?: number|null}} [hints] - One-shot TP% hints (placeBodyTp consumes them from the body)
+   * @returns {Object} `{tpPrice, sellQty, holdbackQty, finalTpPct, tierCfg, fullQtyFallback}` or `{skip, ...}`
+   */
+  const planBodyTp = (body, { mergeMaxTpPct = null, overrideTpPct = null } = {}) => {
     // Get tier-specific TP percentage
     const baseTpPct = calculateDynamicTpPercent();
     const { tpPercent: tierTpPct } = celestialHierarchy.calculateBodyTpPercent(baseTpPct, body.tier, config.tpMaxPercent);
@@ -146,10 +161,7 @@ const createTpPlacement = ({
     let tpPrice = roundPrice(body.avgPrice * (1 + finalTpPct / 100), getPriceIncrement());
 
     // Guard: never place a TP at or below the body's avg price (would realize a loss)
-    if (tpPrice <= body.avgPrice) {
-      logger.info(`🚫 [${exchange}] Body ${body.id.slice(-8)} TP price ${fmtPrice(tpPrice)} <= avgPrice ${fmtPrice(body.avgPrice)}, skipping placement to prevent negative P&L`);
-      return false;
-    }
+    if (tpPrice <= body.avgPrice) return { skip: 'at_or_below_avg', tpPrice };
 
     // Calculate sell qty with tier-specific holdback
     let { sellQty, holdbackQty } = positionSizer.calculateTakeProfitSize(
@@ -175,53 +187,114 @@ const createTpPlacement = ({
     // Final guard: skip if estimated P&L is still negative (e.g. effectiveMax too low)
     const finalEstProceeds = sellQty * tpPrice * (1 - feeRatePerSide);
     const finalEstPnl = finalEstProceeds - body.costBasis;
-    if (finalEstPnl < 0.01) {
-      if (negativePnlLoggedPrice.get(body) !== tpPrice) {
-        logger.info(`🚫 [${exchange}] Body ${body.id.slice(-8)} estimated PnL $${finalEstPnl.toFixed(4)} < $0.01 at TP ${fmtPrice(tpPrice)} (${finalTpPct.toFixed(3)}%), skipping to prevent negative P&L`);
-        negativePnlLoggedPrice.set(body, tpPrice);
-      }
-      return false;
-    }
+    if (finalEstPnl < 0.01) return { skip: 'negative_pnl', tpPrice, finalTpPct, finalEstPnl };
 
-    if (sellQty <= 0) {
-      logger.warn(`⚠️ [${exchange}] Body ${body.id.slice(-8)} sell qty is 0 after holdback`);
-      return false;
-    }
+    if (sellQty <= 0) return { skip: 'zero_sell_qty', tpPrice };
 
     // Pre-check sell qty against exchange minimum order size to avoid failed placements.
     // If holdback pushes qty below minimum, sell the full body (zero holdback).
     // If even the full body is below minimum, skip — it needs more buys to consolidate.
-    if (getProductDetails()?.baseMinSize) {
-      const baseMinSize = parseFloat(getProductDetails().baseMinSize);
-      const baseIncrement = parseFloat(getProductDetails().baseIncrement) || 0.00000001;
-      const roundedSellQty = floorToIncrement(sellQty, baseIncrement);
+    const sized = sizeBodyTpAt(body, tpPrice);
+    if ('dust' in sized) return { skip: 'dust', tpPrice, ...sized };
+    if (sized.fullQtyFallback) {
+      const fullQty = sized.sellQty;
+      const fullPnl = fullQty * tpPrice * (1 - feeRatePerSide) - body.costBasis;
+      if (fullPnl < 0.01) return { skip: 'full_qty_negative_pnl', tpPrice, fullQty, fullPnl };
+      return { tpPrice, sellQty: fullQty, holdbackQty: 0, finalTpPct, tierCfg, fullQtyFallback: { sellQty, fullQty, baseMinSize: parseFloat(getProductDetails().baseMinSize) } };
+    }
 
-      if (roundedSellQty < baseMinSize) {
-        const fullQty = roundAsset(body.assetQty);
-        const roundedFullQty = floorToIncrement(fullQty, baseIncrement);
+    return { tpPrice, sellQty, holdbackQty, finalTpPct, tierCfg, fullQtyFallback: null };
+  };
 
-        if (roundedFullQty >= baseMinSize) {
-          const fullProceeds = fullQty * tpPrice * (1 - feeRatePerSide);
-          const fullPnl = fullProceeds - body.costBasis;
-          if (fullPnl >= 0.01) {
-            logger.info(`📏 [${exchange}] Body ${body.id.slice(-8)} sellQty ${sellQty} below exchange min ${baseMinSize}, selling full qty ${fullQty} (no holdback)`);
-            sellQty = fullQty;
-            holdbackQty = 0;
-          } else {
-            logger.info(`🚫 [${exchange}] Body ${body.id.slice(-8)} full qty ${fullQty} PnL $${fullPnl.toFixed(4)} < $0.01 even without holdback, skipping`);
-            return false;
-          }
-        } else {
-          // Re-log only when this body's rounded qty changes (consolidation
-          // progress); otherwise a permanently-stranded dust body floods the
-          // log every cycle (#187).
-          if (dustWaitLoggedQty.get(body.id) !== roundedFullQty) {
-            logger.info(`📏 [${exchange}] Body ${body.id.slice(-8)} assetQty ${fullQty} (rounded ${roundedFullQty}) below exchange min ${baseMinSize}, waiting for consolidation`);
-            dustWaitLoggedQty.set(body.id, roundedFullQty);
-          }
-          return false;
-        }
+  /**
+   * Link every source buy of a body to its TP sell order in one ledger write.
+   * @param {Object} body - CelestialBody
+   * @param {string} orderId - The body's TP order id
+   */
+  const linkBodyBuysToTp = (body, orderId) => {
+    // Link all source buy fills to this sell order (use both sourceOrderIds and buyOrders for coverage)
+    // A large merged body can own hundreds of buys. Persist all links in one
+    // ledger write before reporting success, rather than blocking the engine
+    // with a full-ledger rewrite for every buy (and timing out the gateway).
+    const sourceIds = new Set(body.sourceOrderIds || []);
+    for (const buyOrder of (body.buyOrders || [])) {
+      if (buyOrder.orderId && buyOrder.orderId !== 'core-migration') sourceIds.add(buyOrder.orderId);
+    }
+    fillLedger.annotateFillsByOrderIds(sourceIds, {
+      sellOrderId: orderId, bodyId: body.id, bodyTier: body.tier,
+    });
+  };
+
+  /**
+   * Place or update TP order for a celestial body
+   * Calculates tier-specific TP, applies holdback, places via executor
+   * @param {Object} body - CelestialBody
+   * @returns {Promise<boolean>} Whether TP was successfully placed
+   */
+  const placeBodyTp = async (body) => {
+    // Extract hints immediately so they never leak if we return early
+    const mergeMaxTpPct = body._maxTpPct ?? null;
+    const overrideTpPct = body._overrideTpPct ?? null;
+    delete body._maxTpPct;
+    delete body._overrideTpPct;
+
+    if (body.tpOrderId) {
+      logger.warn(`⚠️ [${exchange}] Body ${body.id.slice(-8)} already has TP ${body.tpOrderId.slice(0, 8)}, skipping duplicate placement`);
+      return false;
+    }
+
+    if (orphanGate.blocks(body.id)) {
+      const gate = orphanGate.describeFor(body.id);
+      if (gateLoggedFor.get(body.id) !== gate) {
+        gateLoggedFor.set(body.id, gate);
+        logger.warn(`🚧 [${exchange}] Orphan gate — not placing a TP for body ${body.id.slice(-8)}: a gated orphan may be selling it (${gate})`, { bodyId: body.id });
       }
+      return false;
+    }
+    gateLoggedFor.delete(body.id);
+
+    // Prevent concurrent TP placement for the same body (race between fill handler and safety-net loop)
+    if (tpPlacementInFlight.has(body.id)) {
+      logger.warn(`⚠️ [${exchange}] Body ${body.id.slice(-8)} TP placement already in-flight, skipping`);
+      return false;
+    }
+
+    tpPlacementInFlight.add(body.id);
+    try {
+
+    const plan = planBodyTp(body, { mergeMaxTpPct, overrideTpPct });
+    if (plan.skip === 'at_or_below_avg') {
+      logger.info(`🚫 [${exchange}] Body ${body.id.slice(-8)} TP price ${fmtPrice(plan.tpPrice)} <= avgPrice ${fmtPrice(body.avgPrice)}, skipping placement to prevent negative P&L`);
+      return false;
+    }
+    if (plan.skip === 'negative_pnl') {
+      if (negativePnlLoggedPrice.get(body) !== plan.tpPrice) {
+        logger.info(`🚫 [${exchange}] Body ${body.id.slice(-8)} estimated PnL $${plan.finalEstPnl.toFixed(4)} < $0.01 at TP ${fmtPrice(plan.tpPrice)} (${plan.finalTpPct.toFixed(3)}%), skipping to prevent negative P&L`);
+        negativePnlLoggedPrice.set(body, plan.tpPrice);
+      }
+      return false;
+    }
+    if (plan.skip === 'zero_sell_qty') {
+      logger.warn(`⚠️ [${exchange}] Body ${body.id.slice(-8)} sell qty is 0 after holdback`);
+      return false;
+    }
+    if (plan.skip === 'full_qty_negative_pnl') {
+      logger.info(`🚫 [${exchange}] Body ${body.id.slice(-8)} full qty ${plan.fullQty} PnL $${plan.fullPnl.toFixed(4)} < $0.01 even without holdback, skipping`);
+      return false;
+    }
+    if (plan.skip === 'dust') {
+      // Re-log only when this body's rounded qty changes (consolidation
+      // progress); otherwise a permanently-stranded dust body floods the
+      // log every cycle (#187).
+      if (dustWaitLoggedQty.get(body.id) !== plan.roundedFullQty) {
+        logger.info(`📏 [${exchange}] Body ${body.id.slice(-8)} assetQty ${plan.fullQty} (rounded ${plan.roundedFullQty}) below exchange min ${plan.baseMinSize}, waiting for consolidation`);
+        dustWaitLoggedQty.set(body.id, plan.roundedFullQty);
+      }
+      return false;
+    }
+    const { tpPrice, sellQty, holdbackQty, tierCfg } = plan;
+    if (plan.fullQtyFallback) {
+      logger.info(`📏 [${exchange}] Body ${body.id.slice(-8)} sellQty ${plan.fullQtyFallback.sellQty} below exchange min ${plan.fullQtyFallback.baseMinSize}, selling full qty ${plan.fullQtyFallback.fullQty} (no holdback)`);
     }
 
     // The body owns its TP from the moment the exchange accepts it. Live mode
@@ -229,6 +302,9 @@ const createTpPlacement = ({
     // intent is released: otherwise the order id lived only in memory until the
     // 5-minute save, and a crash in that window restarted the body with no TP,
     // so startup placed a second sell beside the untracked original.
+    // A body merged away or closed while the POST was in flight must never
+    // take the order: it would be a TP for asset another body (or nobody) owns.
+    const isAttached = () => (positionState.celestialBodies || []).includes(body);
     const adoptTpOrder = (orderId) => {
       body.tpOrderId = orderId;
       body.tpPrice = tpPrice;
@@ -256,6 +332,7 @@ const createTpPlacement = ({
         // turn it into a pending placement the executor stops tracking; the
         // failure counts toward the health monitor's persistence limit instead.
         onAccepted: isDryRun ? null : ({ orderId }) => {
+          if (!isAttached()) return;
           adoptTpOrder(orderId);
           saveLiveStateGuarded('body-tp-placed');
         },
@@ -268,20 +345,14 @@ const createTpPlacement = ({
       return false;
     }
 
+    if (result.success && !isAttached()) {
+      await cancelDetachedBodyTp(body, result.orderId);
+      return false;
+    }
+
     if (result.success) {
       adoptTpOrder(result.orderId);
-
-      // Link all source buy fills to this sell order (use both sourceOrderIds and buyOrders for coverage)
-      // A large merged body can own hundreds of buys. Persist all links in one
-      // ledger write before reporting success, rather than blocking the engine
-      // with a full-ledger rewrite for every buy (and timing out the gateway).
-      const sourceIds = new Set(body.sourceOrderIds || []);
-      for (const buyOrder of (body.buyOrders || [])) {
-        if (buyOrder.orderId && buyOrder.orderId !== 'core-migration') sourceIds.add(buyOrder.orderId);
-      }
-      fillLedger.annotateFillsByOrderIds(sourceIds, {
-        sellOrderId: result.orderId, bodyId: body.id, bodyTier: body.tier,
-      });
+      linkBodyBuysToTp(body, result.orderId);
 
       logger.info(`${tierCfg.emoji} [${exchange}] Body TP placed (${body.tier}): ${sellQty} ${baseCurrency} @ ${fmtPrice(tpPrice)} (holdback=${holdbackQty.toFixed(6)} ${baseCurrency}, body=${body.id.slice(-8)})`);
 
@@ -310,6 +381,33 @@ const createTpPlacement = ({
     }
   };
 
+  /**
+   * Cancel a TP the exchange accepted for a body that left celestialBodies
+   * while the placement was in flight. It belongs to no body, so nothing is
+   * booked. An unresolved cancel gates the order with no candidate body: it
+   * blocks nothing, and the reconcile tick retries the cancel and releases
+   * the entry once the order is confirmed closed.
+   * @param {Object} body - The detached body
+   * @param {string} orderId - The accepted order
+   */
+  const cancelDetachedBodyTp = async (body, orderId) => {
+    const id8 = orderId.slice(0, 8);
+    const result = await getOrderExecutor().cancelBodyTpOrder(body.id, orderId)
+      .catch(err => ({ cancelled: false, filled: false, filledSize: 0, error: err.message }));
+    if (result.cancelled && !(result.filledSize > 0)) {
+      logger.info(`🧹 [${exchange}] Body ${body.id.slice(-8)} left the position while its TP ${id8} was being placed — cancelled the orphaned order`, { bodyId: body.id, orderId });
+      return;
+    }
+    const unresolved = !result.cancelled && !result.filled;
+    if (unresolved && !isDryRun) {
+      orphanGate.add(orderId, { matchedBodyIds: [], executed: result.filledSize || 0, reason: `placed for body ${body.id.slice(-8)}, which left mid-placement; cancel unresolved` });
+    }
+    logger.warn(
+      `⚠️ [${exchange}] Body ${body.id.slice(-8)} left the position while its TP ${id8} was being placed — orphan cancel ${unresolved ? 'unresolved; gated so the reconcile tick retries it' : `found ${result.filledSize} ${baseCurrency} executed (owned by no body, not booked)`}`,
+      { bodyId: body.id, orderId, cancelled: !!result.cancelled, filled: !!result.filled, filledSize: result.filledSize || 0, error: result.error }
+    );
+  };
+
   /** Place body TP with a single retry on failure to avoid leaving body without sell */
   const placeBodyTpWithRetry = async (body, context) => {
     let placed = await placeBodyTp(body);
@@ -332,6 +430,7 @@ const createTpPlacement = ({
    * In celestial mode, body TPs are managed via placeBodyTp()
    * @param {Object} [options] - Options
    * @param {boolean} [options.forceUpdate] - Bypass anti-churn (use after buy fills)
+   * @param {() => boolean} [options.yieldWhile] - Celestial mode: stop placing body TPs once this returns true (checked before each body)
    */
   const placeTakeProfitOrder = async (options = {}) => {
     // In celestial mode, update all body TPs instead
@@ -351,6 +450,11 @@ const createTpPlacement = ({
       // Snapshot the array to avoid visiting bodies added concurrently by fill handlers
       const bodiesToCheck = [...positionState.celestialBodies];
       for (const body of bodiesToCheck) {
+        // Each placement awaits the exchange; re-check before every body.
+        // A caller that must not race a merge/reconcile/fill stops here, and
+        // a body removed meanwhile (merged away, closed) is never given a TP.
+        if (options.yieldWhile?.()) return;
+        if (!(positionState.celestialBodies || []).includes(body)) continue;
         if (!body.tpOrderId) {
           await placeBodyTp(body);
         }
@@ -358,7 +462,10 @@ const createTpPlacement = ({
       return;
     }
 
-    // Legacy path for untracked core position
+    // Legacy path for untracked core position (no bodies). A gated orphan
+    // sized for a body, or an unclassified one, may be selling this very
+    // position, so no legacy TP is (re)placed while such an entry exists.
+    if (orphanGate.hasBlockingEntries()) return;
     const tpPrice = calculateDynamicTP();
 
     const { sellQty, holdbackQty, profitAssetValue } = positionSizer.calculateTakeProfitSize(
@@ -433,7 +540,7 @@ const createTpPlacement = ({
     return roundPrice(avgCostBasis * (1 + tpPercent / 100), getPriceIncrement());
   };
 
-  return { calculateDynamicTpPercent, placeBodyTp, placeBodyTpWithRetry, placeTakeProfitOrder };
+  return { calculateDynamicTpPercent, placeBodyTp, placeBodyTpWithRetry, placeTakeProfitOrder, planBodyTp, sizeBodyTpAt, linkBodyBuysToTp };
 };
 
 module.exports = { createTpPlacement };

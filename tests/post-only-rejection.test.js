@@ -14,6 +14,16 @@ const { createOrderExecutor } = require('../src/order-executor');
 const { placeSellOrderWithRetry } = require('../src/order-manager');
 const { getPlacementIntentsFile } = require('../src/placement-intent-storage');
 const fs = require('fs');
+const { isEngineClientOrderId } = require('../src/engine-client-order-id');
+
+// Every regime placement carries this fund's tagged client order id; strip it
+// to compare the remaining placement options.
+const withoutClientId = (opts) => {
+  if (!opts) return opts;
+  const { clientOrderId, ...rest } = opts;
+  assert.ok(isEngineClientOrderId(clientOrderId, 'gemini', 'BTC-USDC') || isEngineClientOrderId(clientOrderId, 'coinbase', 'BTC-USDC'), `tagged client order id expected, got ${clientOrderId}`);
+  return rest;
+};
 
 const REJECTIONS = [
   'POST_ONLY_REJ',
@@ -56,7 +66,7 @@ describe('post-only rejection call paths', () => {
     const result = await exec.placeTakeProfitOrder(0.01, 105000, { forceUpdate: true });
     assert.equal(result.success, true);
     assert.equal(calls.length, 2);
-    assert.deepEqual(calls[1], { postOnly: false });
+    assert.deepEqual(withoutClientId(calls[1]), { postOnly: false });
   });
 
   it('TP placement still rethrows a non-post-only exception', async () => {
@@ -91,7 +101,7 @@ describe('post-only rejection call paths', () => {
     assert.equal(result.orderId, 'tp-taker-2');
     assert.equal(exec._test.getActiveTpOrderId(), 'tp-taker-2');
     assert.equal(exec.isTrackedTpOrder('tp-taker-2'), true);
-    assert.deepEqual(calls, [undefined, { postOnly: false }]);
+    assert.deepEqual(calls.map(withoutClientId), [{}, { postOnly: false }]);
     assert.deepEqual(intentActions, ['take_profit', 'take_profit_taker']);
   });
 
@@ -165,7 +175,7 @@ describe('post-only rejection call paths', () => {
         assert.equal(bidAskCalls, 1, 'fresh prices fetched once for the retry');
         assert.ok(buyPrices[1].price < buyPrices[0].price, `retry price ${buyPrices[1].price} should derive from the refreshed bid, not ${buyPrices[0].price}`);
         assert.ok(buyPrices[1].price <= 99000, 'retry price is at or below the refreshed bid');
-        assert.deepEqual(buyPrices[1].opts, { postOnly: true });
+        assert.deepEqual(withoutClientId(buyPrices[1].opts), { postOnly: true });
       } finally {
         exec.clearTimers();
       }

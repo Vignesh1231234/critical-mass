@@ -58,6 +58,7 @@ const { createPlacementReconciler } = require('./regime-placement-reconciler');
 const { createStartupRecovery } = require('./regime-startup-recovery');
 const { createOperatorActions } = require('./regime-operator-actions');
 const { createReconcileLoop } = require('./regime-reconcile');
+const { createOrphanGate } = require('./orphan-gate');
 const { createEntryEvaluator, CAP_ALERT_LABELS } = require('./regime-entry');
 const { createTpPlacement } = require('./regime-tp-placement');
 const celestialHierarchy = require('./celestial-hierarchy');
@@ -80,6 +81,9 @@ const { LIVE_STATE_SAVE_INTERVAL_MS, DRY_RUN_STATE_SAVE_INTERVAL_MS } = require(
 /** Interval between periodic metrics/regime-classification updates (ms) */
 const METRICS_INTERVAL_MS = 60000;
 const HOURLY_SUMMARY_EVENT_MS = 60 * 60 * 1000;
+// How long the TP safety net may defer to merges/reconciles/fills before it
+// warns (and then at most this often).
+const TP_SAFETY_NET_DEFERRED_WARN_MS = 10 * 60 * 1000;
 
 /**
  * @typedef {import('./types').RegimeStrategyConfig} RegimeStrategyConfig
@@ -648,6 +652,31 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   const recentlyProcessedSellFills = createTtlStore(FILL_DEDUP_TTL_MS); // Dedup guard: prevents sell orders from being processed twice across WS/reconcile/polling
   const recentlyProcessedBuyFills = createTtlStore(FILL_DEDUP_TTL_MS); // Dedup guard: prevents buy orders from being processed twice across WS/polling (would duplicate the body at full size)
   const tpPlacementInFlight = new Set(); // Dedup guard: prevents concurrent placeBodyTp calls for the same body
+  // Orphan gate (persisted in positionState.orphanGate; see src/orphan-gate.js):
+  // no TP, TP replacement or merge for a body a gated orphan may be selling.
+  const orphanGate = createOrphanGate({ positionState, logger, exchange, productId, baseCurrency });
+  const recheckOrphanGate = async () => {
+    const before = JSON.stringify(orphanGate.entries());
+    try {
+      await recheckOrphanGateOnce();
+    } finally {
+      // Entries released, or maxExecuted raised, must reach disk now, not at
+      // the next periodic save. saveLiveState is declared below; this only
+      // runs from a reconcile tick.
+      if (JSON.stringify(orphanGate.entries()) !== before) saveLiveState();
+    }
+  };
+  const recheckOrphanGateOnce = () => orphanGate.recheck({
+    getOrder: (orderId) => adapter.getOrder(orderId),
+    getOpenOrders: () => adapter.getOpenOrders(productId),
+    // A still-live orphan's cancel is retried with the executor's confirmed
+    // cancel; an order the fund tracks as a TP is never cancelled.
+    cancel: async (orderId) => (typeof orderExecutor.safeCancelOrder === 'function'
+      ? orderExecutor.safeCancelOrder(orderId)
+      : { cancelled: false, filled: false, filledSize: 0 }),
+    isTracked: (orderId) => positionState.activeTpOrderId === orderId
+      || (positionState.celestialBodies || []).some(b => b.tpOrderId === orderId),
+  });
 
   // Transition-only logging guards (#187). These states persist across many
   // updateMetrics cycles (a body lacking a TP, a sub-min "dust" body waiting to
@@ -1458,6 +1487,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     lookupOrNull, saveLiveState,
     handleOrderFill: (fillData) => handleOrderFill(fillData),
     cancelBodyTpForReplace: (body, context) => cancelBodyTpForReplace(body, context),
+    orphanGate,
     placeBodyTp: (body) => placeBodyTp(body),
     placeBodyTpWithRetry: (body, context) => placeBodyTpWithRetry(body, context),
     calculateDynamicTpPercent: () => calculateDynamicTpPercent(),
@@ -1468,7 +1498,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
       fillLedger, FillValidationError,
       getAdapter: () => adapter,
       getOrderExecutor: () => orderExecutor,
-      isBodyTpSellOrder, fencedWrite, saveLiveState, handleBuyOrderFill,
+      isBodyTpSellOrder, fencedWrite, saveLiveState, handleBuyOrderFill, orphanGate,
       handleSellOrderFill: (fillData, dedupRef, keepEntryTracked, evidence) =>
         handleSellOrderFill(fillData, dedupRef, keepEntryTracked, evidence),
     });
@@ -1738,7 +1768,10 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     const baseIncrement = parseFloat(productDetails.baseIncrement) || 0.00000001;
 
     const feeRate = config.feeRate ?? DEFAULT_FEE_RATE_PER_SIDE;
-    const dust = bodies.find(b => isStrandedDustBody(b, baseMinSize, baseIncrement, {
+    // A body a gated orphan may be selling is never merged, as dust or as
+    // the target (the merge would need a new TP for it); skipped, not failed.
+    const mergeable = bodies.filter(b => !orphanGate.blocks(b.id));
+    const dust = mergeable.find(b => isStrandedDustBody(b, baseMinSize, baseIncrement, {
       effectiveMaxTpPct: config.tpMaxPercent * (celestialHierarchy.getTierConfig(b.tier)?.tpMaxScale || 1),
       feeRate,
     }));
@@ -1747,12 +1780,14 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     // Pick the nearest OTHER body by avg price as the merge target.
     let target = null;
     let bestDist = Infinity;
-    for (const b of bodies) {
+    for (const b of mergeable) {
       if (b.id === dust.id) continue;
       const dist = Math.abs((b.avgPrice || 0) - (dust.avgPrice || 0));
       if (dist < bestDist) { bestDist = dist; target = b; }
     }
     if (!target) return;
+    // Busy, not failed: a TP placement for either body refuses the merge.
+    if (tpPlacementInFlight.has(dust.id) || tpPlacementInFlight.has(target.id)) return;
 
     const result = await manualMergeBody(dust.id, { targetId: target.id, label: 'Auto-consolidation (dust)' })
       .catch((err) => ({ success: false, message: err.message }));
@@ -1762,6 +1797,28 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     }
   };
 
+  // When the TP safety net started deferring to a mutation, and when it last
+  // said so. A stuck lock flag would otherwise leave bodies without TPs silently.
+  let tpSafetyNetDeferredSince = null;
+  let tpSafetyNetDeferredWarnedAt = 0;
+  const warnIfTpSafetyNetDeferredLong = () => {
+    const now = Date.now();
+    tpSafetyNetDeferredSince ??= now;
+    if (now - tpSafetyNetDeferredSince < TP_SAFETY_NET_DEFERRED_WARN_MS) return;
+    if (now - tpSafetyNetDeferredWarnedAt < TP_SAFETY_NET_DEFERRED_WARN_MS) return;
+    tpSafetyNetDeferredWarnedAt = now;
+    const flags = engineLocks.getFlags();
+    const busy = [
+      ...(flags.mergeInProgress ? ['merge'] : []),
+      ...(flags.reconcileInProgress ? ['reconcile'] : []),
+      ...(flags.fillInProgress > 0 ? [`${flags.fillInProgress} fill(s)`] : []),
+    ].join(', ') || 'a mutation';
+    logger.warn(
+      `⚠️ [${exchange}] TP safety net deferred for ${Math.round((now - tpSafetyNetDeferredSince) / 60000)} min by an in-progress ${busy} — bodies without a TP stay unprotected until it clears`,
+      { deferredMs: now - tpSafetyNetDeferredSince, busy }
+    );
+  };
+
   /**
    * Place a TP for any held position that lacks a resting sell order. Extracted
    * from updateMetrics so it can run even when candle fetch fails (TP placement
@@ -1769,6 +1826,15 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
    */
   const ensureTakeProfitPlaced = async () => {
     if (isDryRun || positionState.totalAsset <= 0) return;
+    // A merge, reconcile or fill in flight can leave a body without a TP for
+    // an await — a roll-up clears the source's tpOrderId before removing the
+    // source — and re-places the right TP itself. Placing one here in that
+    // window orphans it (Coinbase BTC-USDC, 2026-11-21). Retry next tick.
+    if (engineLocks.isMutatingPosition()) {
+      warnIfTpSafetyNetDeferredLong();
+      return;
+    }
+    tpSafetyNetDeferredSince = null;
     // Recover stranded sub-min dust first so a merged body gets its TP below.
     await consolidateDustBodies();
     const bodies = positionState.celestialBodies || [];
@@ -1782,7 +1848,9 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
         logger.info(`📝 [${exchange}] Position without TP order detected — bodies=${bodies.length} (${bodiesWithoutTp.length} need TP: ${bodiesWithoutTp.map(b => b.id.slice(-8)).join(',')}), avgCost=${fmtPrice(positionState.avgCostBasis)}, cycleBuys=${positionState.cycleBuys}`);
         lastTpNeedKey = tpNeedKey;
       }
-      await placeTakeProfitOrder();
+      // A merge can start inside any one body's placement await; stop the
+      // pass as soon as one does (placeTakeProfitOrder re-checks per body).
+      await placeTakeProfitOrder({ yieldWhile: () => engineLocks.isMutatingPosition() });
     } else {
       lastTpNeedKey = null;
     }
@@ -1999,11 +2067,12 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   // and the operator actions, which all take these functions.
   const {
     calculateDynamicTpPercent, placeBodyTp, placeBodyTpWithRetry, placeTakeProfitOrder,
+    planBodyTp, sizeBodyTpAt, linkBodyBuysToTp,
   } = createTpPlacement({
     exchange, baseCurrency, isDryRun, config, logger,
     positionState, fillLedger, regimeDetector, positionSizer,
     getMacroRegime: () => macroRegime,
-    tpPlacementInFlight, dustWaitLoggedQty,
+    tpPlacementInFlight, dustWaitLoggedQty, orphanGate,
     getAdapter: () => adapter,
     getOrderExecutor: () => orderExecutor,
     getMarketState: () => marketState,
@@ -2284,6 +2353,10 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
       `atr=${fmtPrice(marketState.atr1m)} vol=${marketState.realizedVol.toFixed(2)}%`
     );
 
+    if (orphanGate.entries().length > 0) {
+      logger.warn(`🚧 [${exchange}] Orphan gate: ${orphanGate.entries().length} order(s) — no TP, TP replacement or merge for the bodies each names; every other body trades normally: ${orphanGate.describe()}`);
+    }
+
     const drawdown = (riskManager.getState().currentDrawdownPercent || 0).toFixed(1);
     tradeEvents.regimeHourlySummary(exchange, regime, counts.entries, riskSummary, drawdown, fundEventData);
   };
@@ -2521,8 +2594,10 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     getRecoveryModule: () => recoveryModule,
     lookupOrNull, restoredEntryStaleMs, stampKnownFilledSize,
     handleOrderFill, knownTpCancelExecution, bookTpCancelExecution,
-    cancelBodyTpForReplace, placeBodyTp,
-    reconcilePendingPlacements, completeOwedCycleReset,
+    cancelBodyTpForReplace, placeBodyTp, orphanGate,
+    reconcilePendingPlacements, completeOwedCycleReset, recheckOrphanGate,
+    // Declared below; only called from a reconcile tick, after start().
+    retryOrphanRectification: () => startupRecovery.retryOrphanRectification(),
     saveLiveState,
   });
 
@@ -2536,9 +2611,12 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     getOrderExecutor: () => orderExecutor,
     getRecoveryModule: () => recoveryModule,
     getPriceIncrement: () => priceIncrement,
+    getProductDetails: () => productDetails,
     lookupOrNull, restoredEntryStaleMs, calculateDynamicTpPercent,
     handleOrderFill, knownTpCancelExecution, bookTpCancelExecution, catchUpTerminalEntry,
     cancelBodyTpForReplace, placeBodyTp, placeTakeProfitOrder,
+    planBodyTp, sizeBodyTpAt, linkBodyBuysToTp, orphanGate,
+    isRectificationUnsafe: () => tpPlacementInFlight.size > 0 || engineLocks.getFlags().fillInProgress > 0,
     recoverUnbookedOwnedEntryTranches, sealLegacyClosure,
     loadLiveState, saveLiveState, refreshRealizedFromCyclePairs,
     syncActiveCycleIdAfterRecalc, resyncLiveCycleCountersAfterRecalc,
@@ -2798,7 +2876,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     exchange, pair, productId, baseCurrency, fundLabel, config, logger, callbacks,
     positionState, replacePositionState,
     fillLedger, riskManager, ladderCalculator, engineLocks,
-    pendingMergeTpOrders, dustWaitLoggedQty,
+    pendingMergeTpOrders, dustWaitLoggedQty, tpPlacementInFlight, orphanGate,
     getIsRunning: () => isRunning,
     getAdapter: () => adapter,
     getOrderExecutor: () => orderExecutor,
@@ -3025,6 +3103,9 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
         + completedMergeTpOrders.pendingTimerCount,
       updateMetrics,
       ensureTakeProfitPlaced,
+      planBodyTp,
+      placeBodyTp,
+      recheckOrphanGate,
       refreshDrawdownGuard,
       getOrderExecutor: () => orderExecutor,
       resetCycle: () => resetCycle(),

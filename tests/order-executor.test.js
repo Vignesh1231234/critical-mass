@@ -1801,3 +1801,146 @@ describe('getOrder lookup failures are logged, not swallowed', () => {
     }
   });
 });
+
+describe('order-executor placements carry a fund-scoped client order id', () => {
+  const { isEngineClientOrderId } = require('../src/engine-client-order-id');
+  const { loadPlacementIntents } = require('../src/placement-intent-storage');
+
+  const EXCHANGE = 'coinbase';
+  // One fund per test: a failed placement leaves its intent blocking that fund.
+  let fundSeq = 0;
+  const nextPair = () => `CLIENT-ID-TEST-${++fundSeq}`;
+  const configFor = (over = {}) => ({
+    entryOffsetBps: 10,
+    entryMaxRetries: 3,
+    tpUpdateThresholdPct: 0.5,
+    orderStaleMs: 30000,
+    cancelRateLimitMs: 0,
+    maxOpenOrders: 20,
+    ...over,
+  });
+  const unknownError = (clientOrderId) =>
+    Object.assign(new Error('unknown order outcome'), { status: 'unknown', unknownOutcome: true, clientOrderId });
+
+  /**
+   * Adapter stub that records, per placement call, the client order id sent
+   * and the client order id its durable intent carried at dispatch time.
+   */
+  const recordingAdapter = (PAIR, respond) => {
+    const sent = [];
+    const place = (side) => async (_productId, _size, _price, options = {}) => {
+      const dispatching = loadPlacementIntents(EXCHANGE, PAIR);
+      sent.push({ side, clientOrderId: options.clientOrderId, intentClientOrderIds: dispatching.map(i => i.clientOrderId) });
+      return respond(side, options, sent.length);
+    };
+    return {
+      sent,
+      adapter: {
+        placeLimitBuy: place('buy'),
+        placeLimitSell: place('sell'),
+        getOrder: async () => ({ status: 'OPEN', filledSize: 0 }),
+        getBidAsk: async () => ({ bid: 100_000, ask: 100_010 }),
+      },
+    };
+  };
+
+  const assertTagged = (PAIR) => (call) => {
+    assert.ok(isEngineClientOrderId(call.clientOrderId, EXCHANGE, PAIR), `tagged id expected, got ${call.clientOrderId}`);
+    assert.deepEqual(call.intentClientOrderIds, [call.clientOrderId], 'the durable intent carries the id that is sent');
+  };
+
+  it('entry bid, legacy TP, body TP and ladder rung each send a tagged id recorded on their intent', async (t) => {
+    const clock = useVirtualClock(t); // entry bid's fixed post-place verify delay
+    const PAIR = nextPair();
+    const { sent, adapter } = recordingAdapter(PAIR, (side, _o, n) => ({ success: true, orderId: `${side}-${n}` }));
+    const exec = createOrderExecutor(EXCHANGE, configFor(), adapter, 'BTC-USDC', {}, PAIR);
+
+    await clock.run(exec.placeEntryBid(1000, 100_000, 100_010));
+    await exec.placeTakeProfitOrder(0.01, 105_000, { forceUpdate: true });
+    await exec.placeBodyTpOrder(0.01, 106_000, 'body-a');
+    await clock.run(exec.placeLadderOrders([{ index: 0, price: 90_000, sizeUsdc: 900, assetQty: 0.01 }]));
+
+    assert.equal(sent.length, 4);
+    sent.forEach(assertTagged(PAIR));
+    assert.equal(new Set(sent.map(c => c.clientOrderId)).size, 4, 'each logical order has its own id');
+    exec.clearTimers();
+  });
+
+  it('an unknown outcome is reconciled by the same id that was sent', async () => {
+    const lookups = [];
+    const PAIR = nextPair();
+    const { sent, adapter } = recordingAdapter(PAIR, (_side, options) => { throw unknownError(options.clientOrderId); });
+    adapter.findOrderByClientOrderId = async (clientOrderId) => {
+      lookups.push(clientOrderId);
+      return { orderId: 'real-body-tp', status: 'OPEN', filledSize: 0 };
+    };
+    const exec = createOrderExecutor(EXCHANGE, configFor(), adapter, 'BTC-USDC', {}, PAIR);
+
+    const result = await exec.placeBodyTpOrder(0.01, 106_000, 'body-b');
+
+    assert.equal(result.success, true);
+    assert.equal(sent.length, 1, 'never re-placed');
+    assertTagged(PAIR)(sent[0]);
+    assert.deepEqual(lookups, [sent[0].clientOrderId]);
+  });
+
+  it('the taker retry after a post-only rejection is a new order with its own tagged id', async () => {
+    const PAIR = nextPair();
+    const { sent, adapter } = recordingAdapter(PAIR, (_side, options) => {
+      if (options.postOnly !== false) throw new Error('INVALID_LIMIT_PRICE_POST_ONLY');
+      return { success: true, orderId: 'taker-tp' };
+    });
+    const exec = createOrderExecutor(EXCHANGE, configFor(), adapter, 'BTC-USDC', {}, PAIR);
+
+    const result = await exec.placeTakeProfitOrder(0.01, 105_000, { forceUpdate: true });
+
+    assert.equal(result.success, true);
+    assert.equal(sent.length, 2);
+    sent.forEach(assertTagged(PAIR));
+    // Coinbase answers a reused client_order_id with the ORIGINAL (rejected)
+    // order, so a retry after a definite reject must not reuse it.
+    assert.notEqual(sent[0].clientOrderId, sent[1].clientOrderId);
+  });
+
+  it('an entry bid re-placed after a post-only rejection gets a new tagged id', async (t) => {
+    const clock = useVirtualClock(t);
+    const PAIR = nextPair();
+    const { sent, adapter } = recordingAdapter(PAIR, (_side, _o, n) => (n === 1
+      ? { success: false, errorMessage: 'INVALID_LIMIT_PRICE_POST_ONLY' }
+      : { success: true, orderId: 'entry-2' }));
+    const exec = createOrderExecutor(EXCHANGE, configFor(), adapter, 'BTC-USDC', {}, PAIR);
+
+    const result = await clock.run(exec.placeEntryBid(1000, 100_000, 100_010));
+
+    assert.equal(result.success, true);
+    assert.equal(sent.length, 2);
+    sent.forEach(assertTagged(PAIR));
+    assert.notEqual(sent[0].clientOrderId, sent[1].clientOrderId);
+    exec.clearTimers();
+  });
+});
+
+describe('safeCancelOrder is exposed for untracked orders (startup orphan cancels)', () => {
+  it('polls an acknowledged cancel to its terminal status and reports the executed quantity', async (t) => {
+    const clock = useVirtualClock(t);
+    let polls = 0;
+    const adapter = {
+      cancelOrder: async () => ({ success: true }),
+      getOrder: async () => (++polls < 3 ? { status: 'OPEN', filledSize: 0 } : { status: 'CANCELLED', filledSize: 0.002, side: 'SELL' }),
+    };
+    const exec = createOrderExecutor('coinbase', baseConfig(), adapter, 'BTC-USDC', {});
+    assert.equal(typeof exec.safeCancelOrder, 'function');
+    const result = await clock.run(exec.safeCancelOrder('orphan-1'));
+    assert.equal(result.cancelled, true);
+    assert.equal(result.filledSize, 0.002);
+    assert.equal(polls, 3, 'kept polling until terminal');
+    assert.deepEqual(exec.getPendingOrdersList(), [], 'an untracked order is not tracked by the cancel');
+  });
+
+  it('reports unresolved when the order never reaches a terminal status', async (t) => {
+    const clock = useVirtualClock(t);
+    const adapter = { cancelOrder: async () => ({ success: true }), getOrder: async () => ({ status: 'OPEN', filledSize: 0 }) };
+    const exec = createOrderExecutor('coinbase', baseConfig(), adapter, 'BTC-USDC', {});
+    assert.deepEqual(await clock.run(exec.safeCancelOrder('orphan-2')), { cancelled: false, filled: false, filledSize: 0 });
+  });
+});

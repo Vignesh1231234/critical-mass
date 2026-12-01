@@ -42,7 +42,7 @@ const createOperatorActions = ({
   exchange, pair, productId, baseCurrency, fundLabel, config, logger, callbacks,
   positionState, replacePositionState,
   fillLedger, riskManager, ladderCalculator, engineLocks,
-  pendingMergeTpOrders, dustWaitLoggedQty,
+  pendingMergeTpOrders, dustWaitLoggedQty, tpPlacementInFlight, orphanGate,
   getIsRunning, getAdapter, getOrderExecutor, getMarketState, getPriceIncrement, getCycleResetGeneration,
   lookupOrNull, captureEntryAdmission, getState, getStatus,
   // Live fill pipeline and TP placement
@@ -54,6 +54,9 @@ const createOperatorActions = ({
   saveLiveState, refreshRealizedFromCyclePairs,
   syncActiveCycleIdAfterRecalc, resyncLiveCycleCountersAfterRecalc,
 }) => {
+  /** Operator refusal for an action on a body a gated orphan may be selling. */
+  const gatedMessage = (action, body) => `${action}: body ${body.id.slice(-8)} is held by the orphan gate (${orphanGate.describeFor(body.id)}) — resolve that orphan first; other bodies are unaffected`;
+
   /**
    * Update position state externally (e.g., from recalculate)
    * @param {Object} newPosition - New position values to merge
@@ -202,6 +205,18 @@ const createOperatorActions = ({
       }
       target = candidates[0];
     }
+
+    // A TP placement in flight for either body would land after the merge
+    // cleared (or removed) that body's TP — an orphaned sell (2026-11-21).
+    const placing = [source, target].find(b => tpPlacementInFlight?.has(b.id));
+    if (placing) {
+      return { success: false, message: `A TP placement for body ${placing.id.slice(-8)} is in flight — try again` };
+    }
+
+    // A gated orphan may be selling a candidate body's asset: never merge it
+    // (the merge cancels its TP and needs a new one the gate forbids).
+    const gated = [source, target].find(b => orphanGate?.blocks(b.id));
+    if (gated) return { success: false, message: gatedMessage('Merge refused', gated) };
 
     // Check both orders for partial fills before merging
     for (const body of [source, target]) {
@@ -408,6 +423,8 @@ const createOperatorActions = ({
     if (startCount < 2) {
       return { success: false, message: `Need at least 2 bodies to collapse, found ${startCount}` };
     }
+    const gatedBody = (positionState.celestialBodies || []).find(b => orphanGate?.blocks(b.id));
+    if (gatedBody) return { success: false, message: gatedMessage('Collapse refused', gatedBody) };
     // Acquire the merge lock ONCE for the whole collapse (defer to any in-flight
     // merge/reconcile). Inner manualMergeBody calls reenter that hold (#189).
     return engineLocks.withMergeLock(async () => {
@@ -511,6 +528,8 @@ const createOperatorActions = ({
 
     const body = (positionState.celestialBodies || []).find(b => b.id === bodyId);
     if (!body) return { success: false, message: `Body ${bodyId.slice(-8)} not found` };
+    // Refused before the cancel: a candidate's TP could not be re-placed.
+    if (orphanGate?.blocks(body.id)) return { success: false, message: gatedMessage('TP edit refused', body) };
 
     if (body.tpOrderId) {
       const outcome = await cancelBodyTpForReplace(body, 'Manual TP edit');
@@ -574,6 +593,7 @@ const createOperatorActions = ({
 
     const body = (positionState.celestialBodies || []).find(b => b.id === bodyId);
     if (!body) return { success: false, message: `Body ${bodyId.slice(-8)} not found` };
+    if (orphanGate?.blocks(body.id)) return { success: false, message: gatedMessage('TP edit refused', body) };
     if (body.avgPrice <= 0) return { success: false, message: 'Body has no avg price' };
     if (limitPrice <= body.avgPrice) return { success: false, message: `Price must be above avg cost ${fmtPrice(body.avgPrice)}` };
 
@@ -595,6 +615,15 @@ const createOperatorActions = ({
     }
     logger.info(`🔄 [${exchange}] Manual TP rebuild requested for ${positionState.totalAsset.toFixed(8)} ${baseCurrency}`);
     await placeTakeProfitOrder({ forceUpdate: true });
+    // The rebuild never bypasses the orphan gate; name what it left without a TP.
+    const bodies = positionState.celestialBodies || [];
+    const gatedBodies = bodies.filter(b => !b.tpOrderId && b.assetQty > 0 && orphanGate?.blocks(b.id));
+    if (gatedBodies.length > 0) {
+      return { success: false, message: `TP rebuild left ${gatedBodies.length} body(ies) without a TP: the orphan gate blocks ${gatedBodies.map(b => b.id.slice(-8)).join(', ')} (${orphanGate.describe()}) — every other body was rebuilt` };
+    }
+    if (bodies.length === 0 && orphanGate?.hasBlockingEntries()) {
+      return { success: false, message: `TP rebuild refused: the orphan gate holds an orphan that may be selling the position (${orphanGate.describe()}) — no legacy TP is placed until it is resolved` };
+    }
     return { success: true, message: `TP rebuilt for ${positionState.totalAsset.toFixed(8)} ${baseCurrency} @ ${fmtPrice(positionState.lastTpPrice)}` };
   };
 
@@ -1028,6 +1057,8 @@ const createOperatorActions = ({
       logger.info(`📦 [${exchange}] Extend for body ${body.id} / buy ${buyOrderId} already applied (${recordedQty} >= ${totals.assetQty}) — no-op retry`);
       return { success: true, bodyId: body.id, tier: body.tier, alreadyApplied: true };
     }
+    // Refused before the cancel: a candidate's TP could not be re-placed.
+    if (orphanGate?.blocks(body.id)) return { success: false, error: gatedMessage('Extend refused', body) };
 
     // Cancel the existing TP BEFORE growing the body, so the re-place below
     // sizes against the grown assetQty, not the stale one.

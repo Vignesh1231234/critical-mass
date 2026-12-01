@@ -74,7 +74,8 @@ describe('createTpPlacement (issue #1980)', () => {
   it('exposes the engine-facing TP placement functions', () => {
     const { api } = make();
     assert.deepEqual(Object.keys(api).sort(), [
-      'calculateDynamicTpPercent', 'placeBodyTp', 'placeBodyTpWithRetry', 'placeTakeProfitOrder',
+      'calculateDynamicTpPercent', 'linkBodyBuysToTp', 'placeBodyTp', 'placeBodyTpWithRetry',
+      'placeTakeProfitOrder', 'planBodyTp', 'sizeBodyTpAt',
     ]);
   });
 
@@ -262,5 +263,118 @@ describe('createTpPlacement (issue #1980)', () => {
       }],
     ]);
     assert.equal(positionState.activeTpOrderId, null);
+  });
+});
+
+// Startup recovery matches an orphaned engine TP to the body it was sized for
+// (planBodyTp for the planned price, sizeBodyTpAt for the size at the order's
+// own price), so both must agree exactly with what placeBodyTp places.
+describe('planBodyTp / sizeBodyTpAt agree with placeBodyTp', () => {
+  const cases = [
+    ['holdback split', 0.4, null],
+    ['sub-minimum full-body fallback', 0.29, { baseMinSize: '0.29', baseIncrement: '0.01' }],
+  ];
+  for (const [label, qty, productDetails] of cases) {
+    it(`${label}: the plan is the placement, and planning has no side effects`, async () => {
+      const { api, calls, positionState, live } = make();
+      live.productDetails = productDetails;
+      const b = body('buy-1', qty, 100);
+      positionState.celestialBodies = [b];
+
+      const plan = api.planBodyTp(b);
+      assert.equal(plan.skip, undefined);
+      assert.deepEqual(calls, [], 'planning places, saves and links nothing');
+      assert.equal(b.tpOrderId, null);
+      assert.deepEqual(api.sizeBodyTpAt(b, plan.tpPrice).sellQty, plan.sellQty);
+
+      assert.equal(await api.placeBodyTp(b), true);
+      assert.deepEqual(calls[0].slice(0, 3), ['placeBodyTpOrder', plan.sellQty, plan.tpPrice]);
+    });
+  }
+
+  it('sizeBodyTpAt reports dust when even the full body is below the exchange minimum', () => {
+    const { api, live } = make();
+    live.productDetails = { baseMinSize: '0.3', baseIncrement: '0.01' };
+    assert.equal('dust' in api.sizeBodyTpAt(body('buy-1', 0.29, 100), 101), true);
+  });
+
+  it('planBodyTp reports why no TP would be placed', () => {
+    const { api, live } = make();
+    live.productDetails = { baseMinSize: '0.3', baseIncrement: '0.01' };
+    assert.equal(api.planBodyTp(body('buy-1', 0.29, 100)).skip, 'dust');
+  });
+
+  it('linkBodyBuysToTp links every source buy of the body to the TP in one write', () => {
+    const { api, calls } = make();
+    const b = body('buy-1', 0.4, 100);
+    b.buyOrders.push({ orderId: 'buy-2' }, { orderId: 'core-migration' });
+    api.linkBodyBuysToTp(b, 'tp-9');
+    assert.deepEqual(calls, [['annotateFillsByOrderIds', ['buy-1', 'buy-2'], { sellOrderId: 'tp-9', bodyId: b.id, bodyTier: b.tier }]]);
+  });
+});
+
+describe('a body detached while its TP placement was in flight (review round 1)', () => {
+  for (const [label, outcome, level] of [
+    ['cancelled cleanly', { cancelled: true, filled: false, filledSize: 0 }, 'info'],
+    ['unresolved', { cancelled: false, filled: false, filledSize: 0 }, 'warn'],
+  ]) {
+    it(`never takes the accepted order; the order is cancelled as an orphan (${label})`, async () => {
+      const logs = [];
+      const logger = { info: (m) => logs.push(['info', m]), warn: (m) => logs.push(['warn', m]), error: (m) => logs.push(['error', m]), debug() {} };
+      const { api, calls, positionState, live } = make({ logger });
+      const b = body('buy-1', 0.4, 100);
+      positionState.celestialBodies = [b];
+      const cancels = [];
+      live.orderExecutor = {
+        placeBodyTpOrder: async (sellQty, tpPrice, bodyId, avgPrice, opts) => {
+          positionState.celestialBodies = []; // merged away / closed while the POST was in flight
+          if (opts.onAccepted) await opts.onAccepted({ orderId: 'tp-late' });
+          return { success: true, orderId: 'tp-late' };
+        },
+        cancelBodyTpOrder: async (bodyId, orderId) => { cancels.push([bodyId, orderId]); return outcome; },
+      };
+
+      assert.equal(await api.placeBodyTp(b), false);
+      assert.equal(b.tpOrderId, null, 'a detached body never owns the order');
+      assert.ok(!calls.some(c => c[0] === 'saveLiveStateGuarded' || c[0] === 'annotateFillsByOrderIds'));
+      assert.deepEqual(cancels, [[b.id, 'tp-late']]);
+      assert.ok(logs.some(([l, m]) => l === level && m.includes('tp-late'.slice(0, 8))), JSON.stringify(logs));
+    });
+  }
+
+  it('round 5: an unresolved cancel adds a zero-candidate gate entry, so the cancel is retried and the order released automatically', async () => {
+    const { createOrphanGate } = require('../src/orphan-gate');
+    const gate = {};
+    const { api, positionState, live } = make({ orphanGate: gate });
+    Object.assign(gate, createOrphanGate({ positionState, logger: noopLogger, exchange: 'coinbase', productId: 'BTC-USDC', baseCurrency: 'BTC' }));
+    const b = body('buy-1', 0.4, 100);
+    const other = body('buy-2', 0.4, 100);
+    positionState.celestialBodies = [b, other];
+    live.orderExecutor = {
+      placeBodyTpOrder: async (sellQty, tpPrice, bodyId, avgPrice, opts) => {
+        positionState.celestialBodies = [other];
+        if (opts.onAccepted) await opts.onAccepted({ orderId: 'tp-late' });
+        return { success: true, orderId: 'tp-late' };
+      },
+      cancelBodyTpOrder: async () => ({ cancelled: false, filled: false, filledSize: 0 }),
+    };
+    assert.equal(await api.placeBodyTp(b), false);
+    assert.deepEqual(positionState.orphanGate.orders['tp-late'].matchedBodyIds, [], 'sized for no live body');
+    assert.equal(gate.blocks(other.id), false, 'it blocks nothing');
+  });
+
+  it('round 5: a clean cancel adds no gate entry', async () => {
+    const { createOrphanGate } = require('../src/orphan-gate');
+    const gate = {};
+    const { api, positionState, live } = make({ orphanGate: gate });
+    Object.assign(gate, createOrphanGate({ positionState, logger: noopLogger, exchange: 'coinbase', productId: 'BTC-USDC', baseCurrency: 'BTC' }));
+    const b = body('buy-1', 0.4, 100);
+    positionState.celestialBodies = [b];
+    live.orderExecutor = {
+      placeBodyTpOrder: async () => { positionState.celestialBodies = []; return { success: true, orderId: 'tp-late' }; },
+      cancelBodyTpOrder: async () => ({ cancelled: true, filled: false, filledSize: 0 }),
+    };
+    assert.equal(await api.placeBodyTp(b), false);
+    assert.equal(positionState.orphanGate, undefined);
   });
 });
