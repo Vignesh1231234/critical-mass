@@ -96,13 +96,13 @@ export const CONFIG_FIELD_LABELS = {
   sizeEvaluationCycles: 'Size Evaluation Cycles',
   sizeEvaluationMaxHours: 'Size Eval Max Hours',
   sizeMinSampleSize: 'Size Min Sample Size',
-  sizeAbsoluteMinBase: 'Size Absolute Min Base',
-  sizeAbsoluteMaxBase: 'Size Absolute Max Base',
+  sizeAbsoluteMinBase: 'Min Base Size',
+  sizeAbsoluteMaxBase: 'Max Base Size',
   sizeTargetUtilization: 'Size Target Utilization',
   sizeMaxChangePercent: 'Size Max Change %',
-  sizeAutoCycleBuys: 'Auto Cycle Buys',
-  sizeMinCycleBuys: 'Min Cycle Buys',
-  sizeMaxCycleBuys: 'Max Cycle Buys',
+  sizeAutoCycleBuys: 'Auto-Adjust Max Cycle Buys',
+  sizeMinCycleBuys: 'Min Auto Cycle Buys',
+  sizeMaxCycleBuys: 'Max Auto Cycle Buys',
   longTermBiasEnabled: 'Long-Term Bias',
   aggressivenessSuggestionHours: 'Suggestion Delay (hours)',
   longTermLookbackDays: 'Long-Term Lookback Days',
@@ -123,9 +123,12 @@ export const CONFIG_FIELD_LABELS = {
 export function humanizeConfigError(message) {
   if (typeof message !== 'string') return ''
   return message.split('; ').map(part => {
-    const humanized = part.replace(/^(?:regime\.)?([A-Za-z][A-Za-z0-9]*)(?=:|\s|$)/, (token, key) => CONFIG_FIELD_LABELS[key] || token)
+    const preset = part.match(/^(conservative|moderate|aggressive|maximum)\.(.*)$/i)
+    const level = preset ? `${preset[1][0].toUpperCase()}${preset[1].slice(1)} — ` : ''
+    const detail = preset ? preset[2] : part
+    const humanized = detail.replace(/^(?:regime\.)?([A-Za-z][A-Za-z0-9]*)(?=:|\s|$)/, (token, key) => CONFIG_FIELD_LABELS[key] || token)
     // Cross-field constraints name the partner as well as the leading field.
-    return humanized.replace(/(must be less than )(\w+)$/, (token, prefix, key) => `${prefix}${CONFIG_FIELD_LABELS[key] || key}`)
+    return level + humanized.replace(/(must (?:be less than|not exceed) )(\w+)$/, (token, prefix, key) => `${prefix}${CONFIG_FIELD_LABELS[key] || key}`)
   }).join('; ')
 }
 

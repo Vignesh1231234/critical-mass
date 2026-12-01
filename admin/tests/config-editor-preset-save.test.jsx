@@ -89,9 +89,9 @@ describe('ConfigEditor preset save lifecycle', () => {
     await screen.findByRole('button', { name: /Conservative/ })
     editConservativeFactor()
     fireEvent.click(screen.getByRole('button', { name: /Save Presets/ }))
-    save.resolve(response(400, { errors: ['invalid preset'] }))
+    save.resolve(response(400, { errors: ['moderate.minIntervalMs must not exceed maxIntervalMs', 'invalid preset'] }))
 
-    await screen.findByText('invalid preset')
+    await screen.findByText('Moderate — Min Interval must not exceed Max Interval, invalid preset')
     expect(screen.getByLabelText('k Factor').value).toBe('1.1')
     expect(screen.getByRole('button', { name: /Save Presets/ }).disabled).toBe(false)
     expect(screen.getByRole('button', { name: 'Reset' }).matches(':disabled')).toBe(false)
