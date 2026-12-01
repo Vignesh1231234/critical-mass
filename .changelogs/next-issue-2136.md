@@ -1,0 +1,1 @@
+- Backups now exclude temporary exchange API key files, and restores skip temporary credential and configuration files left by interrupted saves.

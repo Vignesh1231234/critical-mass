@@ -894,6 +894,10 @@ describe('checkRestorePreconditions mirrors the applier refusals without extract
     writeJson(path.join(dest.dataDir, 'coinbase', 'ETH-USDC', 'placement-intents.json'), intents);
     const cases = [
       'OPERATOR-AUTH.JSON', 'COINBASE-KEYS.JSON',
+      'coinbase/ETH-USDC/gemini-keys.json.123.fixture.TMP',
+      'CONFIG.JSON.123.fixture.tmp',
+      'gemini-keys.json.123.cafe\u0301.tmp',
+      'config.json.123.cafe\u0301.tmp',
       'coinbase/ETH-USDC/PLACEMENT-INTENTS.JSON',
       'coinbase/ETH-USDC/REGIME-STATE.JSON',
       'coinbase/ETH-USDC/.DCA-IMPORT-JOURNAL.JSON',
