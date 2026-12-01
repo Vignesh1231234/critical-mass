@@ -53,6 +53,8 @@ function tokenize(text) {
   function scan(substitution = false) {
     const parens = [];
     const braces = [];
+    const classHeads = [];
+    let brackets = 0;
     let regexAllowed = true;
     let statement = !substitution;
     let functionIndex = -1;
@@ -77,10 +79,18 @@ function tokenize(text) {
       functionBody = undefined;
       const lineBreak = /[\r\n\u2028\u2029]/.test(text.slice(previousEnd, offset));
       const atStatement = statement || (lineBreak && !regexAllowed);
+      const declaration = atStatement || previous?.value === 'export' ||
+        (previous?.value === 'default' && beforePrevious?.value === 'export');
       const quoted = matchAt(QUOTED, text, offset);
       const regex = regexAllowed && text[offset] === '/' && matchAt(REGEX, text, offset);
       const word = matchAt(WORD, text, offset);
       const number = matchAt(NUMBER, text, offset);
+      const classHead = classHeads.at(-1);
+      const depth = parens.length + braces.length + brackets;
+      let classBody;
+      // An extends expression may contain its own braces, including a nested class.
+      if (classHead?.depth === depth && text[offset] === '{') classBody = classHeads.pop();
+      else if (classHead?.index === tokens.length - 1 && !word) classHeads.pop();
       if (text[offset] === '`') {
         offset++;
         let chunk = matchAt(TEMPLATE_CHUNK, text, offset);
@@ -111,10 +121,12 @@ function tokenize(text) {
       } else if (word) {
         if (value === 'function' && !isMemberOperator(previous)) {
           functionIndex = tokens.length;
-          functionExpression = !(atStatement || (previous?.value === 'async' && asyncStatement) ||
-            (previous?.value === 'default' && beforePrevious?.value === 'export') || previous?.value === 'export');
+          functionExpression = !(declaration || (previous?.kind === 'word' && previous.value === 'async' && asyncStatement));
         }
-        asyncStatement = value === 'async' && (atStatement || previous?.value === 'export' || previous?.value === 'default');
+        if (value === 'class' && !isMemberOperator(previous)) {
+          classHeads.push({ index: tokens.length, depth, declaration });
+        }
+        asyncStatement = value === 'async' && declaration;
         tokens.push({ kind: 'word', value });
         regexAllowed = (BEFORE_EXPRESSION.test(value) || (value === 'of' && parens.at(-1)?.control === 'for')) &&
           !isMemberOperator(previous);
@@ -133,14 +145,16 @@ function tokenize(text) {
         }
         const closed = value === ')' ? parens.pop() : undefined;
         functionBody = closed?.body;
+        if (value === '[') brackets++;
+        if (value === ']') brackets--;
         if (value === '{') {
-          braces.push(followsFunction ? followsFunction === 'declaration' :
+          braces.push(classBody ? classBody.declaration : followsFunction ? followsFunction === 'declaration' :
             statement || (previous?.kind === 'punctuation' && previous.value === ')'));
         }
         const endsStatement = value === ')' ? Boolean(closed?.control) : value === '}' && braces.pop();
         regexAllowed = endsStatement || !/^(?:\)|\]|\}|\.|\?\.|\+\+|--)$/.test(value);
         statement = endsStatement || value === ';' ||
-          (value === '{' && Boolean(followsFunction || previous?.value === '=>' || braces.at(-1)));
+          (value === '{' && Boolean(classBody || followsFunction || previous?.value === '=>' || braces.at(-1)));
       }
     }
   }
