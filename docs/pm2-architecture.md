@@ -297,8 +297,11 @@ Each non-empty file rotates at 20 MiB or on the first check after local
 midnight. The gateway publishes a timestamped gzip archive beside the log
 before truncating the live file in place, and keeps five archives per file.
 The gateway also copies entries appended while compression is in progress.
-Copy-truncate still has a small race between the final size check and
-truncation. Log bursts can exceed 20 MiB between checks. After a restart,
+An attempt that cannot catch up within the copy budget leaves the live log
+intact and retries on a later check. Copy-truncate still has a small race
+between the final size check and truncation. Temporary archives left by an
+interrupted rotation are removed during startup or a later rotation if they
+are at least ten minutes old. Log bursts can exceed 20 MiB between checks. After a restart,
 the newest archive date or the file's creation date supplies the initial
 rollover date. Missing logs warn
 once per absence, and other I/O errors warn without interrupting the gateway. Checking

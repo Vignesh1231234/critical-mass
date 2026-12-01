@@ -4,6 +4,7 @@ const { appendFile, mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, w
 const { appendFileSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { Readable } = require('node:stream');
 const { gunzipSync } = require('node:zlib');
 const { createLogRotator, getPm2LogPaths } = require('../src/log-rotator');
 const { apps } = require('../ecosystem.config.cjs');
@@ -99,11 +100,80 @@ test('includes writes that arrive after the rotation snapshot starts', async t =
   assert.equal((await stat(file)).size, 0);
 });
 
+test('a failed gzip pipeline preserves the live log and removes the partial archive', async t => {
+  const { root, file, create, warnings, archives } = await fixture(t);
+  await writeFile(file, 'original');
+  const handle = await open(file, 'r');
+  const prototype = Object.getPrototypeOf(handle);
+  await handle.close();
+  const failedRead = t.mock.method(prototype, 'createReadStream', () => Readable.from((async function* () {
+    yield 'partial';
+    throw Object.assign(new Error('simulated read failure'), { code: 'EIO' });
+  })()));
+
+  const rotator = create({ maxSizeBytes: 1 });
+  await rotator.tick();
+  assert.deepEqual(await readdir(root), ['gateway.log']);
+  assert.equal(await readFile(file, 'utf8'), 'original');
+  assert.match(warnings[0], /EIO/);
+  failedRead.mock.restore();
+
+  await rotator.tick();
+  assert.equal((await archives()).length, 1);
+  assert.equal((await stat(file)).size, 0);
+});
+
+test('a continuously growing file cannot hold up rotation of later logs', async t => {
+  const { root, file, create, warnings } = await fixture(t);
+  const nextFile = path.join(root, 'next.log');
+  await writeFile(file, 'initial');
+  await writeFile(nextFile, 'next');
+  const handle = await open(file, 'r');
+  const prototype = Object.getPrototypeOf(handle);
+  const createReadStream = handle.createReadStream;
+  await handle.close();
+
+  t.mock.method(prototype, 'createReadStream', function (options) {
+    appendFileSync(file, '!');
+    return createReadStream.call(this, options);
+  });
+  await create({ files: [file, nextFile], maxSizeBytes: 1 }).tick();
+  assert.match(await readFile(file, 'utf8'), /^initial!+$/);
+  assert.equal((await stat(nextFile)).size, 0);
+  assert.equal((await readdir(root)).filter(name => name.includes('gateway.log__')).length, 0);
+  assert.match(warnings[0], /changed too quickly/);
+});
+
+test('stop cancels an active copy before it can truncate the log', async t => {
+  const { root, file, create, warnings } = await fixture(t);
+  await writeFile(file, 'original');
+  const handle = await open(file, 'r');
+  const prototype = Object.getPrototypeOf(handle);
+  await handle.close();
+
+  const started = Promise.withResolvers();
+  t.mock.method(prototype, 'createReadStream', () => {
+    started.resolve();
+    return new Readable({ read() {} });
+  });
+  const rotator = create({ maxSizeBytes: 1 });
+  const tick = rotator.tick();
+  await started.promise;
+  assert.strictEqual(rotator.stop(), tick);
+  await tick;
+  assert.deepEqual(await readdir(root), ['gateway.log']);
+  assert.equal(await readFile(file, 'utf8'), 'original');
+  assert.deepEqual(warnings, []);
+});
+
 test('retains the latest five archives through same-second collisions', async t => {
   const { root, file, create, archives } = await fixture(t);
   const date = new Date(2026, 0, 1, 12);
   const stem = 'gateway.log__2026-01-01_12-00-00';
-  await writeFile(path.join(root, `${stem}.gz.tmp`), 'interrupted run');
+  await writeFile(path.join(root, `${stem}.gz.tmp`), 'recent temporary file');
+  const stale = path.join(root, `${stem}-99.gz.tmp`);
+  await writeFile(stale, 'interrupted run');
+  await utimes(stale, new Date(0), new Date(0));
   await writeFile(path.join(root, 'other.log__2026-01-01_12-00-00.gz'), 'unrelated');
   const rotator = create({ maxSizeBytes: 1, now: () => date });
   for (let i = 1; i <= 12; i++) {
@@ -113,7 +183,8 @@ test('retains the latest five archives through same-second collisions', async t 
   const saved = (await archives()).filter(name => name.startsWith(stem));
   const contents = await Promise.all(saved.map(async name => gunzipSync(await readFile(path.join(root, name))).toString()));
   assert.deepEqual(contents.map(Number).sort((a, b) => a - b), [8, 9, 10, 11, 12]);
-  assert.equal(await readFile(path.join(root, `${stem}.gz.tmp`), 'utf8'), 'interrupted run');
+  assert.equal(await readFile(path.join(root, `${stem}.gz.tmp`), 'utf8'), 'recent temporary file');
+  await assert.rejects(stat(stale), { code: 'ENOENT' });
   assert.equal(await readFile(path.join(root, 'other.log__2026-01-01_12-00-00.gz'), 'utf8'), 'unrelated');
 });
 
