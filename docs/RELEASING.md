@@ -5,9 +5,10 @@ Critical Mass uses a single release branch: `main`. The Release workflow runs on
 Pull requests that touch the Docker packaging (`Dockerfile`, `docker/`, `docker-entrypoint.sh`, dependency manifests and similar) run the path-filtered **Docker check** workflow, which builds the linux/amd64 image without pushing, scans it for fixable HIGH and CRITICAL vulnerabilities, and runs the seed-config, storage, and stop-order smoke tests, so a broken image is caught before a tag exists. It is deliberately not a required check, because a path-filtered required check would leave unrelated PRs pending; reviewers should look for it on Docker-related PRs.
 
 The required `build (26.x)` check reports the combined results of the
-parallel backend, admin, and typecheck jobs. The Docker PR check uses the
-default branch's amd64 release build cache in read-only mode and disables
-Trivy's Actions cache. The admin paths that trigger Docker check are
+parallel backend (strict typecheck followed by tests) and admin jobs. The
+Docker PR check uses the default branch's amd64 release build cache in
+read-only mode and disables Trivy's Actions cache. The admin paths that
+trigger Docker check are
 `admin/package*.json`, `admin/vite.config.js`, `admin/postcss.config.js`, and
 `admin/index.html`. The storage smoke test uses the candidate image for both
 its shell fixtures and entrypoint checks.
