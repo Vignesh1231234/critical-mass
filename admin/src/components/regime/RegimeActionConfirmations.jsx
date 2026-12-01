@@ -21,7 +21,8 @@ export function CancelLadderConfirmation({ open, busy, orderCount, onClose, onCo
       onConfirm={onConfirm}
     >
       <p className="text-gray-400 text-xs mb-4">
-        The fund will no longer place new ladder orders and will only enter positions through reactive buys (market, fill-or-kill).
+        In Reactive mode, volatility or timer triggers place post-only limit buys below the current bid.
+        If Auto-Switch on Vol is enabled, high volatility can still switch the fund back to Ladder mode when it has no open position.
       </p>
     </ConfirmDialog>
   )

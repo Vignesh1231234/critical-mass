@@ -1,0 +1,1 @@
+- The Cancel Ladder dialog now explains that Reactive entries use post-only limit buys below the current bid and that Auto-Switch on Vol can restore Ladder mode when the fund has no open position.
