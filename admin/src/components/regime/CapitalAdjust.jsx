@@ -1,7 +1,7 @@
 import Button from '../ui/Button'
 import { describeConfigSaveError } from '../../utils/configSaveError.mjs'
 import { apiPut } from '../../utils/apiClient'
-import React, { useId, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { computeCapitalAdjustment } from '../../utils/capitalAdjustment.mjs'
 import { signedPrefix } from '../../utils/pnlFormat.mjs'
 
@@ -16,6 +16,20 @@ function CapitalAdjust({ apy, exchange, pairQuery, fetchConfig, fetchStatus, add
   const [capitalAdjustMode, setCapitalAdjustMode] = useState(false)
   const [capitalAdjustValue, setCapitalAdjustValue] = useState('')
   const [capitalAdjusting, setCapitalAdjusting] = useState(false)
+  const triggerRef = useRef(null)
+  const restoreTriggerFocus = useRef(false)
+
+  useEffect(() => {
+    if (!capitalAdjustMode && restoreTriggerFocus.current) {
+      triggerRef.current?.focus()
+      restoreTriggerFocus.current = false
+    }
+  }, [capitalAdjustMode])
+
+  const closeEditor = () => {
+    restoreTriggerFocus.current = true
+    setCapitalAdjustMode(false)
+  }
 
   const handleCapitalAdjust = async () => {
     const newAvailable = parseFloat(capitalAdjustValue)
@@ -25,7 +39,7 @@ function CapitalAdjust({ apy, exchange, pairQuery, fetchConfig, fetchStatus, add
       return
     }
     if (adjustment.noop) {
-      setCapitalAdjustMode(false)
+      closeEditor()
       return
     }
     const { delta, updates } = adjustment
@@ -58,7 +72,7 @@ function CapitalAdjust({ apy, exchange, pairQuery, fetchConfig, fetchStatus, add
       addToast?.({ type: 'error', title: 'Adjust Failed', message: describeConfigSaveError(null, err).message })
     }
     setCapitalAdjusting(false)
-    setCapitalAdjustMode(false)
+    closeEditor()
   }
 
   if (capitalAdjustMode) {
@@ -73,7 +87,7 @@ function CapitalAdjust({ apy, exchange, pairQuery, fetchConfig, fetchStatus, add
           onChange={(e) => setCapitalAdjustValue(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') handleCapitalAdjust()
-            if (e.key === 'Escape') setCapitalAdjustMode(false)
+            if (e.key === 'Escape') closeEditor()
           }}
           autoFocus
           disabled={capitalAdjusting}
@@ -83,23 +97,27 @@ function CapitalAdjust({ apy, exchange, pairQuery, fetchConfig, fetchStatus, add
           disabled={capitalAdjusting}
           variant="quiet-success" size="inline"
           title="Apply"
+          aria-label={capitalAdjusting ? 'Applying capital adjustment' : 'Apply capital adjustment'}
         >
-          {capitalAdjusting ? '...' : '✓'}
+          {capitalAdjusting ? '...' : <span aria-hidden="true">✓</span>}
         </Button>
         <Button
-          onClick={() => setCapitalAdjustMode(false)}
+          onClick={closeEditor}
           variant="quiet" size="inline"
           title="Cancel"
+          aria-label="Cancel capital adjustment"
         >
-          {'✗'}
+          <span aria-hidden="true">✗</span>
         </Button>
       </span>
     )
   }
 
   return (
-    <span
-      className="text-cyan-400 cursor-pointer hover:underline"
+    <button
+      ref={triggerRef}
+      type="button"
+      className="text-cyan-400 cursor-pointer hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-sm"
       onClick={() => {
         setCapitalAdjustValue(String(Math.round(apy.availableCapital || 0)))
         setCapitalAdjustMode(true)
@@ -107,7 +125,7 @@ function CapitalAdjust({ apy, exchange, pairQuery, fetchConfig, fetchStatus, add
       title="Click to adjust available capital (updates deposited & max)"
     >
       Available: ${apy.availableCapital?.toLocaleString()}
-    </span>
+    </button>
   )
 }
 
