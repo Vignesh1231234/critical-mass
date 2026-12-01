@@ -133,6 +133,11 @@ describe('backup-service — createBackup/restoreBackup', () => {
     assert.ok(result.sizeBytes > 0);
     createdBackups.push(result.filename);
 
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(BACKUP_DIR).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(path.join(BACKUP_DIR, result.filename)).mode & 0o777, 0o600);
+    }
+
     const listed = await listBackups();
     assert.ok(listed.some(b => b.filename === result.filename));
   });

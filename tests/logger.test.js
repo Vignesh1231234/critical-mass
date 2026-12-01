@@ -184,10 +184,15 @@ describe('getLogFile / loadTransactionHistory route per fund (issue #543)', () =
 
     it('migrates via temp+rename and keeps a one-time backup', () => {
       seed(legacy);
+      if (process.platform !== 'win32') fs.chmodSync(file(), 0o644);
       loggerModule.ensureLogFile('coinbase', 'BTC-USDC');
       assert.equal(fs.readFileSync(file(), 'utf8'), `Timestamp\t${legacyHeader}\n\t2024-01-01\tBUY\t100\n`);
       const backup = `${file()}.pre-timestamp-migration`;
       assert.equal(fs.readFileSync(backup, 'utf8'), legacy);
+      if (process.platform !== 'win32') {
+        assert.equal(fs.statSync(file()).mode & 0o777, 0o600);
+        assert.equal(fs.statSync(backup).mode & 0o777, 0o600);
+      }
       assert.deepEqual(fs.readdirSync(path.dirname(file())).filter(f => f.endsWith('.tmp')), []);
     });
 
@@ -235,6 +240,10 @@ describe('getLogFile / loadTransactionHistory route per fund (issue #543)', () =
     const ethFile = path.join(tmpDir, 'coinbase', 'ETH-USDC', 'transactions.tsv');
     assert.ok(fs.existsSync(btcFile));
     assert.ok(fs.existsSync(ethFile));
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(btcFile).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(ethFile).mode & 0o777, 0o600);
+    }
 
     const btcHistory = loggerModule.loadTransactionHistory('coinbase', 'BTC-USDC');
     const ethHistory = loggerModule.loadTransactionHistory('coinbase', 'ETH-USDC');
