@@ -16,6 +16,7 @@ const { fmtCurrency: fmtPrice, BASIS_POINTS_DIVISOR, ENTRY_NOT_ADMITTED, isFille
 const { placeWithUnknownReconcile } = require('./placement-reconcile');
 const { createContextLogger } = require('./logger');
 const { createExecutorOrderState } = require('./executor-order-state');
+const { createEngineClientOrderId } = require('./engine-client-order-id');
 
 /**
  * @typedef {import('./types').RegimeStrategyConfig} RegimeStrategyConfig
@@ -46,12 +47,24 @@ const createOrderExecutor = (exchange, config, adapter, productId, callbacks = {
    * while an earlier one is unresolved — across restarts (#472).
    * @param {string} action - What is being placed, e.g. 'entry_bid'
    * @param {'buy'|'sell'} side - Order side
-   * @param {{price?: number, size?: number, sizeUsdc?: number, bodyId?: string, ladderIndex?: number}} [details] - Requested order parameters
+   * @param {{price?: number, size?: number, sizeUsdc?: number, bodyId?: string, ladderIndex?: number, clientOrderId?: string}} [details] - Requested order parameters
    * @returns {{intent: Object}} Options bag for placeWithUnknownReconcile
    */
   const intentFor = (action, side, details = {}) => ({
     intent: { exchange, pair, action, side, ...details },
   });
+
+  /**
+   * A fresh fund-scoped client order id for one logical order. It is written
+   * to the placement intent BEFORE dispatch and sent with the order, so a
+   * crash or an ambiguous outcome is reconciled by the exact id the exchange
+   * holds, and startup recovery can prove the order is this fund's own. Each
+   * placeWithUnknownReconcile call is one logical order: a re-placement after
+   * a definite reject or an immediate cancel gets a new id (Coinbase answers
+   * a reused client_order_id with the original order instead of a new one).
+   * @returns {string}
+   */
+  const newClientOrderId = () => createEngineClientOrderId(exchange, pair);
   const orderState = createExecutorOrderState({
     mode: 'live',
     onUntrackedFill: (orderId) => {
@@ -329,11 +342,12 @@ const createOrderExecutor = (exchange, config, adapter, productId, callbacks = {
     // Reconcile an ambiguous 'unknown' outcome by client_order_id (issue #226
     // follow-up) instead of treating a network error as a clean failure — a
     // real entry bid may have reached the exchange despite it.
+    const clientOrderId = newClientOrderId();
     const result = await placeWithUnknownReconcile(
       adapter,
       productId,
-      () => adapter.placeLimitBuy(productId, assetQty, bidPrice, { postOnly: true }),
-      intentFor('entry_bid', 'buy', { price: bidPrice, size: assetQty, sizeUsdc, ...(staleMs > 0 ? { staleMs } : {}) }),
+      () => adapter.placeLimitBuy(productId, assetQty, bidPrice, { postOnly: true, clientOrderId }),
+      intentFor('entry_bid', 'buy', { price: bidPrice, size: assetQty, sizeUsdc, clientOrderId, ...(staleMs > 0 ? { staleMs } : {}) }),
     );
 
     // An unresolved outcome is NOT a clean failure: a real bid may be resting
@@ -539,11 +553,12 @@ const createOrderExecutor = (exchange, config, adapter, productId, callbacks = {
         // Reconcile an ambiguous 'unknown' outcome by client_order_id (issue
         // #226 follow-up) instead of treating a network error as a clean
         // failure — a real TP sell may have reached the exchange despite it.
+        const clientOrderId = newClientOrderId();
         result = await placeWithUnknownReconcile(
           adapter,
           productId,
-          () => adapter.placeLimitSell(productId, roundedQty, roundedPrice),
-          intentFor('take_profit', 'sell', { price: roundedPrice, size: roundedQty }),
+          () => adapter.placeLimitSell(productId, roundedQty, roundedPrice, { clientOrderId }),
+          intentFor('take_profit', 'sell', { price: roundedPrice, size: roundedQty, clientOrderId }),
         );
       } catch (err) {
         // POST_ONLY_REJ means TP price is below current bid — price already passed TP level.
@@ -554,11 +569,13 @@ const createOrderExecutor = (exchange, config, adapter, productId, callbacks = {
             price: roundedPrice,
             retryMode: 'taker',
           });
+          // The post-only order was definitively rejected; this is a new order.
+          const takerClientOrderId = newClientOrderId();
           result = await placeWithUnknownReconcile(
             adapter,
             productId,
-            () => adapter.placeLimitSell(productId, roundedQty, roundedPrice, { postOnly: false }),
-            intentFor('take_profit_taker', 'sell', { price: roundedPrice, size: roundedQty }),
+            () => adapter.placeLimitSell(productId, roundedQty, roundedPrice, { postOnly: false, clientOrderId: takerClientOrderId }),
+            intentFor('take_profit_taker', 'sell', { price: roundedPrice, size: roundedQty, clientOrderId: takerClientOrderId }),
           );
         } else {
           throw err;
@@ -1092,11 +1109,12 @@ const createOrderExecutor = (exchange, config, adapter, productId, callbacks = {
       // Body TPs should not use post_only — when market reaches TP price, the order must fill.
       // Reconcile an ambiguous 'unknown' outcome by client_order_id (issue #226
       // follow-up) instead of treating a network error as a clean failure.
+      const clientOrderId = newClientOrderId();
       const result = await placeWithUnknownReconcile(
         adapter,
         productId,
-        () => adapter.placeLimitSell(productId, roundedQty, roundedPrice, { postOnly: false }),
-        { ...intentFor('body_tp', 'sell', { price: roundedPrice, size: roundedQty, bodyId }), onAccepted },
+        () => adapter.placeLimitSell(productId, roundedQty, roundedPrice, { postOnly: false, clientOrderId }),
+        { ...intentFor('body_tp', 'sell', { price: roundedPrice, size: roundedQty, bodyId, clientOrderId }), onAccepted },
       );
 
       if (result.success) {
@@ -1319,11 +1337,12 @@ const createOrderExecutor = (exchange, config, adapter, productId, callbacks = {
       // Reconcile an ambiguous 'unknown' outcome by client_order_id (issue
       // #226 follow-up) instead of treating a network error as a clean
       // failure — a real ladder entry may have reached the exchange despite it.
+      const clientOrderId = newClientOrderId();
       const result = await placeWithUnknownReconcile(
         adapter,
         productId,
-        () => adapter.placeLimitBuy(productId, level.assetQty, level.price, { postOnly: true }),
-        intentFor('ladder_entry', 'buy', { price: level.price, size: level.assetQty, sizeUsdc: level.sizeUsdc, ladderIndex: level.index }),
+        () => adapter.placeLimitBuy(productId, level.assetQty, level.price, { postOnly: true, clientOrderId }),
+        intentFor('ladder_entry', 'buy', { price: level.price, size: level.assetQty, sizeUsdc: level.sizeUsdc, ladderIndex: level.index, clientOrderId }),
       ).catch(err => {
         // A thrown reconcile is NOT a clean failure — folding it into
         // {success:false} here is what let the next rung (and the next tick)
