@@ -360,13 +360,29 @@ describe('maintenance lock', () => {
     assert.equal(call('POST', '/regime/start').nexted, true, 'no lock held → pass through');
 
     assert.equal(maintenance.beginMaintenance('restore b.zip').acquired, true);
-    const blocked = call('POST', '/regime/start');
-    assert.equal(blocked.nexted, false);
-    assert.equal(blocked.sent.code, 503);
-    assert.equal(blocked.sent.body.code, 'maintenance-in-progress');
+    for (const [method, path] of [
+      ['POST', '/regime/start'],
+      ['PUT', '/backups/config'],
+      ['DELETE', '/backups/backup-1.zip'],
+      ['PATCH', '/backups'],
+      ['PUT', '/backups/backup-1.zip/restore'],
+      ['DELETE', '/backups/fund-state/snap-1/coinbase/BTC-USDC/restore'],
+    ]) {
+      const blocked = call(method, path);
+      assert.equal(blocked.nexted, false, `${method} ${path}`);
+      assert.equal(blocked.sent.code, 503);
+      assert.equal(blocked.sent.body.code, 'maintenance-in-progress');
+    }
 
     assert.equal(call('GET', '/backups').nexted, true, 'reads stay available');
-    assert.equal(call('POST', '/backups/backup-1.zip/restore').nexted, true, 'restore route owns the lock');
+    for (const path of [
+      '/backups',
+      '/backups/backup-1.zip/restore',
+      '/backups/fund-state/snap-1/coinbase/BTC-USDC/restore',
+    ]) {
+      assert.equal(call('POST', path).nexted, true, `POST ${path} owns the lock`);
+      assert.equal(call('POST', `${path}/`).nexted, true, `POST ${path}/ owns the lock`);
+    }
     assert.equal(maintenance.beginMaintenance('another').acquired, false);
   });
 });

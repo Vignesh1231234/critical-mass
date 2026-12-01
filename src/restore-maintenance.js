@@ -18,10 +18,14 @@ let activeLock = null;
 
 /**
  * Paths (relative to the `/api` mount) that are allowed through the guard
- * because they OWN the lock. The restore endpoint must reach its handler so it
- * can report a structured 409 for a second concurrent restore.
+ * because their POST handlers acquire the lock. Those handlers report a
+ * structured 409 when another maintenance operation is already in progress.
  */
-const LOCK_OWNER_PATH = /^\/backups\/[^/]+\/restore\/?$/;
+const LOCK_OWNER_POST_PATHS = [
+  /^\/backups\/?$/,
+  /^\/backups\/[^/]+\/restore\/?$/,
+  /^\/backups\/fund-state\/[^/]+\/[^/]+\/[^/]+\/restore\/?$/,
+];
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -58,9 +62,9 @@ const getMaintenanceState = () => (activeLock ? { ...activeLock } : null);
 
 /**
  * Express middleware (mount on `/api`) that rejects mutating requests while a
- * restore holds the lock. Reads stay available so the dashboard can still
- * render, and the restore endpoint itself is exempt so a concurrent restore
- * gets the coordinator's structured 409 instead of this 503.
+ * maintenance operation holds the lock. Reads stay available so the dashboard
+ * can still render. Lock-owning POST requests reach their handlers to report
+ * contention with a structured 409.
  *
  * @param {import('express').Request} req
  * @param {import('express').Response} res
@@ -70,7 +74,7 @@ const getMaintenanceState = () => (activeLock ? { ...activeLock } : null);
 const maintenanceGuard = (req, res, next) => {
   if (!activeLock) return next();
   if (!MUTATING_METHODS.has(req.method)) return next();
-  if (LOCK_OWNER_PATH.test(req.path || '')) return next();
+  if (req.method === 'POST' && LOCK_OWNER_POST_PATHS.some((pattern) => pattern.test(req.path || ''))) return next();
   res.status(503).json({
     success: false,
     code: 'maintenance-in-progress',
