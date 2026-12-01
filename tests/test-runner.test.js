@@ -306,6 +306,47 @@ describe('scripts/test.js runner lifecycle', () => {
     assert.deepEqual(pick('src/coinbase/api.js'), ['tests/route.test.js']);
   });
 
+  it('distinguishes static dependencies from JavaScript literal contents and member calls', () => {
+    const { selectChangedTests } = require('../scripts/lib/test-dependencies');
+    const test = 'tests/scanner.test.js';
+    const source = [
+      '#!/usr/bin/env node',
+      "import named, { other as alias } from '../src/static.js';",
+      "export * as example from '../src/reexport.js';",
+      "// require('../src/ignored.js');",
+      "/* require('../src/ignored.js'); */",
+      `const string = "require('../src/ignored.js')";`,
+      "const regex = /[require('../src/ignored.js')]/;",
+      "if (string) /[require('../src/ignored.js')]/.test(string);",
+      "const divisor = 12 / require('../src/division.js') / 2;",
+      "const divided = function named() {} / require('../src/function-division.js') / 2;",
+      "function declaration() {} /[require('../src/ignored.js')]/.test(string);",
+      "class Example extends mixin({}) {} /'/; require('../src/after-class.js');",
+      "const classDivided = class extends class {} {} / require('../src/class-division.js') / 2;",
+      "`require('../src/ignored.js') ${{ inner: `nested ${require('../src/substitution.js')}` }}`;",
+      "require(`../src/template.js`);",
+      "require.resolve?.(`../src/resolved.js`);",
+      String.raw`require('\u002e./src/escaped.js');`,
+      "path.join(__dirname, '..', 'src', 'joined.js',);",
+      "path.resolve(__dirname, `../src`, 'path-resolved.js');",
+      "obj.require('../src/ignored.js'); obj?.require.resolve('../src/ignored.js');",
+      "obj.path.join(__dirname, '../src/ignored.js');",
+      "path.join(__dirname, '../src/ignored.js', dynamic);",
+      "path.resolve(__dirname, '/absolute', '../src/ignored.js');",
+      "require(`../src/ignored.js${dynamic}`);",
+      "require('../src/ignored.js' + suffix);",
+      "new require('../src/ignored.js');",
+    ].join('\n');
+    const dependencies = ['static', 'reexport', 'division', 'substitution', 'template',
+      'resolved', 'escaped', 'joined', 'path-resolved', 'function-division', 'after-class',
+      'class-division'].map(name => `src/${name}.js`);
+    const ignored = 'src/ignored.js';
+    const inventory = [test, ...dependencies, ignored];
+    const pick = (file) => selectChangedTests([file], [test], inventory, name => name === test ? source : '');
+    for (const file of dependencies) assert.deepEqual(pick(file), [test], file);
+    assert.deepEqual(pick(ignored), []);
+  });
+
   it('the actual CLI accepts forwarded selection and reporter options', { timeout: 10000 }, async () => {
     const repo = path.join(control, 'option-repo');
     fs.mkdirSync(path.join(repo, 'scripts/lib'), { recursive: true });

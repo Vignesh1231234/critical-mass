@@ -138,6 +138,7 @@ for (const cycles of [3000, 15000]) it(`keeps 30,000-fill requests and rendered 
 
   // Search/browse never clears a selected historical filter; keep it visible
   // even while the current option page does not contain that selected cycle.
+  await waitFor(() => expect(suggestions()).toEqual(['current', 'cycle-0']))
   fireEvent.change(screen.getByLabelText('Cycle ID'), { target: { value: '' } })
   await waitFor(() => expect(suggestions()).toHaveLength(101))
   expect(screen.getByText('Showing cycle cycle-0')).toBeTruthy()

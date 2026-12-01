@@ -191,8 +191,11 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
   let score = 0;
   let emas = { h21: 0, h50: 0, h200: 0, d20: 0 };
   let lastUpdate = 0;
+  let lastObservedPrice = 0;
   let candleCounts = { hourly: 0, daily: 0 };
   let updateTimer = null;
+  let scheduledIntervalMs = 0;
+  let lifecycle = 0;
   let staleLogged = false;
 
   // Long-term bias / depression score (Phase 1 of auto-aggressiveness)
@@ -201,6 +204,7 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
   // them to disk. The score is recomputed on each macro update cycle.
   /** @type {ReturnType<typeof createLongTermCandleStore>|null} */
   let longTermStore = null;
+  let longTermOptions = null;
   let longTermBias = null;
   const advisory = createAggressivenessAdvisory();
   let suggestion = null;
@@ -227,14 +231,17 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
 
   /**
    * Update macro regime: fetch candles, compute EMAs, score, classify
+   * @param {() => boolean} isCurrent - Whether this update still owns its lifecycle
    * @param {number} [currentPrice] - Optional current price override
    * @returns {Promise<boolean|undefined>}
    */
-  const updateObserved = async (currentPrice) => {
+  const updateObserved = async (isCurrent, currentPrice) => {
     const [rawHourly, rawDaily] = await Promise.all([
       fetchHourlyCandles(),
       fetchDailyCandles(),
     ]);
+
+    if (!isCurrent()) return;
 
     // Sort candles oldest-first (Coinbase may return newest-first)
     const hourlyCandles = (rawHourly || []).sort((a, b) => a.timestamp - b.timestamp);
@@ -279,6 +286,7 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
 
     // Use provided price or latest candle close
     const price = currentPrice || hourlyCandles[hourlyCandles.length - 1].close;
+    lastObservedPrice = price;
 
     // Compute component scores
     const alignmentScore = scoreEMAAlignment(h21, h50, h200);
@@ -310,18 +318,18 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
     // start, or recovering from a previous partial fetch), wait for the
     // in-flight refresh to settle so we don't display stale data for an
     // entire macro update cycle.
-    if (longTermStore && config.longTermBiasEnabled !== false) {
-      let stats = longTermStore.getStats();
-      if (stats.health === 'empty' || stats.health === 'sparse' || stats.health === 'partial') {
+    const store = longTermStore;
+    if (store) {
+      if (store.getStats().health !== 'full') {
         try {
-          await longTermStore.refresh();
-          stats = longTermStore.getStats();
+          await store.refresh();
         } catch {
           // Non-fatal — fall through with whatever we have
         }
+        if (!isCurrent()) return;
+        if (store !== longTermStore) return true; // Config reset advisory for the replaced store.
       }
-      const ltCandles = longTermStore.getCandles();
-      longTermBias = computeDepressionScore(price, ltCandles);
+      longTermBias = computeDepressionScore(price, store.getCandles());
     }
 
     suggestion = advisory.observe({
@@ -368,11 +376,14 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
   };
 
   const update = async (currentPrice) => {
+    const generation = lifecycle;
+    const isCurrent = () => lifecycle === generation && config.macroEnabled !== false;
+    if (!isCurrent()) return;
     let valid = false;
     try {
-      valid = !!(await updateObserved(currentPrice));
+      valid = !!(await updateObserved(isCurrent, currentPrice));
     } finally {
-      if (!valid) { advisory.reset(); suggestion = null; }
+      if (!valid && isCurrent()) { advisory.reset(); suggestion = null; }
     }
   };
 
@@ -409,7 +420,7 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
    * @returns {MacroMultipliers}
    */
   const getMultipliers = () => {
-    if (isStale()) return { sizeMult: 1.0, tpMult: 1.0, offsetMult: 1.0 };
+    if (config.macroEnabled === false || isStale()) return { sizeMult: 1.0, tpMult: 1.0, offsetMult: 1.0 };
     switch (mode) {
       case 'ACCUMULATION':
         return {
@@ -451,7 +462,7 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
    */
   const getAutoSizeMult = (deployedRatio) => computeAutoSizeMultiplier({
     score: longTermBias?.score ?? 0,
-    ready: config.autoAggressivenessEnabled === true && config.longTermBiasEnabled !== false
+    ready: config.macroEnabled !== false && config.autoAggressivenessEnabled === true && config.longTermBiasEnabled !== false
       && longTermBias?.ready === true && !isStale() && isLongTermFresh(),
     deployedRatio,
     minMult: config.autoAggressivenessMinMult,
@@ -494,49 +505,52 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
     logger.info(`📂 [${exchange}] Macro state restored: ${mode} score=${score.toFixed(1)}`, { mode, score });
   };
 
-  /**
-   * Update config values (hot-reload)
-   * Config is a mutable reference from regime-engine, so Object.assign works
-   * @param {Object} updates - Config updates
-   */
-  const updateConfig = (updates) => {
-    // Config is already updated by regime-engine's Object.assign
-    // A saved operator change starts a new observation period.
-    advisory.reset();
-    suggestion = null;
+  const stopLongTermStore = () => {
+    longTermStore?.stop();
+    longTermStore = null;
+    longTermOptions = null;
+    longTermBias = null;
   };
 
-  /**
-   * Start periodic updates
-   */
-  const start = () => {
-    const interval = config.macroUpdateIntervalMs || 300000;
-    logger.info(`🔭 [${exchange}] Macro regime started (update every ${(interval / 1000).toFixed(0)}s)`, { intervalMs: interval });
-
-    // Spin up the long-term candle store on its own slow cadence.
-    // Default off-by-default could be enabled later, but Phase 1 is observe-only
-    // so it's safe to leave on by default — no sizing impact.
-    if (config.longTermBiasEnabled !== false) {
-      longTermStore = createLongTermCandleStore(exchange, adapter, productId, {
-        lookbackDays: config.longTermLookbackDays || 365,
-        refreshIntervalMs: config.longTermUpdateIntervalMs || 3600000,
-      });
-      longTermStore.start();
-      const lookbackDays = config.longTermLookbackDays || 365;
-      const refreshIntervalMs = config.longTermUpdateIntervalMs || 3600000;
-      logger.info(`🗓️ [${exchange}] Long-term bias store started (${lookbackDays}d window, refresh every ${(refreshIntervalMs / 60000).toFixed(0)}m)`, {
-        lookbackDays, refreshIntervalMs,
-      });
+  const configureLongTermStore = () => {
+    if (config.longTermBiasEnabled === false) {
+      stopLongTermStore();
+      return;
     }
 
-    // Initial update
-    update().catch(err => {
-      logger.warn(`⚠️ [${exchange}] Macro initial update failed: ${err.message}`, {
-        phase: 'initial', error: err.message,
-      });
-    });
+    const lookbackDays = config.longTermLookbackDays || 365;
+    const refreshIntervalMs = config.longTermUpdateIntervalMs || 3600000;
+    if (longTermOptions?.lookbackDays === lookbackDays
+        && longTermOptions.refreshIntervalMs === refreshIntervalMs) return;
 
-    // Periodic updates
+    stopLongTermStore();
+    longTermOptions = { lookbackDays, refreshIntervalMs };
+    const store = createLongTermCandleStore(exchange, adapter, productId, longTermOptions);
+    longTermStore = store;
+    store.start();
+
+    // Use the latest observed price with the new window immediately and again
+    // when its first refresh settles. This avoids an extra macro candle poll.
+    if (lastObservedPrice > 0) {
+      const updateBias = () => {
+        if (store === longTermStore && lastObservedPrice > 0) {
+          longTermBias = computeDepressionScore(lastObservedPrice, store.getCandles());
+        }
+      };
+      if (store.getStats().health === 'full') updateBias();
+      store.refresh().then(updateBias).catch(err => {
+        logger.warn(`⚠️ [${exchange}] Long-term bias update failed: ${err.message}`, { error: err.message });
+      });
+    }
+    logger.info(`🗓️ [${exchange}] Long-term bias store started (${lookbackDays}d window, refresh every ${(refreshIntervalMs / 60000).toFixed(0)}m)`, longTermOptions);
+  };
+
+  const scheduleUpdates = () => {
+    const interval = config.macroUpdateIntervalMs || 300000;
+    if (updateTimer && interval === scheduledIntervalMs) return;
+
+    clearInterval(updateTimer);
+    scheduledIntervalMs = interval;
     updateTimer = setInterval(() => {
       update().catch(err => {
         logger.warn(`⚠️ [${exchange}] Macro update failed: ${err.message}`, {
@@ -546,20 +560,47 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
     }, interval);
   };
 
+  /** Hot-reload from the mutable config after the engine applies the update. */
+  const updateConfig = () => {
+    // A saved operator change starts a new observation period.
+    advisory.reset();
+    suggestion = null;
+    if (!updateTimer) return;
+    if (config.macroEnabled === false) {
+      stop();
+      return;
+    }
+    scheduleUpdates();
+    configureLongTermStore();
+  };
+
+  /** Start periodic updates. */
+  const start = () => {
+    if (updateTimer || config.macroEnabled === false) return;
+    scheduleUpdates();
+    logger.info(`🔭 [${exchange}] Macro regime started (update every ${(scheduledIntervalMs / 1000).toFixed(0)}s)`, { intervalMs: scheduledIntervalMs });
+    configureLongTermStore();
+
+    update().catch(err => {
+      logger.warn(`⚠️ [${exchange}] Macro initial update failed: ${err.message}`, {
+        phase: 'initial', error: err.message,
+      });
+    });
+  };
+
   /**
    * Stop periodic updates
    */
   const stop = () => {
+    lifecycle += 1;
+    lastObservedPrice = 0;
     advisory.reset();
     suggestion = null;
     if (updateTimer) {
       clearInterval(updateTimer);
       updateTimer = null;
     }
-    if (longTermStore) {
-      longTermStore.stop();
-      longTermStore = null;
-    }
+    stopLongTermStore();
     logger.info(`🔭 [${exchange}] Macro regime stopped`, { lifecycle: 'stopped' });
   };
 

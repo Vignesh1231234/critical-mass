@@ -66,7 +66,7 @@ const makeStaleFixture = (overrides = {}) => ({
 const createFakeLedger = (calls, pair, fixture = {}) => {
   const {
     recalc = { cyclesCompleted: 5, cycleDetails: [{ id: 'cycle-5' }], orphansFixed: 1, activeCycleId: 'cycle-6' },
-    preview = { cyclesCompleted: 5, cycleDetails: [{ id: 'preview-cycle-5' }], orphansFixed: 1, activeCycleId: 'cycle-6' },
+    preview = { cyclesCompleted: 5, cycleDetails: [{ id: 'preview-cycle-5' }], orphansFixed: 1, activeCycleId: 'cycle-6', projectedCycleBuys: null },
     derived = { realizedPnL: 42, realizedAssetPnL: 0.002, heldOpenBuyCostBasis: 777 },
     currentCycleFillsLength = 3,
   } = fixture;
@@ -82,19 +82,22 @@ const createFakeLedger = (calls, pair, fixture = {}) => {
 
 /** Fake running regime engine. `recalculateAndRefresh` presence is what the
  * handler uses to decide the live-vs-stopped branch. */
-const createFakeEngine = (calls, pair, { ledgerFixture = {}, recalculateResult } = {}) => {
+const createFakeEngine = (calls, pair, { ledgerFixture = {}, recalculateResult, position = makeStaleFixture() } = {}) => {
   const ledger = createFakeLedger(calls, pair, ledgerFixture);
   return {
+    getState: () => ({ position }),
     getFillLedger: () => ledger,
     recalculateAndRefresh: () => {
       calls.push({ op: 'engine.recalculateAndRefresh', pair });
-      return recalculateResult || {
+      return {
+        cycleBuys: position.cycleBuys,
         cyclesCompleted: 9,
         realizedPnL: 99,
         realizedAssetPnL: 0.009,
         cycleDetails: [{ id: 'live-cycle-9' }],
         orphansFixed: 0,
         activeCycleId: 'cycle-9',
+        ...recalculateResult,
       };
     },
   };
@@ -176,6 +179,59 @@ const firstIndex = (calls, op, pair) =>
 const callsFor = (calls, pair) => calls.filter((c) => c.pair === pair);
 
 describe('engine-recalculate-handler', () => {
+  for (const running of [false, true]) {
+    for (const attributed of [false, true]) {
+      it(`${running ? 'running' : 'stopped'} fund reports the same Cycle Buys for preview and apply ${attributed ? 'with' : 'without'} live attribution`, async () => {
+        const h = createHarness();
+        const key = fundKey(EXCHANGE, PAIR_A);
+        const diskPosition = makeStaleFixture({ cycleBuys: 0 });
+        const livePosition = makeStaleFixture({ cycleBuys: 2, cyclesCompleted: 7, realizedPnL: 18, realizedAssetPnL: 0.003 });
+        const before = running ? livePosition : diskPosition;
+        const afterCycleBuys = attributed ? 4 : before.cycleBuys;
+        const recalc = {
+          cyclesCompleted: 5, cycleDetails: [], orphansFixed: Number(attributed),
+          activeCycleId: 'cycle-6', liveCycleOrphansAttributed: Number(attributed),
+        };
+        const ledgerFixture = {
+          recalc,
+          preview: { ...recalc, projectedCycleBuys: attributed ? afterCycleBuys : null },
+        };
+        h.regimeStateByFund.set(key, { position: diskPosition });
+        if (running) {
+          h.regimeEngines.set(key, createFakeEngine(h.calls, PAIR_A, {
+            ledgerFixture,
+            position: livePosition,
+            recalculateResult: { ...recalc, cycleBuys: afterCycleBuys, realizedPnL: 42, realizedAssetPnL: 0.002 },
+          }));
+        } else {
+          h.standaloneLedgersByFund.set(key, {
+            ...createFakeLedger(h.calls, PAIR_A, ledgerFixture),
+            getCurrentCycleAllBuysCount: () => afterCycleBuys,
+          });
+        }
+
+        for (const apply of [false, true]) {
+          const { changes } = await h.recalculate({ apply }, EXCHANGE, PAIR_A);
+          assert.deepEqual(changes.cycleBuys, { before: before.cycleBuys, after: afterCycleBuys });
+          assert.equal(changes.cyclesCompleted.before, before.cyclesCompleted);
+          assert.equal(changes.realizedPnL.before, before.realizedPnL);
+          assert.equal(changes.realizedAssetPnL.before, before.realizedAssetPnL);
+        }
+        if (running) {
+          assert.equal(firstIndex(h.calls, 'loadFundRegimeState'), -1);
+        } else {
+          assert.equal(h.regimeStateByFund.get(key).position.cycleBuys, afterCycleBuys);
+        }
+      });
+    }
+  }
+
+  it('reports zero Cycle Buys for a legacy stopped position with no saved count', async () => {
+    const h = createHarness();
+    const result = await h.recalculate({ apply: true }, EXCHANGE, PAIR_A);
+    assert.deepEqual(result.changes.cycleBuys, { before: 0, after: 0 });
+  });
+
   describe('running engine — preview (issue #96 / #132)', () => {
     it('returns full cycle/orphan detail via read-only accessors and never mutates or persists', async () => {
       const h = createHarness();

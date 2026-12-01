@@ -236,3 +236,85 @@ describe('restored TREND engine protection (#1298)', () => {
     await eng.stop();
   });
 });
+
+describe('regime config hot-reload', () => {
+  it('switches the running macro detector on and off without accumulating polling timers', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const macroHourly = t.mock.fn(async () =>
+      Array.from({ length: 250 }, (_, i) => ({ timestamp: i * 3600, close: 100 + i }))
+    );
+    const daily = Array.from({ length: 30 }, (_, i) => ({ timestamp: i * 86400, close: 100 + 8 * i }));
+    const eng = makeEngine('__hot_macro__', true, {
+      getCandles: async (_pair, _start, _end, granularity) => {
+        if (granularity === 'ONE_HOUR') return macroHourly();
+        return granularity === 'ONE_DAY' ? [...daily] : [];
+      },
+    });
+    eng.updateConfig({ macroEnabled: false, macroUpdateIntervalMs: 50, longTermBiasEnabled: false });
+    t.after(() => eng.stop());
+    assert.equal((await eng.start()).success, true);
+    assert.equal(eng.getStatus().macro, null);
+    assert.equal(macroHourly.mock.callCount(), 0);
+
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    eng.updateConfig({ macroEnabled: true });
+    await flush();
+    assert.equal(eng.getStatus().macro.mode, 'MARKUP');
+    assert.equal(macroHourly.mock.callCount(), 1);
+
+    eng.updateConfig({ macroUpdateIntervalMs: 90 });
+    t.mock.timers.tick(50);
+    assert.equal(macroHourly.mock.callCount(), 1, 'the original cadence is gone');
+    eng.updateConfig({ macroEnabled: true, macroUpdateIntervalMs: 90 });
+    t.mock.timers.tick(40);
+    assert.equal(macroHourly.mock.callCount(), 2, 'unchanged settings leave one timer on its current schedule');
+    await flush();
+
+    eng.updateConfig({ macroEnabled: false });
+    assert.equal(eng.getStatus().macro, null);
+    assert.equal(eng.getStatus().isRunning, true);
+    t.mock.timers.tick(180);
+    assert.equal(macroHourly.mock.callCount(), 2);
+
+    eng.updateConfig({ macroEnabled: true });
+    await flush();
+    assert.equal(macroHourly.mock.callCount(), 3);
+    await eng.stop();
+    t.mock.timers.tick(180);
+    assert.equal(macroHourly.mock.callCount(), 3);
+  });
+
+  it('replaces live reconciliation and drift timers, disables drift at zero, and clears both on stop', async (t) => {
+    const active = new Map();
+    t.mock.method(globalThis, 'setInterval', (_callback, ms) => {
+      const handle = {};
+      active.set(handle, ms);
+      return handle;
+    });
+    t.mock.method(globalThis, 'clearInterval', handle => active.delete(handle));
+    const handles = ms => [...active].filter(([, delay]) => delay === ms).map(([handle]) => handle);
+
+    const eng = makeEngine('__hot_reconcile__', false, { capabilities: { fillReconciliation: true } });
+    eng.updateConfig({ reconcileIntervalMs: 71_000, fillDriftSweepMs: 73_000 });
+    t.after(() => eng.stop());
+    assert.equal((await eng.start()).success, true);
+    assert.equal(handles(71_000).length, 1);
+    assert.equal(handles(73_000).length, 1);
+
+    eng.updateConfig({ reconcileIntervalMs: 81_000, fillDriftSweepMs: 83_000 });
+    assert.equal(handles(71_000).length, 0);
+    assert.equal(handles(73_000).length, 0);
+    assert.equal(handles(81_000).length, 1);
+    assert.equal(handles(83_000).length, 1);
+
+    const [reconcile] = handles(81_000);
+    eng.updateConfig({ reconcileIntervalMs: 81_000, fillDriftSweepMs: 0 });
+    assert.deepEqual(handles(81_000), [reconcile]);
+    assert.equal(handles(83_000).length, 0);
+
+    eng.updateConfig({ fillDriftSweepMs: 93_000 });
+    assert.equal(handles(93_000).length, 1);
+    await eng.stop();
+    assert.equal(active.size, 0);
+  });
+});

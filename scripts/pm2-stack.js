@@ -10,7 +10,6 @@ const ENGINES = ['critical-mass-coinbase', 'critical-mass-gemini', 'critical-mas
 const UI = 'critical-mass-ui';
 const PRODUCTION_NAMES = [GATEWAY, ...ENGINES];
 const NAMES = [...PRODUCTION_NAMES, UI];
-const ROTATION_SETTINGS = { max_size: '20M', retain: '5', compress: 'true', rotateInterval: '0 0 * * *' };
 
 /** @param {(command: string, args: string[], options: import('node:child_process').SpawnSyncOptionsWithStringEncoding) => {error?: Error, status: number | null, stdout: string}} run */
 function createStack(run) {
@@ -36,8 +35,8 @@ function createStack(run) {
     return list;
   }
 
-  function processes(list = inventory()) {
-    const owned = list.filter(app => NAMES.includes(app?.name));
+  function processes() {
+    const owned = inventory().filter(app => NAMES.includes(app?.name));
     if (owned.some(app => !Number.isInteger(app.pm_id) || app.pm_id < 0)) {
       throw new Error('Invalid Critical Mass process ID; stack operation stopped.');
     }
@@ -57,40 +56,13 @@ function createStack(run) {
   }
 
   function confirmOnline(names) {
-    const running = inventory();
-    const owned = processes(running);
+    const owned = processes();
     if (names.some(name => !owned.some(app => app.name === name && app.pm2_env?.status === 'online' && app.pid > 0))) {
       throw new Error('PM2 did not report every requested Critical Mass process online; stack operation stopped without saving.');
     }
-    return running;
   }
 
-  function ensureLogRotation(running) {
-    // Installation may need the network. Logging must never prevent an otherwise
-    // healthy stack from starting, and inventory output must remain private.
-    try {
-      const isRotation = app => app?.name === 'pm2-logrotate';
-      const isOnline = app => app?.pm2_env?.status === 'online' && app.pid > 0;
-      const existing = running.find(isRotation);
-      // 3.0.1 fixes 3.0.0 compression with PMX boolean configuration casting.
-      const install = !existing || existing.pm2_env?.version === '3.0.0';
-      if (install) pm2(['install', 'pm2-logrotate@3.0.1'], true);
-      const settings = install ? {} : existing.pm2_env?.env;
-      let changed = install;
-      for (const [setting, value] of Object.entries(ROTATION_SETTINGS)) {
-        if (String(settings?.[setting]) === value) continue;
-        pm2(['set', `pm2-logrotate:${setting}`, value], true);
-        changed = true;
-      }
-      const configured = changed ? inventory().find(isRotation) : existing;
-      if (isOnline(configured)) return;
-      pm2(['restart', 'pm2-logrotate'], true);
-      if (!isOnline(inventory().find(isRotation))) throw new Error('Log rotation module is not online.');
-    } catch {
-      console.warn('Warning: PM2 log rotation could not be configured; retry npm run pm2:start when the module is available.');
-    }
-  }
-  return { pm2, stopGroup, confirmOnline, ensureLogRotation };
+  return { pm2, stopGroup, confirmOnline };
 }
 
 /** @param {number} port */
@@ -104,7 +76,7 @@ function checkPort(port) {
 
 async function main(action = 'start', { run = spawnSync, ports = require('../ecosystem.config.cjs').PORTS, probe = checkPort } = {}) {
   if (!['start', 'stop'].includes(action)) throw new Error('Usage: node scripts/pm2-stack.js [start|stop]');
-  const { pm2, stopGroup, confirmOnline, ensureLogRotation } = createStack(run);
+  const { pm2, stopGroup, confirmOnline } = createStack(run);
   const { UI: devPort, ...productionPorts } = ports;
   const requiredPorts = Object.values(productionPorts);
   if (action === 'start' && requiredPorts.some(port => !Number.isInteger(port) || port < 1 || port > 65535)) {
@@ -120,7 +92,7 @@ async function main(action = 'start', { run = spawnSync, ports = require('../eco
   pm2(['start', 'ecosystem.config.cjs', '--only', ENGINES.join(',')]);
   confirmOnline(ENGINES);
   pm2(['start', 'ecosystem.config.cjs', '--only', GATEWAY]);
-  ensureLogRotation(confirmOnline(PRODUCTION_NAMES));
+  confirmOnline(PRODUCTION_NAMES);
   pm2(['save']);
 }
 

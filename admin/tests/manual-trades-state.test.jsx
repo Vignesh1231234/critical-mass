@@ -57,3 +57,13 @@ it('allows keyboard activation of a match selection and enables pair import', as
   expect(selectMatch.getAttribute('aria-pressed')).toBe('true')
   expect(screen.getByRole('button', { name: 'Import Pair' }).disabled).toBe(false)
 })
+
+it('renders the trade table when a stored note is invalid', async () => {
+  const trade = { id: 'trade-1', sellOrderId: 'sell-1', status: 'completed', note: { reason: 'rebalance' } }
+  vi.stubGlobal('fetch', vi.fn(async () => ok({ success: true, trades: [trade] })))
+  render(<ManualTrades exchange="coinbase" pair="BTC-USDC" />)
+  fireEvent.click(screen.getByRole('button', { name: /Manual Trades/ }))
+
+  const row = (await screen.findByRole('row', { name: /Completed.*sell-1/ })).closest('tr')
+  expect(row.cells[7].textContent).toBe('-')
+})

@@ -56,7 +56,7 @@ const CAP_ALERT_LABELS = {
 const createEntryEvaluator = ({
   exchange, productId, isDryRun, config, exchangeConfig, logger, fundEventData,
   positionState, engineLocks,
-  healthMonitor, tailEvents, regimeDetector, macroRegime, positionSizer, riskManager, ladderCalculator,
+  healthMonitor, tailEvents, regimeDetector, getMacroRegime, positionSizer, riskManager, ladderCalculator,
   getAdapter, getOrderExecutor, getMarketState, getPriceIncrement, getCycleResetGeneration, getFlashCancelSweep,
   // Log / alert latches owned by the engine (cleared on a cycle reset)
   getLoggedEntryBlockKinds, setLoggedEntryBlockKinds,
@@ -348,7 +348,7 @@ const createEntryEvaluator = ({
     logger.info(`⏸️ [${exchange}] Insufficient funds — pausing entries for ${cooldownMs / 1000}s`);
   };
 
-  const allowsMacroEntries = () => !macroRegime || macroRegime.getMultipliers().sizeMult > 0;
+  const allowsMacroEntries = () => (getMacroRegime()?.getMultipliers().sizeMult ?? 1) > 0;
 
   /**
    * Execute entry
@@ -368,6 +368,7 @@ const createEntryEvaluator = ({
       avgCostBasis: positionState.avgCostBasis,
     });
 
+    const macroRegime = getMacroRegime();
     // Apply macro regime size multiplier, then the minimum-size floor / last-order rule
     const macroMult = macroRegime ? macroRegime.getMultipliers() : { sizeMult: 1.0, tpMult: 1.0, offsetMult: 1.0 };
     if (macroMult.sizeMult === 0) return;

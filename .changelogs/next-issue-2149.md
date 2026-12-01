@@ -1,0 +1,1 @@
+- Reject invalid manual trade imports and fill dismissals before changing trading records. Show a placeholder for legacy invalid notes.

@@ -44,7 +44,7 @@ const { PLACEMENT_RETRY_DELAY_MS } = require('./timing-constants');
  */
 const createTpPlacement = ({
   exchange, baseCurrency, isDryRun, config, logger,
-  positionState, fillLedger, regimeDetector, macroRegime, positionSizer,
+  positionState, fillLedger, regimeDetector, getMacroRegime, positionSizer,
   // Placement guard and log throttle owned by the engine
   tpPlacementInFlight, dustWaitLoggedQty,
   getAdapter, getOrderExecutor, getMarketState, getPriceIncrement, getProductDetails,
@@ -71,7 +71,7 @@ const createTpPlacement = ({
     if (regime === 'CAUTION') tpPercent *= 1.5;
     else if (regime === 'TREND') tpPercent *= 0.8;
 
-    const macroTpMult = macroRegime ? macroRegime.getMultipliers().tpMult : 1.0;
+    const macroTpMult = getMacroRegime()?.getMultipliers().tpMult ?? 1.0;
     tpPercent *= macroTpMult;
 
     return clamp(tpPercent, config.tpMinPercent, config.tpMaxPercent);

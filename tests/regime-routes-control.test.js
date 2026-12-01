@@ -604,7 +604,7 @@ describe('POST /api/:exchange/regime/manual-trade-buy', () => {
     });
   }
 
-  it('defaults omitted createBody to true and preserves other body fields', async () => {
+  it('defaults omitted createBody to true and forwards the order ID and note', async () => {
     let seen;
     const app = setupApp((op, payload) => { seen = payload; return Promise.resolve({ success: true }); });
 
@@ -624,6 +624,83 @@ describe('POST /api/:exchange/regime/manual-trade-buy', () => {
 
     assert.equal(res.statusCode, 200);
     assert.equal(seen.createBody, false);
+  });
+});
+
+describe('manual-trade write payloads', () => {
+  afterEach(() => mock.restoreAll());
+
+  const sell = { sellOrderId: 'sell-1' };
+  const buy = { buyOrderId: 'buy-1' };
+  const pair = { ...buy, ...sell };
+  const dismiss = { orderIds: ['order-1'] };
+  const endpoints = [
+    ['manual-trade', sell],
+    ['manual-trade-buy', buy],
+    ['manual-trade-pair', pair],
+    ['dismiss-fills', dismiss],
+  ];
+  const post = (app, endpoint, body) => invoke(app, `POST /api/:exchange/regime/${endpoint}`, reqFor(body));
+
+  it('rejects malformed bodies before IPC', async () => {
+    const app = setupApp(() => assert.fail('invalid body reached IPC'));
+    const check = async (endpoint, body, error) => {
+      const res = await post(app, endpoint, body);
+      assert.equal(res.statusCode, 400, endpoint);
+      assert.equal(res.body.success, false);
+      assert.match(res.body.error, error);
+    };
+    for (const [endpoint] of endpoints) {
+      for (const body of [null, [], 'body', 1, new Date()]) {
+        await check(endpoint, body, /plain object/);
+      }
+      await check(endpoint, undefined, endpoint === 'dismiss-fills' ? /orderIds/ : /plain object/);
+    }
+    for (const [endpoint, body] of endpoints.slice(0, 3)) {
+      for (const note of [null, 42, {}, [], 'a'.repeat(501)]) {
+        await check(endpoint, { ...body, note }, /note/);
+      }
+      for (const field of Object.keys(body)) {
+        for (const id of [undefined, null, 123, {}, [], '', '   ']) {
+          await check(endpoint, { ...body, [field]: id }, new RegExp(field));
+        }
+      }
+    }
+    for (const existingBuyOrderId of [null, 123, {}, [], '', '   ']) {
+      await check('manual-trade', { ...sell, existingBuyOrderId }, /existingBuyOrderId/);
+    }
+    for (const recoveryBuyPrice of [0, false, true, -1, NaN, Infinity, 'Infinity', '95000abc', ' ', [95000], {}]) {
+      await check('manual-trade', { ...sell, recoveryBuyPrice }, /Invalid recoveryBuyPrice/);
+    }
+    await check('manual-trade', { ...sell, recoveryBuyPrice: 95000, existingBuyOrderId: 'buy-1' }, /only one/);
+    await check('manual-trade-pair', { ...pair, buyOrderId: ' sell-1 ' }, /must be different/);
+    for (const orderIds of [undefined, 'order-1', [], ['ok', null], [123], [{}], [''], ['   '], Array(501).fill('id')]) {
+      await check('dismiss-fills', { orderIds }, /orderIds/);
+    }
+  });
+
+  it('forwards only normalized, route-specific fields to IPC', async () => {
+    const forwarded = [];
+    const app = setupApp((op, payload, exchange, fundPair) => {
+      forwarded.push({ op, payload, exchange, fundPair });
+      return Promise.resolve({ success: true });
+    });
+    const cases = [
+      ['manual-trade', { sellOrderId: ' sell-1 ', recoveryBuyPrice: ' 9.5e4 ', createBody: false },
+        { ...sell, recoveryBuyPrice: 95000 }],
+      ['manual-trade', { ...sell, existingBuyOrderId: ' buy-1 ', recoveryBuyPrice: null },
+        { ...sell, existingBuyOrderId: 'buy-1' }],
+      ['manual-trade', { ...sell, recoveryBuyPrice: '', note: '' }, { ...sell, note: '' }],
+      ['manual-trade-buy', { buyOrderId: ' buy-1 ', note: 'a'.repeat(500), ...sell },
+        { ...buy, note: 'a'.repeat(500), createBody: true }],
+      ['manual-trade-pair', { ...sell, buyOrderId: ' buy-1 ', recoveryBuyPrice: 95000 }, pair],
+      ['dismiss-fills', { orderIds: [' order-1 '], ...sell }, dismiss],
+    ];
+    for (const [endpoint, input, payload] of cases) {
+      const res = await post(app, endpoint, { ...input, extra: true });
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(forwarded.pop(), { op: `regime:${endpoint}`, payload, exchange: 'cryptocom', fundPair: 'CRO_USD' });
+    }
   });
 });
 
