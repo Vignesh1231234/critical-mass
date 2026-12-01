@@ -6,6 +6,7 @@ import ConfigEditor from '../src/components/ConfigEditor'
 import CapitalAdjust from '../src/components/regime/CapitalAdjust'
 import AggressivenessControl from '../src/components/regime/AggressivenessControl'
 import LongTermBiasPanel from '../src/components/regime/LongTermBiasPanel'
+import { CONFIG_FIELD_LABELS, humanizeConfigError } from '../src/utils/configSaveError.mjs'
 
 vi.mock('../src/utils/productId.mjs', () => ({ getBaseCurrency: () => 'BTC', getQuoteCurrency: () => 'USD' }))
 vi.mock('../src/components/regime/RegimeHelp', () => ({ ConfigTooltip: () => null }))
@@ -16,6 +17,27 @@ const config = { productId: 'BTC-USD', regime: { enabled: false, ladderMaxAthDro
 const stubSave = (status, body) => vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => options.method ? response(status, body) : response(200, { presets: {} })))
 
 describe('config save response handling', () => {
+  it.each([
+    ['minIntervalMs', 'maxIntervalMs', 'Min Interval', 'Max Interval'],
+    ['sizeAbsoluteMinBase', 'sizeAbsoluteMaxBase', 'Min Base Size', 'Max Base Size'],
+    ['sizeMinCycleBuys', 'sizeMaxCycleBuys', 'Min Auto Cycle Buys', 'Max Auto Cycle Buys'],
+    ['autoAggressivenessMinMult', 'autoAggressivenessMaxMult', 'Auto Aggressiveness Min Multiplier', 'Auto Aggressiveness Max Multiplier'],
+  ])('humanizes both keys in %s must not exceed %s errors', (lower, upper, lowerLabel, upperLabel) => {
+    expect(humanizeConfigError(`${lower} must not exceed ${upper}`)).toBe(`${lowerLabel} must not exceed ${upperLabel}`)
+  })
+
+  it('uses distinct Size Auto-Management labels that match the form', () => {
+    expect(CONFIG_FIELD_LABELS).toMatchObject({
+      maxCycleBuys: 'Max Cycle Buys',
+      sizeAbsoluteMinBase: 'Min Base Size',
+      sizeAbsoluteMaxBase: 'Max Base Size',
+      sizeAutoCycleBuys: 'Auto-Adjust Max Cycle Buys',
+      sizeMinCycleBuys: 'Min Auto Cycle Buys',
+      sizeMaxCycleBuys: 'Max Auto Cycle Buys',
+    })
+    expect(CONFIG_FIELD_LABELS.sizeMaxCycleBuys).not.toBe(CONFIG_FIELD_LABELS.maxCycleBuys)
+  })
+
   it('opens the available-capital editor from the keyboard with named actions and restores focus on close', () => {
     render(<CapitalAdjust apy={{ availableCapital: 500 }} exchange="coinbase" pairQuery="" />)
     const trigger = screen.getByRole('button', { name: /Available: \$500/ })

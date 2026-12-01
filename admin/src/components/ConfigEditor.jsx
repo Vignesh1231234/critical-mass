@@ -1,7 +1,7 @@
 import NumberInput from './ui/NumberInput'
 import { DurationInput, FormInput, FormSelect, SectionCard } from './config/ConfigFormControls'
 import { VolatilityClockCard, RegimeScalingCard, EntryModeLadderCard, TakeProfitCard, RegimeDetectionCard, CelestialHierarchyCard, MacroRegimeCard, TpAutoManagementCard, SizeAutoManagementCard, RiskCapsCard, OrderExecutionCard, SafetyTailEventsCard, SystemHealthCard } from './config/RegimeConfigCards'
-import { describeConfigSaveError } from '../utils/configSaveError.mjs'
+import { describeConfigSaveError, humanizeConfigError } from '../utils/configSaveError.mjs'
 import { apiGet, apiPost, apiPut, apiPatch } from '../utils/apiClient'
 import { errorFieldKeys } from '../utils/regimeCardState.mjs'
 import { buildSavePayload } from '../utils/configSavePayload.mjs'
@@ -169,7 +169,10 @@ function ConfigEditor({ config: initialConfig, regimeDefaults, onSave, exchange 
         setEditingPresets(savedPresets)
         notify('success', 'Presets saved!')
       } else {
-        const reason = result.data?.errors?.join(', ') || (result.status ? '' : result.error)
+        const errors = result.data?.errors
+        const reason = Array.isArray(errors) && errors.length
+          ? errors.map(humanizeConfigError).join(', ')
+          : (result.status ? '' : result.error)
         notify('error', reason || 'Failed to save')
       }
     } finally {
