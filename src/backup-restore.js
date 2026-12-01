@@ -13,7 +13,6 @@ const { BASE_SNAPSHOT_FILENAME } = require('./config-base-drift');
 const path = require('path');
 const { jsonReadError } = require('./json-diagnostics');
 const { spawnSync } = require('child_process');
-const { classifyPayloadPath } = require('./persisted-payload-validation');
 const { applyStagedFiles, STAGE_PREFIX, JOURNAL_FILENAME } = require('./restore-apply');
 const { LEGACY_EXCHANGE, discoverLegacyArtifacts } = require('./legacy-namespace-migration');
 const {
@@ -50,10 +49,8 @@ const {
   rootCollisionEntries,
 } = require('./backup-layout-translation');
 const {
-  archivedDcaImportRefusal,
   archiveEntryFunds,
   checkPersistedPayloads,
-  dcaImportJournalPaths,
   fundsWithPendingDcaImport,
   listStagedPayloadPaths,
   listTreeFiles,
@@ -63,11 +60,12 @@ const {
   stageMergedPlacementIntents,
 } = require('./fund-state-snapshots');
 const {
+  checkArchivedDcaImports,
+  checkArchivePayloadsAsync,
   checkDestinationAliases,
   checkTailFailure,
   inspectArchivePaths,
   inspectArchivePathsAsync,
-  payloadMemberVerdict,
   readArchiveManifest,
   readManifestSnapshot,
 } = require('./backup-archive');
@@ -107,6 +105,20 @@ const buildRemovedFundsReport = (dataDir, removed) => removed.map(({ exchange, p
 }));
 
 /**
+ * Check the translated archive destinations and the files restore generates.
+ * @param {string} dataDir
+ * @param {string[]} entries
+ * @param {Parameters<typeof projectedArchivePaths>[1]} layout
+ * @param {Object|null} snapshot
+ */
+const checkProjectedDestinationAliases = (dataDir, entries, layout, snapshot) => {
+  const pathsToWrite = projectedArchivePaths(entries, layout);
+  pathsToWrite.push(BASE_SNAPSHOT_FILENAME);
+  if (snapshot) pathsToWrite.push('config.json');
+  return checkDestinationAliases(dataDir, pathsToWrite);
+};
+
+/**
  * Describe what a restore of `filename` would do to the destination's
  * configuration, without touching a single destination file.
  *
@@ -126,13 +138,10 @@ const inspectBackup = (filename, { paths: pathOverrides } = {}) => {
   if (archive.ok === false) return { success: false, code: archive.code, error: archive.error };
   const inspectLayout = (snapshot, destinationConfig) => {
     const layout = describeLayoutTranslation({ zipPath: resolved.zipPath, archive, snapshot, destinationConfig });
-    const pathsToWrite = projectedArchivePaths(archive.entries, {
+    const aliases = checkProjectedDestinationAliases(paths.dataDir, archive.entries, {
       translations: layout.layoutTranslations,
       rootTranslation: layout.rootTranslation,
-    });
-    pathsToWrite.push(BASE_SNAPSHOT_FILENAME);
-    if (snapshot) pathsToWrite.push('config.json');
-    const aliases = checkDestinationAliases(paths.dataDir, pathsToWrite);
+    }, snapshot);
     return { layout, aliases };
   };
   const manifestName = archive.members.get(MANIFEST_FILENAME);
@@ -143,7 +152,7 @@ const inspectBackup = (filename, { paths: pathOverrides } = {}) => {
   if (!read.present) {
     const destination = readEffectiveConfig(paths);
     const { layout, aliases } = inspectLayout(null, destination.ok ? destination.config : {});
-    if (!aliases.ok) return { success: false, code: aliases.code, error: aliases.error };
+    if (aliases.ok === false) return { success: false, code: aliases.code, error: aliases.error };
     return {
       success: true,
       filename,
@@ -194,7 +203,7 @@ const inspectBackup = (filename, { paths: pathOverrides } = {}) => {
     diffSnapshotAgainstConfig({ snapshot: envelope.snapshot, effectiveConfig: effective.config }),
   );
   const { layout, aliases } = inspectLayout(envelope.snapshot, effective.config);
-  if (!aliases.ok) return { success: false, code: aliases.code, error: aliases.error };
+  if (aliases.ok === false) return { success: false, code: aliases.code, error: aliases.error };
 
   return {
     success: true,
@@ -327,6 +336,25 @@ const parseArchiveJson = (raw, name) => {
 };
 
 /**
+ * Resolve the request and read the destination before opening the archive.
+ * @param {string} filename
+ * @param {{paths?: Parameters<typeof resolvePaths>[0], legacyBaseConfig: Object|null}} options
+ * @returns {{ok: true, paths: ReturnType<typeof resolvePaths>, zipPath: string, destination: {config: Object, base: Object}}
+ *   | {ok: false, code?: string, error: string}}
+ */
+const prepareRestoreContext = (filename, { paths: pathOverrides, legacyBaseConfig }) => {
+  if (legacyBaseConfig !== null && (typeof legacyBaseConfig !== 'object' || Array.isArray(legacyBaseConfig))) {
+    return { ok: false, code: 'legacy-base-invalid', error: 'legacyBaseConfig must be the source machine\'s config.json object' };
+  }
+  const paths = resolvePaths(pathOverrides);
+  const resolved = resolveArchivePath(filename, paths.backupsDir);
+  if (resolved.ok === false) return { ok: false, error: resolved.error };
+  const destination = readEffectiveConfig(paths);
+  if (destination.ok === false) return { ok: false, code: 'destination-config-unreadable', error: destination.error };
+  return { ok: true, paths, zipPath: resolved.zipPath, destination };
+};
+
+/**
  * Every refusal `restoreBackup` can make from the archive and the operator's
  * acknowledgements alone — integrity, manifest, legacy acknowledgement, fund
  * removal, legacy layout — decided without extracting the archive or touching a
@@ -346,16 +374,9 @@ const parseArchiveJson = (raw, name) => {
  * @returns {Promise<{ok: true} | {ok: false, code?: string, error: string}>}
  */
 const checkRestorePreconditions = async (filename, { paths: pathOverrides, legacyBaseConfig = null, acceptLegacyWithoutBase = false, acceptFundRemoval = false, acknowledgedRemovedFunds = null } = {}) => {
-  if (legacyBaseConfig !== null && (typeof legacyBaseConfig !== 'object' || Array.isArray(legacyBaseConfig))) {
-    return { ok: false, code: 'legacy-base-invalid', error: 'legacyBaseConfig must be the source machine\'s config.json object' };
-  }
-  const paths = resolvePaths(pathOverrides);
-  const resolved = resolveArchivePath(filename, paths.backupsDir);
-  if (!resolved.ok) return { ok: false, error: resolved.error };
-  const { zipPath } = resolved;
-
-  const destination = readEffectiveConfig(paths);
-  if (!destination.ok) return { ok: false, code: 'destination-config-unreadable', error: destination.error };
+  const context = prepareRestoreContext(filename, { paths: pathOverrides, legacyBaseConfig });
+  if (context.ok === false) return context;
+  const { paths, zipPath, destination } = context;
 
   const integrity = await spawnAsync('unzip', ['-tq', zipPath]);
   const integrityFailure = checkTailFailure(integrity, 'Archive integrity check failed');
@@ -363,8 +384,8 @@ const checkRestorePreconditions = async (filename, { paths: pathOverrides, legac
   const archive = await inspectArchivePathsAsync(zipPath);
   if (archive.ok === false) return archive;
   const { entries, members } = archive;
-  const archivedJournals = dcaImportJournalPaths(entries);
-  if (archivedJournals.length > 0) return { ok: false, ...archivedDcaImportRefusal(archivedJournals) };
+  const archivedImport = checkArchivedDcaImports(entries);
+  if (archivedImport) return { ok: false, ...archivedImport };
 
   const legacy = !members.has(MANIFEST_FILENAME);
   const readEntry = async (name) => (members.has(name) ? spawnAsync('unzip', ['-p', zipPath, unzipMember(members.get(name))]) : null);
@@ -377,12 +398,12 @@ const checkRestorePreconditions = async (filename, { paths: pathOverrides, legac
     legacyBaseConfig,
     acceptLegacyWithoutBase,
   });
-  if (!resolvedSnapshot.ok) return resolvedSnapshot;
+  if (resolvedSnapshot.ok === false) return resolvedSnapshot;
   const { snapshot } = resolvedSnapshot;
 
   if (snapshot) {
     const planned = planRestoreConfig({ snapshot, destination, acceptFundRemoval, acknowledgedRemovedFunds });
-    if (!planned.ok) return planned;
+    if (planned.ok === false) return planned;
   }
 
   const layout = planLayoutTranslation({
@@ -407,26 +428,14 @@ const checkRestorePreconditions = async (filename, { paths: pathOverrides, legac
   if (intentConflicts.length > 0) {
     return { ok: false, code: 'legacy-layout-placement-intents-conflict', error: intentCollisionError(intentConflicts) };
   }
-  const pathsToWrite = projectedArchivePaths(entries, layout);
-  pathsToWrite.push(BASE_SNAPSHOT_FILENAME);
-  if (snapshot) pathsToWrite.push('config.json');
-  const aliases = checkDestinationAliases(paths.dataDir, pathsToWrite);
-  if (!aliases.ok) return aliases;
+  const aliases = checkProjectedDestinationAliases(paths.dataDir, entries, layout, snapshot);
+  if (aliases.ok === false) return aliases;
   const pending = fundsWithPendingDcaImport(paths.dataDir, archiveEntryFunds(entries, snapshot, layout.translations, layout.rootTranslation));
   if (pending.length > 0) return { ok: false, ...pendingDcaImportRefusal(pending, 'No files were changed.') };
 
-  // Business-format compatibility of the accounting payloads (#1811): the
-  // archive is intact, but the readers must be able to cold-start from it.
-  // Old root-level files are read at their archive names but validated at the
-  // translated paths where restore will place them.
+  // Validate accounting after the fast refusals above so those take precedence.
   const rootTargets = new Map((layout.rootTranslation?.files || []).map(({ name, target }) => [name, target]));
-  for (const entry of entries) {
-    const target = rootTargets.get(entry) || entry;
-    if (entry.endsWith('/') || !classifyPayloadPath(target)) continue;
-    const verdict = payloadMemberVerdict(entry, target, await readEntry(entry));
-    if (!verdict.ok) return verdict;
-  }
-  return { ok: true };
+  return checkArchivePayloadsAsync(zipPath, archive, { rootTargets });
 };
 
 /**
@@ -480,6 +489,178 @@ const extractVerifiedArchive = (sourceZipPath, dataDir, logger) => {
 };
 
 /**
+ * Resolve the archive's configuration and stage the destination override and base.
+ * @param {Object} options
+ * @param {string} options.tempDir
+ * @param {{config: Object, base: Object}} options.destination
+ * @param {Object|null} options.legacyBaseConfig
+ * @param {boolean} options.acceptLegacyWithoutBase
+ * @param {boolean} options.acceptFundRemoval
+ * @param {string[]|null} options.acknowledgedRemovedFunds
+ * @param {string} options.filename
+ * @param {{warn: Function}} options.logger
+ * @returns {{ok: true, snapshot: Object|null, override: Object|null, legacy: boolean, droppedFields: string[]}
+ *   | {ok: false, code: string, error: string}}
+ */
+const stageRestoreConfig = ({
+  tempDir, destination, legacyBaseConfig, acceptLegacyWithoutBase, acceptFundRemoval,
+  acknowledgedRemovedFunds, filename, logger,
+}) => {
+  const manifestPath = path.join(tempDir, MANIFEST_FILENAME);
+  const legacy = !fs.existsSync(manifestPath);
+  const resolvedSnapshot = resolveRestoreSnapshot({
+    legacy,
+    readManifest: () => readJsonFile(manifestPath),
+    readArchivedOverride: () => readJsonFile(path.join(tempDir, 'config.json')),
+    legacyBaseConfig,
+    acceptLegacyWithoutBase,
+  });
+  if (resolvedSnapshot.ok === false) return resolvedSnapshot;
+  const { snapshot } = resolvedSnapshot;
+
+  let override = null;
+  /** @type {Array<string>} */
+  let droppedFields = [];
+  if (snapshot) {
+    const planned = planRestoreConfig({ snapshot, destination, acceptFundRemoval, acknowledgedRemovedFunds });
+    if (planned.ok === false) return planned;
+    override = planned.override;
+    droppedFields = planned.droppedFields;
+    if (droppedFields.length > 0) {
+      logger.warn(`⚠️ 💾 Restore ${filename}: archive written by a newer build — ignoring ${droppedFields.length} setting(s) this build has no concept of, destination keeps its own defaults (${droppedFields.join(', ')})`, {
+        action: 'restore-dropped-fields', filename, droppedFields, count: droppedFields.length,
+      });
+    }
+  }
+
+  if (override) {
+    // Stage the reconstruction OVER the archived config.json rather than writing
+    // it after the copy: the archived diff was relative to the SOURCE's base and
+    // is meaningless against this one, and staging it makes the config
+    // replacement part of the same all-or-nothing application below (#431).
+    // 0600 because an override can hold secrets (Telegram token) — matching
+    // writeUserConfigFile's default for a brand-new file.
+    fs.writeFileSync(path.join(tempDir, 'config.json'), JSON.stringify(override, null, 2), { mode: 0o600 });
+  }
+
+  // A source baseline is not portable: the reconstructed override is relative
+  // to THIS base. Stage both in the same rollback transaction, including for
+  // legacy data-only restores, which retain the destination configuration.
+  fs.writeFileSync(path.join(tempDir, BASE_SNAPSHOT_FILENAME), JSON.stringify(destination.base, null, 2), { mode: 0o600 });
+  fs.chmodSync(path.join(tempDir, BASE_SNAPSHOT_FILENAME), 0o600);
+  return { ok: true, snapshot, override, legacy, droppedFields };
+};
+
+/**
+ * Translate legacy files inside the staging tree before collecting the apply set.
+ * @param {{tempDir: string, snapshot: Object|null, destinationConfig: Object, filename: string, logger: {info: Function}}} options
+ */
+const translateStagedLegacyLayout = ({ tempDir, snapshot, destinationConfig, filename, logger }) => {
+  // Archives predating the multi-pair release hold their per-fund files at
+  // `<exchange>/`, where nothing reads them any more. Relocating them inside
+  // the STAGING tree — before the applier collects its set — puts the
+  // translation inside the same all-or-nothing transaction as every other
+  // replacement (#431): the journal records the translated destinations, so a
+  // rollback reverts them, and a destination that already holds per-fund files
+  // is still replaced rather than shadowed (issue #541).
+  const layout = planLayoutTranslation({
+    exchangeFiles: collectExchangeFilesFromDir(tempDir),
+    rootFiles: discoverLegacyArtifacts(tempDir),
+    snapshot,
+    destinationConfig,
+  });
+  if (layout.unresolvable.length > 0) {
+    return { code: 'legacy-layout-unresolvable-pair', error: unresolvableLayoutError(layout.unresolvable) };
+  }
+  const intentConflicts = findLegacyIntentCollisions({ entries: listTreeFiles(tempDir), translations: layout.translations });
+  if (intentConflicts.length > 0) {
+    return { code: 'legacy-layout-placement-intents-conflict', error: intentCollisionError(intentConflicts) };
+  }
+  // The oldest layout kept state at the data root. Translate it first, in the
+  // staging tree and with the destination never consulted, so it lands exactly
+  // where the live root→exchange→pair migrations would put it — and so no
+  // stray root artifact survives to make the next startup refuse to boot.
+  if (layout.rootTranslation) {
+    const { pair } = layout.rootTranslation;
+    const rooted = normalizeLegacyRootToNamespace({ root: tempDir, pair });
+    if (rooted.conflicts.length > 0) {
+      return { code: 'legacy-layout-ambiguous-generations', error: ambiguousLayoutError(rooted.conflicts) };
+    }
+    logger.info(`ℹ️ 💾 Restore translated legacy root artifacts → ${LEGACY_EXCHANGE}${pair ? `/${pair}` : ''}: ${rooted.moved.length} relocated, ${rooted.reconciled.length} already present (${[...rooted.moved, ...rooted.reconciled].join(', ') || 'none'})`, {
+      action: 'restore-legacy-root-layout', filename, exchange: LEGACY_EXCHANGE, pair, moved: rooted.moved.length, reconciled: rooted.reconciled.length,
+    });
+  }
+  for (const { exchange, pair } of layout.translations) {
+    const { moved, skipped } = normalizeExchangeTreeToPairs({ root: tempDir, exchange, pair });
+    logger.info(`ℹ️ 💾 Restore translated legacy layout ${exchange}/ → ${exchange}/${pair}: ${moved.length} file(s) relocated, ${skipped.length} skipped (${moved.join(', ') || 'none'})`, {
+      action: 'restore-legacy-layout', filename, exchange, pair, moved: moved.length, skipped: skipped.length,
+    });
+  }
+  return null;
+};
+
+/**
+ * Verify the translated staging tree and merge any destination placement blockers.
+ * @param {string} tempDir
+ * @param {string} dataDir
+ * @param {Object|null} snapshot
+ * @returns {{ok: true, restoredFunds: ReturnType<typeof restoredArchiveFunds>} | {ok: false, code: string, error: string}}
+ */
+const verifyAndMergeStagedRestore = (tempDir, dataDir, snapshot) => {
+  const aliases = checkDestinationAliases(dataDir, listTreeFiles(tempDir));
+  if (aliases.ok === false) return aliases;
+
+  // A restored fund's pending import would roll forward over (or strand) the
+  // restored generation; its journal is not ours to discard (#1809).
+  const restoredFunds = restoredArchiveFunds(tempDir, snapshot);
+  const pending = fundsWithPendingDcaImport(dataDir, restoredFunds);
+  if (pending.length > 0) {
+    return { ok: false, ...pendingDcaImportRefusal(pending, 'No files were changed.') };
+  }
+
+  // Re-check the extracted generation immediately before the destination is
+  // touched (#1811): this covers archives that changed after preflight.
+  const compatible = checkPersistedPayloads(tempDir, listStagedPayloadPaths(tempDir));
+  if (compatible.ok === false) return { ok: false, code: 'payload-incompatible', error: `Archive accounting is not readable by this build: ${compatible.error}. No files were changed.` };
+
+  // The archive's intents must never clear a blocker the destination holds
+  // (an unresolved order POST made after the archive was taken): merge them
+  // into the staged copy so the journal commits them with the accounting.
+  stageMergedPlacementIntents(tempDir, dataDir);
+  return { ok: true, restoredFunds };
+};
+
+/**
+ * Report the transaction outcome and finish post-commit work.
+ * @param {Object} options
+ * @param {ReturnType<typeof applyStagedFiles>} options.applied
+ * @param {string} options.filename
+ * @param {{warn: Function}} options.logger
+ * @param {Object|null} options.override
+ * @param {boolean} options.legacy
+ * @param {string[]} options.droppedFields
+ * @param {() => void} options.cleanStage
+ */
+const finishRestore = ({ applied, filename, logger, override, legacy, droppedFields, cleanStage }) => {
+  // Post-commit: invalidate first, and never let cleanup fail a committed restore.
+  if (applied.success && override) {
+    try { invalidateConfigCache(); } catch (e) {
+      logger.warn(`⚠️ 💾 Restore ${filename} committed but the config cache could not be invalidated: ${e.message}`, { action: 'restore-cache-invalidate', filename });
+    }
+  }
+  // The applier cleans staging itself once a journal exists; this covers the
+  // earlier refusals (invalid staged set, snapshot or journal write failure),
+  // which return before one is written.
+  if (applied.success || applied.rolledBack) cleanStage();
+
+  if (!applied.success) {
+    return { success: false, code: applied.code, error: applied.error, rolledBack: applied.rolledBack, ...(applied.recovery ? { recovery: applied.recovery } : {}) };
+  }
+
+  return { success: true, filesRestored: applied.filesRestored, configRestored: Boolean(override), legacy, droppedFields };
+};
+
+/**
  * Restore a backup by extracting files to data directory.
  *
  * Skips keys files and the backups directory, and rebuilds `data/config.json`
@@ -504,19 +685,12 @@ const extractVerifiedArchive = (sourceZipPath, dataDir, logger) => {
  *   rolledBack?: boolean, recovery?: Object }}
  */
 const restoreBackup = (filename, { paths: pathOverrides, legacyBaseConfig = null, acceptLegacyWithoutBase = false, acceptFundRemoval = false, acknowledgedRemovedFunds = null, logger = SILENT_LOGGER } = {}) => {
-  if (legacyBaseConfig !== null && (typeof legacyBaseConfig !== 'object' || Array.isArray(legacyBaseConfig))) {
-    return { success: false, code: 'legacy-base-invalid', error: 'legacyBaseConfig must be the source machine\'s config.json object' };
+  const context = prepareRestoreContext(filename, { paths: pathOverrides, legacyBaseConfig });
+  if (context.ok === false) {
+    const { code, error } = context;
+    return { success: false, error, ...(code ? { code } : {}) };
   }
-
-  const paths = resolvePaths(pathOverrides);
-  const resolved = resolveArchivePath(filename, paths.backupsDir);
-  if (!resolved.ok) return { success: false, error: resolved.error };
-  const { zipPath } = resolved;
-
-  // Destination state read before anything is extracted, so the reconstruction
-  // below can preserve this machine's credentials.
-  const destination = readEffectiveConfig(paths);
-  if (!destination.ok) return { success: false, code: 'destination-config-unreadable', error: destination.error };
+  const { paths, zipPath, destination } = context;
 
   const extracted = extractVerifiedArchive(zipPath, paths.dataDir, logger);
   if (!extracted.ok) return { success: false, code: extracted.code, error: extracted.error };
@@ -534,119 +708,22 @@ const restoreBackup = (filename, { paths: pathOverrides, legacyBaseConfig = null
     }
   };
   try {
-    const archivedJournals = dcaImportJournalPaths(listTreeFiles(tempDir));
-    if (archivedJournals.length > 0) {
-      const refusal = archivedDcaImportRefusal(archivedJournals);
-      return abort(refusal.error, refusal.code);
-    }
+    const archivedImport = checkArchivedDcaImports(listTreeFiles(tempDir));
+    if (archivedImport) return abort(archivedImport.error, archivedImport.code);
 
-    // ---- Decide the configuration outcome before mutating the destination ----
-    const manifestPath = path.join(tempDir, MANIFEST_FILENAME);
-    const legacy = !fs.existsSync(manifestPath);
-    const resolvedSnapshot = resolveRestoreSnapshot({
-      legacy,
-      readManifest: () => readJsonFile(manifestPath),
-      readArchivedOverride: () => readJsonFile(path.join(tempDir, 'config.json')),
-      legacyBaseConfig,
-      acceptLegacyWithoutBase,
+    const staged = stageRestoreConfig({
+      tempDir, destination, legacyBaseConfig, acceptLegacyWithoutBase, acceptFundRemoval,
+      acknowledgedRemovedFunds, filename, logger,
     });
-    if (!resolvedSnapshot.ok) return abort(resolvedSnapshot.error, resolvedSnapshot.code);
-    const { snapshot } = resolvedSnapshot;
+    if (staged.ok === false) return abort(staged.error, staged.code);
+    const { snapshot, override, legacy, droppedFields } = staged;
 
-    let override = null;
-    /** @type {Array<string>} */
-    let droppedFields = [];
-    if (snapshot) {
-      const planned = planRestoreConfig({ snapshot, destination, acceptFundRemoval, acknowledgedRemovedFunds });
-      if (!planned.ok) return abort(planned.error, planned.code);
-      override = planned.override;
-      droppedFields = planned.droppedFields;
-      if (droppedFields.length > 0) {
-        logger.warn(`⚠️ 💾 Restore ${filename}: archive written by a newer build — ignoring ${droppedFields.length} setting(s) this build has no concept of, destination keeps its own defaults (${droppedFields.join(', ')})`, {
-          action: 'restore-dropped-fields', filename, droppedFields, count: droppedFields.length,
-        });
-      }
-    }
+    const layoutRefusal = translateStagedLegacyLayout({ tempDir, snapshot, destinationConfig: destination.config, filename, logger });
+    if (layoutRefusal) return abort(layoutRefusal.error, layoutRefusal.code);
 
-    if (override) {
-      // Stage the reconstruction OVER the archived config.json rather than writing
-      // it after the copy: the archived diff was relative to the SOURCE's base and
-      // is meaningless against this one, and staging it makes the config
-      // replacement part of the same all-or-nothing application below (#431).
-      // 0600 because an override can hold secrets (Telegram token) — matching
-      // writeUserConfigFile's default for a brand-new file.
-      fs.writeFileSync(path.join(tempDir, 'config.json'), JSON.stringify(override, null, 2), { mode: 0o600 });
-    }
-
-    // A source baseline is not portable: the reconstructed override is relative
-    // to THIS base. Stage both in the same rollback transaction, including for
-    // legacy data-only restores, which retain the destination configuration.
-    fs.writeFileSync(path.join(tempDir, BASE_SNAPSHOT_FILENAME), JSON.stringify(destination.base, null, 2), { mode: 0o600 });
-    fs.chmodSync(path.join(tempDir, BASE_SNAPSHOT_FILENAME), 0o600);
-
-    // ---- Translate a pre-multi-pair archive into the per-fund layout -------
-    // Archives predating the multi-pair release hold their per-fund files at
-    // `<exchange>/`, where nothing reads them any more. Relocating them inside
-    // the STAGING tree — before the applier collects its set — puts the
-    // translation inside the same all-or-nothing transaction as every other
-    // replacement (#431): the journal records the translated destinations, so a
-    // rollback reverts them, and a destination that already holds per-fund files
-    // is still replaced rather than shadowed (issue #541).
-    const layout = planLayoutTranslation({
-      exchangeFiles: collectExchangeFilesFromDir(tempDir),
-      rootFiles: discoverLegacyArtifacts(tempDir),
-      snapshot,
-      destinationConfig: destination.config,
-    });
-    if (layout.unresolvable.length > 0) {
-      return abort(unresolvableLayoutError(layout.unresolvable), 'legacy-layout-unresolvable-pair');
-    }
-    const intentConflicts = findLegacyIntentCollisions({ entries: listTreeFiles(tempDir), translations: layout.translations });
-    if (intentConflicts.length > 0) {
-      return abort(intentCollisionError(intentConflicts), 'legacy-layout-placement-intents-conflict');
-    }
-    // The oldest layout kept state at the data root. Translate it first, in the
-    // staging tree and with the destination never consulted, so it lands exactly
-    // where the live root→exchange→pair migrations would put it — and so no
-    // stray root artifact survives to make the next startup refuse to boot.
-    if (layout.rootTranslation) {
-      const { pair } = layout.rootTranslation;
-      const rooted = normalizeLegacyRootToNamespace({ root: tempDir, pair });
-      if (rooted.conflicts.length > 0) {
-        return abort(ambiguousLayoutError(rooted.conflicts), 'legacy-layout-ambiguous-generations');
-      }
-      logger.info(`ℹ️ 💾 Restore translated legacy root artifacts → ${LEGACY_EXCHANGE}${pair ? `/${pair}` : ''}: ${rooted.moved.length} relocated, ${rooted.reconciled.length} already present (${[...rooted.moved, ...rooted.reconciled].join(', ') || 'none'})`, {
-        action: 'restore-legacy-root-layout', filename, exchange: LEGACY_EXCHANGE, pair, moved: rooted.moved.length, reconciled: rooted.reconciled.length,
-      });
-    }
-    for (const { exchange, pair } of layout.translations) {
-      const { moved, skipped } = normalizeExchangeTreeToPairs({ root: tempDir, exchange, pair });
-      logger.info(`ℹ️ 💾 Restore translated legacy layout ${exchange}/ → ${exchange}/${pair}: ${moved.length} file(s) relocated, ${skipped.length} skipped (${moved.join(', ') || 'none'})`, {
-        action: 'restore-legacy-layout', filename, exchange, pair, moved: moved.length, skipped: skipped.length,
-      });
-    }
-
-    const aliases = checkDestinationAliases(paths.dataDir, listTreeFiles(tempDir));
-    if (!aliases.ok) return abort(aliases.error, aliases.code);
-
-    // A restored fund's pending import would roll forward over (or strand) the
-    // restored generation; its journal is not ours to discard (#1809).
-    const restoredFunds = restoredArchiveFunds(tempDir, snapshot);
-    const pending = fundsWithPendingDcaImport(paths.dataDir, restoredFunds);
-    if (pending.length > 0) {
-      const refusal = pendingDcaImportRefusal(pending, 'No files were changed.');
-      return abort(refusal.error, refusal.code);
-    }
-
-    // Re-check the extracted generation immediately before the destination is
-    // touched (#1811): this covers archives that changed after preflight.
-    const compatible = checkPersistedPayloads(tempDir, listStagedPayloadPaths(tempDir));
-    if (!compatible.ok) return abort(`Archive accounting is not readable by this build: ${compatible.error}. No files were changed.`, 'payload-incompatible');
-
-    // The archive's intents must never clear a blocker the destination holds
-    // (an unresolved order POST made after the archive was taken): merge them
-    // into the staged copy so the journal commits them with the accounting.
-    stageMergedPlacementIntents(tempDir, paths.dataDir);
+    const verified = verifyAndMergeStagedRestore(tempDir, paths.dataDir, snapshot);
+    if (verified.ok === false) return abort(verified.error, verified.code);
+    const { restoredFunds } = verified;
 
     // From here applyStagedFiles owns the staging directory: it removes it on a
     // refusal or rollback, or leaves it for the rollback journal to recover.
@@ -665,22 +742,7 @@ const restoreBackup = (filename, { paths: pathOverrides, legacyBaseConfig = null
       skip: (name, isRoot, rel) => isRestoreSkippedPath(name, isRoot, rel, { legacy, hasOverride: Boolean(override) }),
     });
 
-    // Post-commit: invalidate first, and never let cleanup fail a committed restore.
-    if (applied.success && override) {
-      try { invalidateConfigCache(); } catch (e) {
-        logger.warn(`⚠️ 💾 Restore ${filename} committed but the config cache could not be invalidated: ${e.message}`, { action: 'restore-cache-invalidate', filename });
-      }
-    }
-    // The applier cleans staging itself once a journal exists; this covers the
-    // earlier refusals (invalid staged set, snapshot or journal write failure),
-    // which return before one is written.
-    if (applied.success || applied.rolledBack) cleanStage();
-
-    if (!applied.success) {
-      return { success: false, code: applied.code, error: applied.error, rolledBack: applied.rolledBack, ...(applied.recovery ? { recovery: applied.recovery } : {}) };
-    }
-
-    return { success: true, filesRestored: applied.filesRestored, configRestored: Boolean(override), legacy, droppedFields };
+    return finishRestore({ applied, filename, logger, override, legacy, droppedFields, cleanStage });
   } catch (error) {
     // Once handed off, the applier may have thrown before writing a journal; only
     // a journal on disk means startup recovery owns the staging tree.

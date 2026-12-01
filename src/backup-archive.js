@@ -244,6 +244,9 @@ const inspectArchivePathsAsync = async (zipPath) => {
  * the archive. Refuse differing case/Unicode spelling at every existing
  * component on all hosts, so a restore cannot overwrite a protected file on
  * a case-insensitive disk while bypassing the reader's exact-name rules.
+ * @param {string} dataDir
+ * @param {string[]} entries
+ * @returns {{ok: true} | {ok: false, code: string, error: string}}
  */
 const checkDestinationAliases = (dataDir, entries) => {
   const cached = new Map();
@@ -316,18 +319,22 @@ const INTRINSIC_LEGACY_PAIR = '_legacy';
  * Accounting members of an archive paired with the path restore validates them
  * at (supported legacy root files are judged at their translated location).
  * @param {string[]} entries
+ * @param {Map<string, string>} [rootTargets]
  * @returns {Array<{entry: string, target: string}>}
  */
-const archivePayloadMembers = (entries) => {
-  const rootTargets = new Map(collectRootFilesFromEntries(entries)
+const archivePayloadMembers = (entries, rootTargets) => {
+  const targets = rootTargets ?? new Map(collectRootFilesFromEntries(entries)
     .map((name) => [name, legacyRootArtifactTarget(name, INTRINSIC_LEGACY_PAIR)]));
   return entries.flatMap((entry) => {
-    const target = rootTargets.get(entry) || entry;
+    const target = targets.get(entry) || entry;
     return entry.endsWith('/') || !classifyPayloadPath(target) ? [] : [{ entry, target }];
   });
 };
 
-/** Restore's verdict on one accounting member read from an archive. */
+/**
+ * Restore's verdict on one accounting member read from an archive.
+ * @returns {{ok: true} | {ok: false, code: string, error: string}}
+ */
 const payloadMemberVerdict = (entry, target, read) => {
   if (read.error || read.status !== 0) {
     return { ok: false, code: 'archive-corrupt', error: `Unable to read ${entry} from the archive. No files were changed.` };
@@ -338,26 +345,47 @@ const payloadMemberVerdict = (entry, target, read) => {
     : { ok: false, code: 'payload-incompatible', error: `Archive accounting is not readable by this build: ${checked.error}. No files were changed.` };
 };
 
+/** @param {string[]} entries */
+const checkArchivedDcaImports = (entries) => {
+  const journals = dcaImportJournalPaths(entries);
+  return journals.length > 0 ? archivedDcaImportRefusal(journals) : null;
+};
+
 /**
- * Archive-local restorability (#1885): the refusals restore applies that depend
- * only on the archive itself. Destination choices (fund removal, legacy base
- * configuration) are deliberately absent, so one verdict serves publication,
- * listing, retention and the schedule anchor.
+ * Read accounting members at their archive names and validate them at the
+ * paths where restore will place them.
  * @param {string} zipPath
  * @param {{entries: string[], members: Map<string, string>}} archive
+ * @param {{rootTargets?: Map<string, string>}} [options]
+ * @returns {Promise<{ok: true} | {ok: false, code: string, error: string}>}
  */
-const checkArchiveRestorableAsync = async (zipPath, { entries, members }) => {
-  const journals = dcaImportJournalPaths(entries);
-  if (journals.length > 0) return { ok: false, ...archivedDcaImportRefusal(journals) };
-  for (const { entry, target } of archivePayloadMembers(entries)) {
+const checkArchivePayloadsAsync = async (zipPath, { entries, members }, { rootTargets } = {}) => {
+  for (const { entry, target } of archivePayloadMembers(entries, rootTargets)) {
     const read = await spawnAsync('unzip', ['-p', zipPath, unzipMember(members.get(entry))]);
     const verdict = payloadMemberVerdict(entry, target, read);
-    if (!verdict.ok) return verdict;
+    if (verdict.ok === false) return verdict;
   }
   return { ok: true };
 };
 
-/** Validate an archive; only listing may admit the supported pre-manifest format. */
+/**
+ * Archive-local restorability (#1885) for publication, listing, retention
+ * and the schedule anchor. Destination-specific refusals belong to preflight.
+ * @param {string} zipPath
+ * @param {{entries: string[], members: Map<string, string>}} archive
+ * @param {{rootTargets?: Map<string, string>}} [options]
+ * @returns {ReturnType<typeof checkArchivePayloadsAsync>}
+ */
+const checkArchiveRestorableAsync = async (zipPath, archive, options) => {
+  const refusal = checkArchivedDcaImports(archive.entries);
+  if (refusal) return { ok: false, ...refusal };
+  return checkArchivePayloadsAsync(zipPath, archive, options);
+};
+
+/**
+ * Validate an archive. Only listing may admit the supported pre-manifest format.
+ * @returns {Promise<{ok: boolean, error?: string, code?: string}>}
+ */
 const validateBackupArchiveAsync = async (zipPath, { allowLegacy = false } = {}) => {
   const integrity = await spawnAsync('unzip', ['-tq', zipPath]);
   const integrityFailure = checkTailFailure(integrity, 'Archive integrity check failed');
@@ -421,7 +449,9 @@ module.exports = {
   inspectArchivePathsAsync,
   checkDestinationAliases,
   checkTailFailure,
-  payloadMemberVerdict,
+  checkArchivedDcaImports,
+  checkArchivePayloadsAsync,
+  checkArchiveRestorableAsync,
   validateBackupArchiveAsync,
   readArchiveManifest,
   readManifestSnapshot,
