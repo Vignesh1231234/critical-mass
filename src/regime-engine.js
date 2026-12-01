@@ -658,6 +658,13 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   const recheckOrphanGate = () => orphanGate.recheck({
     getOrder: (orderId) => adapter.getOrder(orderId),
     getOpenOrders: () => adapter.getOpenOrders(productId),
+    // A still-live orphan's cancel is retried with the executor's confirmed
+    // cancel; an order the fund tracks as a TP is never cancelled.
+    cancel: async (orderId) => (typeof orderExecutor.safeCancelOrder === 'function'
+      ? orderExecutor.safeCancelOrder(orderId)
+      : { cancelled: false, filled: false, filledSize: 0 }),
+    isTracked: (orderId) => positionState.activeTpOrderId === orderId
+      || (positionState.celestialBodies || []).some(b => b.tpOrderId === orderId),
   });
 
   // Transition-only logging guards (#187). These states persist across many

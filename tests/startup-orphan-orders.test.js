@@ -672,6 +672,34 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.deepEqual(events.filter(e => e[0] === 'placeBodyTpOrder').map(e => e[1]), ['free-r', 'free-r']);
   });
 
+  it('round 5 item 2: the reconcile tick retries a failed orphan cancel every 5th tick, then releases the entry once the order is confirmed gone', async () => {
+    const { CANCEL_RETRY_EVERY_RECHECKS } = require('../src/orphan-gate');
+    const { size, price } = await plannedTpFor(twin('probe-retry'));
+    const pair = nextPair();
+    const orphan = sell(pair, { size, originalSize: size, price });
+    let cancelWorks = false;
+    let gone = false;
+    const { eng, events } = await startWith(pair, [twin('twin-a'), twin('twin-b')], {
+      openOrders: () => (gone ? [] : [orphan]),
+      cancelOrder: async () => { if (cancelWorks) gone = true; return { success: cancelWorks }; },
+      getOrder: async (orderId) => ({ status: orderId === orphan.orderId && gone ? 'CANCELLED' : 'OPEN', filledSize: 0 }),
+    });
+    const cancels = () => events.filter(e => e[0] === 'cancelOrder' && e[1] === orphan.orderId).length;
+    assert.equal(cancels(), 1);
+    assert.ok(gateOf(eng)[orphan.orderId]);
+
+    cancelWorks = true;
+    for (let i = 1; i < CANCEL_RETRY_EVERY_RECHECKS; i++) await eng._test.reconcileTick();
+    assert.equal(cancels(), 1, 'backed off between retries');
+    await eng._test.reconcileTick();
+    assert.equal(cancels(), 2, 'retried');
+    assert.ok(gateOf(eng)[orphan.orderId], 'released on the next check, once the order reads terminal and is gone');
+    await eng._test.reconcileTick();
+    assert.deepEqual(gateOf(eng), {});
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(events.filter(e => e[0] === 'placeBodyTpOrder').map(e => e[1]).sort(), ['twin-a', 'twin-b']);
+  });
+
   it('E: while the gate is closed, rebuildTP reports it instead of claiming success, and the hourly summary lists it', async (t) => {
     const { size, price } = await plannedTpFor(twin('probe-e'));
     const pair = nextPair();
