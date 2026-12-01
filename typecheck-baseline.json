@@ -32,7 +32,7 @@
   "src/error-middleware.js": 4,
   "src/fibonacci-utils.js": 6,
   "src/fill-ledger.js": 9,
-  "src/fund-state-snapshots.js": 13,
+  "src/fund-state-snapshots.js": 12,
   "src/gateway-listen.js": 1,
   "src/gateway-shutdown.js": 2,
   "src/ipc/ipc-server.js": 5,

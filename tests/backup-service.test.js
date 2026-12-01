@@ -953,6 +953,24 @@ describe('backup-service — pruneBackups retention', () => {
     assert.equal(anchor, Date.parse((await listBackups())[0].createdAt));
   });
 
+  it('getNewestBackupTimeAsync skips an archive removed after directory enumeration', async (t) => {
+    const newestRemaining = await getNewestBackupTimeAsync();
+    const filename = `backup-${prefix}-disappearing.zip`;
+    makeBackup(filename, newestRemaining + 1000);
+    const readdirSync = fs.readdirSync;
+    const readdir = t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+      const entries = readdirSync(dir, ...args);
+      if (dir === BACKUP_DIR) {
+        assert.ok(entries.includes(filename));
+        fs.unlinkSync(path.join(dir, filename));
+      }
+      return entries;
+    });
+
+    assert.equal(await getNewestBackupTimeAsync(), newestRemaining);
+    assert.equal(readdir.mock.callCount(), 1);
+  });
+
   it('anchors the schedule to the newest valid archive, not a newer corrupt one', async () => {
     const newestValid = Date.parse((await listBackups())[0].createdAt);
     const corrupt = path.join(BACKUP_DIR, `backup-${prefix}-newer-corrupt.zip`);

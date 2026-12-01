@@ -1,0 +1,2 @@
+- Scheduled backups keep their normal timing when a retained archive is deleted during the schedule lookup.
+- Fund-state restores skip a redundant read of the source snapshot while still validating the staged files before applying them.

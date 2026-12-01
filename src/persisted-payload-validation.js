@@ -236,10 +236,10 @@ const findIncompatiblePayloadReason = (kind, data) => {
  * Validate one persisted accounting file's text for restore/publication.
  * @param {string} relPath - forward-slash path relative to the data root (or snapshot root)
  * @param {string | Buffer} content - raw file bytes
+ * @param {PayloadKind | null} [kind] - classification when the caller already knows the payload kind
  * @returns {{ok: true} | {ok: false, error: string}} ok:true also for unclassified files
  */
-const validatePersistedPayload = (relPath, content) => {
-  const kind = classifyPayloadPath(relPath);
+const validatePersistedPayload = (relPath, content, kind = classifyPayloadPath(relPath)) => {
   if (!kind) return { ok: true };
   if (kind === 'placement-intents') {
     // The live store throws on a corrupt or malformed document at startup, so a
