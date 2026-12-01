@@ -19,6 +19,7 @@ const { readLastArchive } = require('../updown/source-switch');
 const { recordSource } = require('../updown/scorecard');
 const { validateConfigUpdate } = require('../config-validation');
 const { UPDOWN_CONFIG_SCHEMA } = require('../config-validator');
+const { stripImageMetadata } = require('../updown/image-metadata');
 const { createVisionClient, parseFiniteNumber, sanitizeExtractedFields } = require('../updown/vision-client');
 const {
   buildScorecardAnalysis,
@@ -36,8 +37,6 @@ const updownRouteLogger = (route) => createContextLogger({
   module: 'updown-routes',
   route,
 });
-
-const ALLOWED_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
 
 /** HTTP status of a refused price source switch; anything else is a 500. */
 const SWITCH_REFUSAL_STATUS = {
@@ -233,13 +232,10 @@ module.exports = (app, deps) => {
     }
     if (!imageBuffer.length) return res.status(400).json({ success: false, error: 'Empty image body' });
 
-    // Validate the image type before provider work. Screenshots are deliberately
-    // processed from memory and never persisted: they contain operator/account
-    // details and retaining them made every analysis permanently consume disk.
-    const ext = (req.headers['content-type'] || 'image/png').split('/')[1]?.split(';')[0] || 'png';
-    if (!ALLOWED_IMAGE_EXTS.has(ext)) {
-      return res.status(400).json({ success: false, error: `Unsupported image type: ${ext}. Allowed: ${[...ALLOWED_IMAGE_EXTS].join(', ')}` });
-    }
+    // Screenshots contain operator/account details. Process them in memory and
+    // remove embedded metadata before sending the pixels to the provider.
+    const image = stripImageMetadata(imageBuffer, req.headers['content-type'] || 'image/png');
+    if (!image.ok) return res.status(400).json({ success: false, error: image.error });
 
     // Load provider
     const data = readJSON(PROVIDERS_PATH, { providers: {} });
@@ -255,8 +251,8 @@ module.exports = (app, deps) => {
       provider,
       providerId,
       model: selectedModel,
-      imageBuffer,
-      mediaType: req.headers['content-type'] || 'image/png',
+      imageBuffer: image.imageBuffer,
+      mediaType: image.mediaType,
       logger,
     });
     if (!result.ok) {

@@ -1,6 +1,7 @@
 // @ts-check
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const { screenshotPng } = require('./helpers/screenshot-image-fixtures');
 const registerUpdownRoutes = require('../src/routes/updown-routes');
 
 const { sanitizeExtractedFields } = registerUpdownRoutes;
@@ -28,7 +29,7 @@ const analyze = async content => {
   const req = {
     query: { providerId: 'fixture' },
     headers: { 'content-type': 'image/png' },
-    async *[Symbol.asyncIterator]() { yield Buffer.from('synthetic screenshot'); },
+    async *[Symbol.asyncIterator]() { yield screenshotPng; },
   };
   const res = { statusCode: 200, body: null,
     status(code) { this.statusCode = code; return this; },
