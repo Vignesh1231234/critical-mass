@@ -7,8 +7,16 @@
 
 const { DEFAULT_AGGRESSIVENESS_PRESETS, PRESET_FIELD_RULES } = require('../regime-preset-contract');
 
+class PresetValidationError extends Error {
+  /** @param {string[]} errors */
+  constructor(errors) {
+    super(errors.join('; '));
+    this.errors = errors;
+  }
+}
+
 /** Create the settings service using the facade-owned config operations. */
-const createAggressivenessSettings = ({ loadConfig, mutateConfig, computeDiff, configLogger }) => {
+const createAggressivenessSettings = ({ loadConfig, mutateConfig, computeDiff, configLogger, validateRegimeConfig }) => {
   /**
    * Whether a stored preset value satisfies the shared preset bounds. Keys with
    * no rule (e.g. historical schema-only fields) are passed through untouched.
@@ -58,18 +66,30 @@ const createAggressivenessSettings = ({ loadConfig, mutateConfig, computeDiff, c
     const effective = {};
     const config = mutateConfig((draft) => {
       const current = draft.global?.aggressivenessPresets || {};
+      const errors = [];
 
       const overrides = {};
       for (const level of Object.keys(DEFAULT_AGGRESSIVENESS_PRESETS)) {
         const defaults = DEFAULT_AGGRESSIVENESS_PRESETS[level];
         const requested = { ...current[level], ...updates[level] };
         effective[level] = { ...defaults, ...requested };
+        if (Object.hasOwn(updates, level)) {
+          // Use the same bounds fallback as GET, against the fresh data read
+          // under the write lock. Separate partial saves must compose safely.
+          const { minIntervalMs, maxIntervalMs } = effective[level];
+          const result = validateRegimeConfig({
+            minIntervalMs: isPresetValueInBounds('minIntervalMs', minIntervalMs) ? minIntervalMs : defaults.minIntervalMs,
+            maxIntervalMs: isPresetValueInBounds('maxIntervalMs', maxIntervalMs) ? maxIntervalMs : defaults.maxIntervalMs,
+          });
+          for (const error of result.errors) errors.push(`${level}.${error}`);
+        }
         // Previously pinned keys survive even when equal to the default; keys merely
         // echoed back by the editor at their default value are not pinned.
         const diff = computeDiff(defaults, requested, current[level] || {});
         if (Object.keys(diff).length) overrides[level] = diff;
       }
 
+      if (errors.length > 0) throw new PresetValidationError(errors);
       draft.global = draft.global || {};
       draft.global.aggressivenessPresets = overrides;
     });
@@ -81,4 +101,4 @@ const createAggressivenessSettings = ({ loadConfig, mutateConfig, computeDiff, c
   return { getAggressivenessPresets, updateAggressivenessPresets };
 };
 
-module.exports = { createAggressivenessSettings };
+module.exports = { createAggressivenessSettings, PresetValidationError };

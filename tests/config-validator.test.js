@@ -240,13 +240,126 @@ describe('regime unknown-to-validated boundary (#495)', () => {
   });
 
   it('preserves defaults, empty updates, zero sentinels and unknown-key dropping', () => {
+    assert.deepEqual(validateRegimeConfig(REGIME_DEFAULTS).errors, []);
     assert.equal(validateAndSanitizeRegimeConfig(REGIME_DEFAULTS).valid, true);
-    for (const value of [{}, { maxAssetExposure: 0, depositedCapital: 0, drawdownResetHours: 0, cycleResetHours: 0 }]) {
+    for (const value of [{}, {
+      maxAssetExposure: 0, depositedCapital: 0, drawdownResetHours: 0, cycleResetHours: 0,
+      fillDriftSweepMs: 0, macroAccumulationSizeMult: 0, macroMarkupSizeMult: 0, macroDeclineSizeMult: 0,
+    }]) {
       assert.deepEqual(validateAndSanitizeRegimeConfig(value).value, value);
     }
     assert.deepEqual(validateAndSanitizeRegimeConfig({ maxDrawdownPercent: 20, obsolete: {} }),
       { valid: true, errors: [], value: { maxDrawdownPercent: 20 }, droppedKeys: ['obsolete'] });
   });
+
+  it('accepts the example regime and all built-in preset values merged with defaults', () => {
+    const example = require('../config.example.json');
+    for (const exchange of Object.values(example.exchanges)) {
+      if ('regime' in exchange) {
+        assert.deepEqual(validateRegimeConfig({ ...REGIME_DEFAULTS, ...exchange.regime }).errors, []);
+      }
+    }
+    for (const preset of Object.values(DEFAULT_AGGRESSIVENESS_PRESETS)) {
+      assert.deepEqual(validateRegimeConfig({ ...REGIME_DEFAULTS, ...preset }).errors, []);
+    }
+  });
+
+  it('preserves the positive minimums for fields with a separate zero sentinel', () => {
+    for (const update of [
+      { fillDriftSweepMs: 1 }, { maxAssetExposure: 0.005 }, { depositedCapital: 99 },
+      { macroDeclineSizeMult: 0.05 }, { maxDrawdownPercent: 0 },
+    ]) {
+      assert.equal(validateRegimeConfig(update).valid, false, JSON.stringify(update));
+    }
+  });
+
+  it('bounds macro thresholds to the composite score range', () => {
+    for (const field of ['macroDeclineThreshold', 'macroAccumulationThreshold', 'macroMarkupThreshold']) {
+      for (const value of [-101, 101]) {
+        assert.equal(validateRegimeConfig({ [field]: value }).valid, false);
+      }
+      for (const value of [-100, 100]) {
+        assert.deepEqual(validateRegimeConfig({ [field]: value }).errors, []);
+      }
+    }
+  });
+
+  const timerMax = 2_147_483_647;
+  const boundedFields = [
+    ['reconcileIntervalMs', 5_000, timerMax, true],
+    ['fillDriftSweepMs', 60_000, timerMax, true],
+    ['longTermUpdateIntervalMs', 60_000, timerMax, true],
+    ['cancelRateLimitMs', 0, timerMax, true],
+    ...['staleDataMs', 'staleOrdersMs', 'maxLatencyMs', 'safeRecoveryMs', 'wsConnectGraceMs',
+      'spreadPauseMs', 'depthPauseMs', 'flashCooldownMs'].map(field => [field, 1, timerMax, true]),
+    ['maxOpenOrders', 1, 1000, true],
+    ['harvestScale', 0, 10, false],
+    ['tpMult', 0.1, 10, false],
+    ['tpUpdateThresholdPct', 0.01, 50, false],
+    ['liquidityFactorCap', 1, 10, false],
+    ['cycleResetHours', 0, 720, false],
+    ['entryMaxRetries', 0, 20, true],
+    ['vwapPeriodHours', 1, 168, false],
+    ['trendConfirmationPeriods', 1, 100, true],
+    ['volContractionMult', 0.5, 3, false],
+    ['ladderAutoSwitchVolMult', 1, 10, false],
+    ['longTermLookbackDays', 30, 1825, true],
+    ['maxRestErrors', 1, 100, true],
+    ['maxRateLimits', 1, 100, true],
+    ['maxSpreadBps', 1, 10_000, false],
+    ['minDepthUsdc', 0, 10_000_000, false],
+    ['flashMoveMult', 1, 20, false],
+  ];
+  for (const [field, min, max, integer] of boundedFields) {
+    it(`enforces the numeric bounds for ${field}`, () => {
+      const invalid = [min - 1, max + 1, -1];
+      if (integer) invalid.push(min + 0.5);
+      if (field === 'reconcileIntervalMs') invalid.push(0, 1);
+      for (const validate of [validateRegimeConfig, validateAndSanitizeRegimeConfig]) {
+        for (const value of invalid) {
+          assert.equal(validate({ [field]: value }).valid, false, String(value));
+        }
+        for (const value of [min, max]) {
+          assert.deepEqual(validate({ [field]: value }).errors, []);
+        }
+      }
+    });
+  }
+
+  // The TP optimizer bounds meet only at 1, so equality is the only way to
+  // violate that ordering while staying inside both individual bounds.
+  const crossFieldCases = [
+    ['tpMinPercent', 'tpMaxPercent', 8, 3, false],
+    ['minIntervalMs', 'maxIntervalMs', 120_000, 60_000, true],
+    ['tpAbsoluteMin', 'tpAbsoluteMax', 1, 1, false],
+    ['sizeAbsoluteMinBase', 'sizeAbsoluteMaxBase', 100, 50, true],
+    ['sizeMinCycleBuys', 'sizeMaxCycleBuys', 40, 20, true],
+    ['macroDeclineThreshold', 'macroAccumulationThreshold', -20, -40, false],
+    ['macroAccumulationThreshold', 'macroMarkupThreshold', 45, 40, false],
+    ['autoAggressivenessMinMult', 'autoAggressivenessMaxMult', 2, 1, true],
+    ['autoAggressivenessGovernorStart', 'autoAggressivenessGovernorEnd', 0.8, 0.5, false],
+  ];
+  for (const [lower, upper, high, low, allowsEqual] of crossFieldCases) {
+    it(`checks ${lower} against ${upper} in full and one-sided updates`, () => {
+      const cases = [
+        { lowerValue: high, upperValue: low, expectedValid: false },
+        { lowerValue: high, upperValue: high, expectedValid: allowsEqual },
+      ];
+      for (const { lowerValue, upperValue, expectedValid } of cases) {
+        const pair = { [lower]: lowerValue, [upper]: upperValue };
+        const results = [
+          validateRegimeConfig(pair),
+          validateAndSanitizeRegimeConfig(pair),
+          validateAndSanitizeRegimeConfig({ [lower]: lowerValue }, { [upper]: upperValue }),
+          validateAndSanitizeRegimeConfig({ [upper]: upperValue }, { [lower]: lowerValue }),
+        ];
+        for (const result of results) {
+          assert.equal(result.valid, expectedValid);
+          if (!expectedValid) assert.ok(result.errors.some(error => error.includes(lower) && error.includes(upper)));
+        }
+      }
+    });
+  }
 
   it('accepts all documented enum values', () => {
     const enums = {

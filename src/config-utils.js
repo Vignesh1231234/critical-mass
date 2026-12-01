@@ -1345,8 +1345,7 @@ const updateExchangeRegimeConfig = (exchange, updates) => (
 );
 
 /**
- * Backward-compatible re-export. `REGIME_FIELD_RULES`, `hasRegimeFieldTypes`,
- * and the definition of `validateRegimeConfig` itself now live in
+ * Backward-compatible re-export. The regime field rules and validator live in
  * `config-validator.js` (issue #727) — that module already requires several
  * of THIS module's other exports (REGIME_DEFAULTS, BACKUP_INTERVAL_BOUNDS,
  * …), so requiring it back here at module-load time would form a genuine
@@ -1361,7 +1360,9 @@ const validateRegimeConfig = (config) => getConfigValidator().validateRegimeConf
 // Domain factories have no runtime import of this facade. All writes retain the
 // same mutateConfig closure, so settings share fund writes' lock and fresh read.
 const { getNotificationConfig, updateNotificationConfig } = createNotificationSettings({ loadConfig, mutateConfig });
-const { getAggressivenessPresets, updateAggressivenessPresets } = createAggressivenessSettings({ loadConfig, mutateConfig, computeDiff, configLogger });
+const { getAggressivenessPresets, updateAggressivenessPresets } = createAggressivenessSettings({
+  loadConfig, mutateConfig, computeDiff, configLogger, validateRegimeConfig,
+});
 const { getBackupConfig, updateBackupConfig } = createBackupSettings({ loadConfig, mutateConfig, globalDefaults: GLOBAL_DEFAULTS });
 const { getSentinelConfig, updateSentinelConfig } = createSentinelSettings({ loadConfig, mutateConfig });
 const { getUpDownConfig, setUpDownPriceSource } = createUpDownSettings({ loadConfig, mutateConfig });
