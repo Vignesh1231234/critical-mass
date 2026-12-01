@@ -65,7 +65,7 @@ const make = (overrides = {}) => {
     healthMonitor: { canPlaceEntry: () => ({ allowed: true }) },
     tailEvents: { canPlaceEntry: () => ({ allowed: true }) },
     regimeDetector: { allowsEntries: () => true, getMode: () => 'HARVEST' },
-    macroRegime: null,
+    getMacroRegime: () => null,
     positionSizer: {
       calculateEntrySize: () => { calls.push('calculateEntrySize'); return { sizeUsdc: 10 }; },
       calculateBTCQuantity: (sizeUsdc, price) => sizeUsdc / price,
@@ -271,7 +271,7 @@ describe('createEntryEvaluator (issue #1980)', () => {
   it('halts automatic entries at zero macro size, including a halt during preflight', async () => {
     let sizeMult = 0;
     const macroRegime = { getMultipliers: () => ({ sizeMult, tpMult: 1, offsetMult: 1 }) };
-    const { api, calls, live } = make({ macroRegime });
+    const { api, calls, live } = make({ getMacroRegime: () => macroRegime });
     await api.evaluateEntryTrigger();
     await api.evaluateLadderEntry();
     assert.ok(!calls.some((call) => Array.isArray(call) && call[0] === 'getAccountBalance'));

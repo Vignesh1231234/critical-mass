@@ -504,7 +504,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   };
 
   // Create Macro Regime detector (multi-timeframe EMA overlay)
-  const macroRegime = config.macroEnabled
+  let macroRegime = config.macroEnabled
     ? createMacroRegime(exchange, config, adapter, productId)
     : null;
 
@@ -927,7 +927,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   } = createEngineStatePersistence({
     exchange, pair, baseCurrency, fundLabel, isDryRun, config, logger,
     positionState, replacePositionState, createInitialPositionState,
-    fillLedger, tpOptimizer, sizeOptimizer, regimeDetector, macroRegime, healthMonitor, engineLocks,
+    fillLedger, tpOptimizer, sizeOptimizer, regimeDetector, healthMonitor, engineLocks,
+    getMacroRegime: () => macroRegime,
     tpPlacementInFlight,
     isExtendInFlight: () => isExtendInFlight(),
     getOrderExecutor: () => orderExecutor,
@@ -955,7 +956,9 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     return false;
   };
 
-  const startFillDriftSweep = () => {
+  const scheduleFillDriftSweep = () => {
+    clearInterval(fillDriftInterval);
+    fillDriftInterval = null;
     // Exchange-vs-ledger drift check. Deliberately on its own timer rather
     // than inside reconcileTick: it is a read-only network sweep and must
     // never hold the reconcile lock behind a slow or hung trade fetch.
@@ -991,6 +994,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
             if (fillDriftAbort === abort) fillDriftAbort = null;
           });
       }, driftSweepMs);
+    } else {
+      fillDriftAbort?.abort();
     }
   };
 
@@ -1051,11 +1056,6 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     // Initialize APY tracking if not already set (preserves existing tracking from saved state)
     initializeApyTracking();
 
-    // Restore macro regime state if available
-    if (macroRegime && positionState.macroRegime) {
-      macroRegime.restoreState(positionState.macroRegime);
-    }
-
     if (autoCloseDrainedFund()) {
       return { success: true, autoClosed: true };
     }
@@ -1066,21 +1066,25 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     // Start periodic metrics updates
     startMetricsUpdater();
 
-    // Start macro regime detector
-    if (macroRegime) {
+    // Read the latest settings after the asynchronous startup work.
+    if (config.macroEnabled) {
+      macroRegime ??= createMacroRegime(exchange, config, adapter, productId);
+      if (positionState.macroRegime) macroRegime.restoreState(positionState.macroRegime);
       macroRegime.start();
+    } else {
+      macroRegime = null;
     }
 
     // Start reconciliation and state saving
     if (!isDryRun) {
-      startReconciliation();
+      scheduleReconciliation();
       // Refresh realized P&L from buy↔sell cycle pairing on startup
       refreshRealizedFromCyclePairs();
       // Start periodic state saving for live mode (every 5 minutes)
       // Guarded: a bare `setInterval(saveLiveState, ...)` turns a full disk into
       // an uncaughtException that kills the process from a timer tick (#532).
       stateSaveInterval = setInterval(() => saveLiveStateGuarded('state-save-timer'), LIVE_STATE_SAVE_INTERVAL_MS);
-      startFillDriftSweep();
+      scheduleFillDriftSweep();
     } else {
       // Start periodic state saving for dry-run (every 60 seconds)
       stateSaveInterval = setInterval(() => saveDryRunStateGuarded('state-save-timer'), DRY_RUN_STATE_SAVE_INTERVAL_MS);
@@ -1975,9 +1979,10 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   };
 
   /**
-   * Start periodic reconciliation
+   * Schedule periodic reconciliation
    */
-  const startReconciliation = () => {
+  const scheduleReconciliation = () => {
+    clearInterval(reconcileInterval);
     reconcileInterval = setInterval(() => {
       // A tick that lands under a backup fence is skipped, like a busy lock.
       if (engineLocks.isBackupFenced()) return;
@@ -1996,7 +2001,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     calculateDynamicTpPercent, placeBodyTp, placeBodyTpWithRetry, placeTakeProfitOrder,
   } = createTpPlacement({
     exchange, baseCurrency, isDryRun, config, logger,
-    positionState, fillLedger, regimeDetector, macroRegime, positionSizer,
+    positionState, fillLedger, regimeDetector, positionSizer,
+    getMacroRegime: () => macroRegime,
     tpPlacementInFlight, dustWaitLoggedQty,
     getAdapter: () => adapter,
     getOrderExecutor: () => orderExecutor,
@@ -2500,7 +2506,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   // The reconcile loop (regime-reconcile): one pass and the steps it dispatches,
   // plus the terminal-entry catch-up it shares with startup recovery. The
   // interval, its handle and the fence around each tick stay here
-  // (startReconciliation). Built here, after every collaborator it captures is
+  // (scheduleReconciliation). Built here, after every collaborator it captures is
   // declared and before startup recovery, which takes catchUpTerminalEntry.
   const {
     catchUpTerminalEntry, reconcileEntryFills, sweepOrphanedSavedOrders,
@@ -2588,11 +2594,32 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
         else saveDryRunState();
       }
     }
+    const reconcileChanged = updates.reconcileIntervalMs !== undefined
+      && updates.reconcileIntervalMs !== config.reconcileIntervalMs;
+    const fillDriftChanged = updates.fillDriftSweepMs !== undefined
+      && updates.fillDriftSweepMs !== config.fillDriftSweepMs;
     Object.assign(config, updates);
 
-    // Forward macro config changes
-    if (macroRegime) {
-      macroRegime.updateConfig(updates);
+    if (isRunning) {
+      if (Boolean(macroRegime) !== Boolean(config.macroEnabled)) {
+        // An entry still awaiting preflight must re-evaluate sizing and offsets
+        // under the new macro setting before it can submit.
+        invalidateEntryAdmission();
+        if (config.macroEnabled) {
+          macroRegime = createMacroRegime(exchange, config, adapter, productId);
+          macroRegime.start();
+        } else {
+          macroRegime.stop();
+          macroRegime = null;
+        }
+      } else {
+        macroRegime?.updateConfig();
+      }
+
+      if (!isDryRun) {
+        if (reconcileChanged) scheduleReconciliation();
+        if (fillDriftChanged) scheduleFillDriftSweep();
+      }
     }
 
     logger.info(`🔧 [${exchange}] Regime engine config updated`);
@@ -2736,7 +2763,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   const { evaluateEntryTrigger, evaluateLadderEntry } = createEntryEvaluator({
     exchange, productId, isDryRun, config, exchangeConfig, logger, fundEventData,
     positionState, engineLocks,
-    healthMonitor, tailEvents, regimeDetector, macroRegime, positionSizer, riskManager, ladderCalculator,
+    healthMonitor, tailEvents, regimeDetector, positionSizer, riskManager, ladderCalculator,
+    getMacroRegime: () => macroRegime,
     getAdapter: () => adapter,
     getOrderExecutor: () => orderExecutor,
     getMarketState: () => marketState,

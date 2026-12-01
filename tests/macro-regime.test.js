@@ -727,3 +727,83 @@ describe('getAutoSizeMult (auto-aggressiveness Phase 3)', () => {
     assert.equal(on.getAutoSizeMult(0).active, false);
   });
 });
+
+describe('long-term bias hot-reload', () => {
+  it('starts, reconfigures, and stops the store with a single refresh timer', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const dayMs = 86_400_000;
+    const midnight = Math.floor(Date.now() / dayMs) * dayMs;
+    const daily = Array.from({ length: 100 }, (_, i) => ({
+      timestamp: midnight - (99 - i) * dayMs, close: 500 + i,
+    }));
+    const history = t.mock.fn(async (start, end) =>
+      daily.filter(candle => candle.timestamp / 1000 >= start && candle.timestamp / 1000 <= end)
+    );
+    const adapter = {
+      getCandles: async (_pair, start, end, granularity) => {
+        if (granularity === 'ONE_HOUR') return generateCandles(250, 200, -0.5);
+        if (end - start === 30 * 86400) return daily.slice(-30);
+        return history(start, end);
+      },
+    };
+    const config = defaultConfig({
+      macroEnabled: true, macroUpdateIntervalMs: 1_000_000, autoAggressivenessEnabled: true,
+      longTermBiasEnabled: false, longTermLookbackDays: 60, longTermUpdateIntervalMs: 60_000,
+    });
+    const regime = createMacroRegime('test', config, adapter, 'HOT-RELOAD-USDC');
+    t.after(() => regime.stop());
+    regime.start();
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    await settle();
+    assert.equal(history.mock.callCount(), 0);
+
+    config.longTermBiasEnabled = true;
+    regime.updateConfig();
+    assert.equal(history.mock.callCount(), 1, 'enable starts an immediate history refresh');
+    await settle();
+    assert.equal(regime.getState().longTermBias.cache.lookbackDays, 60);
+    assert.equal(regime.getAutoSizeMult(0).active, true);
+
+    config.macroEnabled = false;
+    assert.deepEqual(regime.getMultipliers(), { sizeMult: 1, tpMult: 1, offsetMult: 1 });
+    assert.equal(regime.getAutoSizeMult(0).multiplier, 1);
+    config.macroEnabled = true;
+
+    config.longTermLookbackDays = 100;
+    regime.updateConfig();
+    assert.equal(regime.getState().longTermBias, null, 'old bias is dropped while the larger window loads');
+    assert.equal(history.mock.callCount(), 2);
+    assert.equal(history.mock.calls[1].arguments[1] - history.mock.calls[1].arguments[0], 100 * 86400);
+    await settle();
+    assert.equal(regime.getState().longTermBias.cache.lookbackDays, 100);
+    assert.equal(regime.getState().longTermBias.cache.count, 100);
+
+    config.longTermUpdateIntervalMs = 90_000;
+    regime.updateConfig();
+    await settle();
+    const beforeTick = history.mock.callCount();
+    t.mock.timers.tick(60_000);
+    assert.equal(history.mock.callCount(), beforeTick);
+    regime.updateConfig();
+    t.mock.timers.tick(30_000);
+    assert.equal(history.mock.callCount(), beforeTick + 1, 'one timer survives at the new cadence');
+    await settle();
+
+    config.longTermBiasEnabled = false;
+    regime.updateConfig();
+    assert.equal(regime.getState().longTermBias, null);
+    t.mock.timers.tick(90_000);
+    assert.equal(history.mock.callCount(), beforeTick + 1);
+
+    config.longTermLookbackDays = 60;
+    config.longTermBiasEnabled = true;
+    regime.updateConfig();
+    // A full disk cache is used immediately, even while its refresh is pending.
+    assert.equal(regime.getState().longTermBias.cache.count, 60);
+    await settle();
+    const beforeStop = history.mock.callCount();
+    regime.stop();
+    t.mock.timers.tick(90_000);
+    assert.equal(history.mock.callCount(), beforeStop);
+  });
+});

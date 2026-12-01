@@ -285,6 +285,29 @@ describe('daily candle revision recovery', () => {
     assert.equal(score.suggestedLevel, 'maximum');
   });
 
+  it('abandons a stopped refresh before paging or overwriting its replacement cache', async () => {
+    const oldCandle = history(1)[0];
+    const pending = Promise.withResolvers();
+    let calls = 0;
+    const store = createLongTermCandleStore(TEST_EXCHANGE, { getCandles: () => {
+      calls++;
+      return pending.promise;
+    } }, TEST_PRODUCT);
+    store.start();
+    const oldRefresh = store.refresh();
+    store.stop();
+
+    const revised = { ...oldCandle, close: oldCandle.close + 1 };
+    const replacement = createLongTermCandleStore(TEST_EXCHANGE, {
+      getCandles: async () => [revised],
+    }, TEST_PRODUCT, { lookbackDays: 60 });
+    await replacement.refresh();
+    pending.resolve([oldCandle]);
+    await oldRefresh;
+    assert.equal(calls, 1);
+    assert.deepEqual(reload(), [revised]);
+  });
+
   it('revalidates a full legacy cache once, then resumes incremental refresh', async () => {
     const old = history(365);
     seed(old);
