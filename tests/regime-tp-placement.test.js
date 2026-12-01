@@ -54,7 +54,7 @@ const make = (overrides = {}) => {
       getCurrentCycleFills: () => [],
     },
     regimeDetector: { getMode: () => 'HARVEST' },
-    macroRegime: null,
+    getMacroRegime: () => null,
     positionSizer,
     tpPlacementInFlight: new Set(), dustWaitLoggedQty: new Map(),
     getAdapter: () => live.adapter,
@@ -90,9 +90,14 @@ describe('createTpPlacement (issue #1980)', () => {
     assert.equal(api.calculateDynamicTpPercent(), 1.6);
     live.marketState = { recentSwing: 50, lastPrice: 100 };
     assert.equal(api.calculateDynamicTpPercent(), 5); // clamped to the maximum
-    const macro = make({ macroRegime: { getMultipliers: () => ({ tpMult: 1.5 }) } });
+    let macroRegime = null;
+    const macro = make({ getMacroRegime: () => macroRegime });
     macro.live.marketState = { recentSwing: 2, lastPrice: 100 };
+    assert.equal(macro.api.calculateDynamicTpPercent(), 2);
+    macroRegime = { getMultipliers: () => ({ tpMult: 1.5 }) };
     assert.equal(macro.api.calculateDynamicTpPercent(), 3);
+    macroRegime = null;
+    assert.equal(macro.api.calculateDynamicTpPercent(), 2);
   });
 
   it('a body TP is placed for the body quantity less the planned holdback, then adopted, saved and linked to its buys', async () => {

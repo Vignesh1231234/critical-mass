@@ -116,12 +116,13 @@ const dedupeAndSort = (candles) => upsertCandles([], candles.filter(c => c && c.
  * @param {string} productId
  * @param {number} startSec - Start timestamp in seconds
  * @param {number} endSec - End timestamp in seconds
+ * @param {() => boolean} isCurrent - Whether the refresh can still fetch pages
  * @returns {Promise<Candle[]>}
  */
-const fetchDailyWindow = async (adapter, productId, startSec, endSec) => {
+const fetchDailyWindow = async (adapter, productId, startSec, endSec, isCurrent) => {
   const out = [];
   let cursor = startSec;
-  while (cursor < endSec) {
+  while (cursor < endSec && isCurrent()) {
     const pageEnd = Math.min(cursor + COINBASE_PAGE_DAYS * SECONDS_PER_DAY, endSec);
     try {
       const page = await adapter.getCandles(productId, cursor, pageEnd, 'ONE_DAY');
@@ -171,24 +172,9 @@ const createLongTermCandleStore = (exchange, adapter, productId, options = {}) =
   /** @type {Promise<{added: number, total: number}>|null} */
   let refreshInFlight = null;
   let refreshTimer = null;
+  let refreshGeneration = 0;
   let loaded = false;
   let revalidateHistory = false;
-
-  /**
-   * Load cache from disk (idempotent).
-   */
-  const loadFromDisk = () => {
-    if (loaded) return;
-    candles = dedupeAndSort(loadCache(exchange, productId));
-    loaded = true;
-    revalidateHistory = candles.length > 0;
-    if (candles.length) {
-      logger.info(`ℹ️ 🗓️ [${exchange}] long-term candles loaded from disk: ${candles.length} candles for ${productId}`, {
-        action: 'load-from-disk',
-        candles: candles.length,
-      });
-    }
-  };
 
   /**
    * Trim cache to the configured lookback window so it doesn't grow unbounded.
@@ -197,6 +183,23 @@ const createLongTermCandleStore = (exchange, adapter, productId, options = {}) =
     if (!candles.length) return;
     const cutoffMs = Date.now() - lookbackDays * SECONDS_PER_DAY * 1000;
     candles = candles.filter(c => c.timestamp >= cutoffMs);
+  };
+
+  /**
+   * Load cache from disk (idempotent).
+   */
+  const loadFromDisk = () => {
+    if (loaded) return;
+    candles = dedupeAndSort(loadCache(exchange, productId));
+    trim();
+    loaded = true;
+    revalidateHistory = candles.length > 0;
+    if (candles.length) {
+      logger.info(`ℹ️ 🗓️ [${exchange}] long-term candles loaded from disk: ${candles.length} candles for ${productId}`, {
+        action: 'load-from-disk',
+        candles: candles.length,
+      });
+    }
   };
 
   /**
@@ -244,7 +247,11 @@ const createLongTermCandleStore = (exchange, adapter, productId, options = {}) =
       // Attempt legacy-history recovery once per loaded instance, even if a
       // page is unavailable. Cached rows remain the fallback.
       revalidateHistory = false;
-      const fetched = await fetchDailyWindow(adapter, productId, fetchStartSec, nowSec);
+      const generation = refreshGeneration;
+      const isCurrent = () => generation === refreshGeneration;
+      const fetched = await fetchDailyWindow(adapter, productId, fetchStartSec, nowSec, isCurrent);
+      // A replacement store may already own this cache after hot-reload.
+      if (!isCurrent()) return { added: 0, total: candles.length };
       if (!fetched.length) {
         logger.warn(`⚠️ 🗓️ [${exchange}] long-term refresh returned 0 candles for ${productId} (cache=${candles.length})`, {
           action: 'refresh',
@@ -305,6 +312,7 @@ const createLongTermCandleStore = (exchange, adapter, productId, options = {}) =
    * Stop periodic refresh.
    */
   const stop = () => {
+    refreshGeneration += 1;
     if (refreshTimer) {
       clearInterval(refreshTimer);
       refreshTimer = null;

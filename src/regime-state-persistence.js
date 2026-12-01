@@ -34,7 +34,7 @@ const RELOADABLE_STATE_FIELDS = Object.freeze(['realizedPnL', 'realizedAssetPnL'
 const createEngineStatePersistence = ({
   exchange, pair, baseCurrency, fundLabel, isDryRun, config, logger,
   positionState, replacePositionState, createInitialPositionState,
-  fillLedger, tpOptimizer, sizeOptimizer, regimeDetector, macroRegime, healthMonitor, engineLocks,
+  fillLedger, tpOptimizer, sizeOptimizer, regimeDetector, getMacroRegime, healthMonitor, engineLocks,
   tpPlacementInFlight, isExtendInFlight, getOrderExecutor,
   persistEpisodeState, restoreEpisodeState,
 }) => {
@@ -46,6 +46,7 @@ const createEngineStatePersistence = ({
     persistEpisodeState();
 
     // Persist macro regime state into position for recovery
+    const macroRegime = getMacroRegime();
     if (macroRegime) {
       positionState.macroRegime = macroRegime.getState();
     }
@@ -259,6 +260,7 @@ const createEngineStatePersistence = ({
     persistEpisodeState();
 
     // Persist macro regime state into position for recovery
+    const macroRegime = getMacroRegime();
     if (macroRegime) {
       positionState.macroRegime = macroRegime.getState();
     }
