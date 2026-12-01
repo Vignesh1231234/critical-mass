@@ -188,10 +188,10 @@ function RegimeDashboard({ exchange = 'coinbase', pair, readInitialStatus }) {
             {/* Macro Regime Panel */}
             <MacroRegimePanel config={macroConfig} macro={status?.macro} />
 
-            {/* Long-Term Bias Panel (Phase 2: advisory depression score + one-click apply) */}
-            {status?.macro?.longTermBias && (
+            {status?.macro && (
               <LongTermBiasPanel
                 bias={status.macro.longTermBias}
+                autoAggressiveness={status.macro.autoAggressiveness}
                 config={config}
                 presets={presets}
                 exchange={exchange}

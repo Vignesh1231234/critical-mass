@@ -22,6 +22,7 @@ const { PER_FUND_FILES } = require('./fund-paths');
 const { JOURNAL_FILENAME: DCA_IMPORT_JOURNAL_FILENAME } = require('./dca-conversion-transaction');
 const {
   FUND_STATE_MANIFEST_FILENAME,
+  isKeyCredentialArtifact,
   MANIFEST_FILENAME,
   MANIFEST_VERSION,
   ROOT_COMPARE_MAX_BYTES,
@@ -45,6 +46,7 @@ const PROTECTED_ARCHIVE_NAMES = new Set([
 ].map((name) => name.normalize('NFC').toLowerCase()));
 const PROTECTED_ARCHIVE_PREFIXES = [
   ...ROOT_CREDENTIAL_FILES.map((name) => `${name}.`),
+  'config.json.',
   'placement-intents.json.lock', LEGACY_MIGRATION_LOCK,
   STAGE_PREFIX, ORIGINALS_PREFIX, OWNER_PREFIX, `${BASE_SNAPSHOT_FILENAME}.`,
 ].map((name) => name.normalize('NFC').toLowerCase());
@@ -85,7 +87,7 @@ const parseArchivePaths = (records) => {
     for (const segment of segments) {
       const folded = segment.normalize('NFC').toLowerCase();
       const protectedName = PROTECTED_ARCHIVE_NAMES.has(folded)
-        || folded.endsWith('-keys.json') || folded.endsWith('.restore-tmp')
+        || isKeyCredentialArtifact(folded) || folded.endsWith('.restore-tmp')
         || PROTECTED_ARCHIVE_PREFIXES.some((prefix) => folded.startsWith(prefix));
       if (protectedName && segment !== folded) return refuse(`ambiguous protected name ${JSON.stringify(name)}`);
     }

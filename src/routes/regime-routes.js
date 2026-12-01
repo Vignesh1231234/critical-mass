@@ -374,10 +374,12 @@ module.exports = (app, deps) => {
   app.get('/api/:exchange/regime/chart-data', async (req, res) => {
     const { exchange } = req.params;
     const pair = getFundPair(req);
-    const data = await getIPC(exchange).request(IPC_CHANNELS.REGIME_CHART_DATA, {}, exchange, pair).catch(() =>
-      ({ priceHistory: [], atrHistory: [], regimeHistory: [], exchange, pair, timestamp: Date.now() })
-    );
-    res.json({ success: true, exchange, pair, data });
+    const result = await getIPC(exchange).request(IPC_CHANNELS.REGIME_CHART_DATA, {}, exchange, pair).catch(engineError);
+    if (result?.success === false) return sendIpcFailure(res, result);
+    if (!Array.isArray(result?.priceHistory) || !Array.isArray(result.atrHistory) || !Array.isArray(result.regimeHistory)) {
+      return sendIpcFailure(res, { success: false, statusCode: 500, error: 'Invalid chart history response' });
+    }
+    res.json({ success: true, exchange, pair, data: result });
   });
 
   app.get('/api/:exchange/regime/fills', async (req, res) => {

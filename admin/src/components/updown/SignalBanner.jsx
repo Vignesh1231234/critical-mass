@@ -184,14 +184,14 @@ export default function SignalBanner({ signal, indicators, timeRemaining, positi
         {dailySMA?.sma200 > 0 && (
           <div
             className={`px-2 py-1 rounded text-xs font-mono ${
-              dailySMA.trend === 'bullish' ? 'bg-green-900/30 text-green-500'
-              : dailySMA.trend === 'bearish' ? 'bg-red-900/30 text-red-500'
-              : 'bg-gray-700/40 text-gray-400'
+              dailySMA.trend === 'bullish' ? 'bg-green-900/30 text-green-300'
+              : dailySMA.trend === 'bearish' ? 'bg-red-900/30 text-red-300'
+              : 'bg-gray-700/40 text-gray-300'
             }`}
             title={`Daily SMAs — 50: $${dailySMA.sma50?.toFixed(0)} | 100: $${dailySMA.sma100?.toFixed(0)} | 200: $${dailySMA.sma200?.toFixed(0)} | Price vs SMA200: ${dailySMA.priceVsSMA200?.toFixed(1)}% | ${dailySMA.goldenCross ? 'Golden Cross (50>200)' : dailySMA.deathCross ? 'Death Cross (50<200)' : 'No cross'}`}
           >
             {dailySMA.goldenCross ? 'GC' : dailySMA.deathCross ? 'DC' : 'SMA'}
-            <span className="ml-1 text-2xs opacity-70">{signedPrefix(dailySMA.priceVsSMA200)}{dailySMA.priceVsSMA200?.toFixed(1)}%</span>
+            <span className="ml-1 text-2xs">{signedPrefix(dailySMA.priceVsSMA200)}{dailySMA.priceVsSMA200?.toFixed(1)}%</span>
           </div>
         )}
 

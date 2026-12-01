@@ -147,6 +147,11 @@ describe('owned AI provider and run routes', () => {
     assert.equal(toggled.json.enabled, false);
     assert.equal(readProvidersFile().providers.fixture.apiKey, 'sk-fixture', 'redaction marker never overwrites the key');
 
+    const beforePartialUpdate = readProvidersFile().providers.fixture;
+    const renamed = await api('/api/providers/fixture', { method: 'PUT', body: { name: 'Renamed', apiKey: REDACTED } });
+    assert.equal(renamed.status, 200);
+    assert.deepEqual(readProvidersFile().providers.fixture, { ...beforePartialUpdate, name: 'Renamed' });
+
     assert.equal((await api('/api/providers', { method: 'POST', body: apiProvider({ id: 'second', name: 'Second' }) })).status, 201);
     const activated = await api('/api/providers/AcTiVe/', { method: 'PUT', body: { id: 'second' } });
     assert.equal(activated.status, 200);
@@ -190,6 +195,28 @@ describe('owned AI provider and run routes', () => {
     assert.equal((await api('/api/runs', { method: 'POST', body: { providerId: 'claude-code', prompt: 'hi' } })).status, 400);
     assert.equal((await api('/api/providers/claude-code', { method: 'PUT', body: { enabled: false } })).status, 400);
     assert.equal((await api('/api/providers/claude-code', { method: 'DELETE' })).status, 204);
+  });
+
+  it('drops stored CLI fields when converting a legacy provider to API mode', async () => {
+    const legacy = {
+      id: 'legacy',
+      type: 'cli',
+      name: 'Legacy',
+      command: 'legacy-provider',
+      args: ['--json'],
+      envVars: { LEGACY_TOKEN: 'fixture-token' },
+      secretEnvVars: ['LEGACY_TOKEN'],
+      enabled: false,
+    };
+    writeProvidersFile({ activeProvider: legacy.id, providers: { legacy } });
+
+    const endpoint = `${provider.origin}/v1`;
+    const converted = await api('/api/providers/legacy', { method: 'PUT', body: { type: 'api', endpoint } });
+    assert.equal(converted.status, 200);
+    assert.deepEqual(readProvidersFile(), {
+      activeProvider: 'legacy',
+      providers: { legacy: { id: 'legacy', type: 'api', name: 'Legacy', endpoint, enabled: false } },
+    });
   });
 
   it('refuses to treat a corrupt providers file as empty', async () => {

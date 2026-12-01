@@ -9,7 +9,8 @@ export const DISCLOSURE_CARD_FIELDS = {
   regimeDetection: ['momentumMult', 'volExpansionMult', 'volContractionMult', 'vwapPeriodHours', 'trendConfirmationPeriods'],
   macro: ['macroEnabled', 'macroUpdateIntervalMs', 'aggressivenessSuggestionHours', 'macroHysteresis', 'macroAccumulationThreshold', 'macroDeclineThreshold', 'macroMarkupThreshold',
     'macroAccumulationSizeMult', 'macroAccumulationTpMult', 'macroAccumulationOffsetMult', 'macroMarkupSizeMult', 'macroMarkupTpMult', 'macroMarkupOffsetMult',
-    'macroDeclineSizeMult', 'macroDeclineTpMult', 'macroDeclineOffsetMult'],
+    'macroDeclineSizeMult', 'macroDeclineTpMult', 'macroDeclineOffsetMult', 'longTermBiasEnabled', 'longTermLookbackDays', 'longTermUpdateIntervalMs',
+    'autoAggressivenessEnabled', 'autoAggressivenessMinMult', 'autoAggressivenessMaxMult', 'autoAggressivenessGovernorStart', 'autoAggressivenessGovernorEnd'],
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)

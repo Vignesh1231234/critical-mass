@@ -13,8 +13,12 @@ const DEFAULT_GOVERNOR_START = 0.4;
 const DEFAULT_GOVERNOR_END = 0.9;
 
 const NEUTRAL = Object.freeze({
-  active: false, multiplier: 1, raw: 1, governor: 1, deployedRatio: 0, score: 0,
+  active: false, multiplier: 1, raw: 1, governor: 1, score: 0,
 });
+
+/** @param {number} allocatedCapital @param {number} capitalLimit */
+const getDeployedCapitalRatio = (allocatedCapital, capitalLimit) =>
+  capitalLimit > 0 ? allocatedCapital / capitalLimit : 1;
 
 /** @param {number} v @param {number} lo @param {number} hi */
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -47,7 +51,8 @@ const capitalGovernor = (deployedRatio, start, end) => {
  */
 const computeAutoSizeMultiplier = (params) => {
   const { score, ready, deployedRatio } = params;
-  if (!ready || !Number.isFinite(score)) return { ...NEUTRAL };
+  const ratio = Number.isFinite(deployedRatio) ? Math.max(0, deployedRatio) : 1;
+  if (!ready || !Number.isFinite(score)) return { ...NEUTRAL, deployedRatio: ratio };
 
   const minMult = params.minMult ?? DEFAULT_MIN_MULT;
   const maxMult = Math.max(minMult, params.maxMult ?? DEFAULT_MAX_MULT);
@@ -55,7 +60,6 @@ const computeAutoSizeMultiplier = (params) => {
   const end = params.governorEnd ?? DEFAULT_GOVERNOR_END;
 
   const raw = minMult + clamp(score, 0, 1) * (maxMult - minMult);
-  const ratio = Number.isFinite(deployedRatio) ? Math.max(0, deployedRatio) : 1;
   const governor = capitalGovernor(ratio, start, end);
   const governed = raw > 1 ? 1 + (raw - 1) * governor : raw;
   // The governor may remove the whole boost, so the floor never exceeds neutral even when minMult > 1.
@@ -66,6 +70,7 @@ const computeAutoSizeMultiplier = (params) => {
 
 module.exports = {
   computeAutoSizeMultiplier,
+  getDeployedCapitalRatio,
   capitalGovernor,
   DEFAULT_MIN_MULT,
   DEFAULT_MAX_MULT,

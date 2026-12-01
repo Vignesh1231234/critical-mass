@@ -204,6 +204,20 @@ describe('PUT /api/notifications/config', () => {
     assert.equal(getUpdateConfigCalls(), 1);
   });
 
+  it('saves Buy Filled changes with an existing legacy Entry Filled setting', async () => {
+    const { app } = setup({
+      ...BASE_CONFIG,
+      global: { notifications: { ...BASE_CONFIG.global.notifications, events: { buy_filled: true, entry_filled: false } } },
+    });
+    const res = await invoke(app, 'PUT /api/notifications/config', {
+      body: { events: { buy_filled: false } },
+    });
+    assert.equal(res.statusCode, 200);
+    const saved = configUtils.getNotificationConfig();
+    assert.equal(saved.events.buy_filled, false);
+    assert.equal(saved.events.entry_filled, false);
+  });
+
   it('boundary hours 0 and 23 are accepted for dailySummaryHour and quietHours', async () => {
     const { app } = setup();
     for (const hour of [0, 23]) {

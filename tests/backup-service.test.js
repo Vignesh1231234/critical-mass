@@ -37,6 +37,12 @@ after(() => fs.rmSync(DATA_DIR, { recursive: true, force: true }));
 // All fixtures and archive operations stay inside the temporary data root.
 const TEST_FILE = path.join(DATA_DIR, '__backup_service_test__.json');
 const originalPath = process.env.PATH;
+const ATOMIC_TEMP_SUFFIX = '.123.550e8400-e29b-41d4-a716-446655440000.tmp';
+const CREDENTIAL_TEMP_ENTRIES = [
+  'coinbase-keys.json',
+  'exchange-fixtures/pair/gemini-keys.json',
+  'config.json',
+].map((name) => `${name}${ATOMIC_TEMP_SUFFIX}`);
 
 const cleanupTestFile = () => {
   if (fs.existsSync(TEST_FILE)) fs.unlinkSync(TEST_FILE);
@@ -132,6 +138,11 @@ describe('backup-service — createBackup/restoreBackup', () => {
     assert.ok(result.filename);
     assert.ok(result.sizeBytes > 0);
     createdBackups.push(result.filename);
+
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(BACKUP_DIR).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(path.join(BACKUP_DIR, result.filename)).mode & 0o777, 0o600);
+    }
 
     const listed = await listBackups();
     assert.ok(listed.some(b => b.filename === result.filename));
@@ -427,6 +438,27 @@ describe('backup-service — credential exclusion', () => {
     assert.ok(entries.includes('backup-manifest.json'), 'archive should still carry portable manifest data');
   });
 
+  it('excludes exchange key and root config atomic-write temp files', async (t) => {
+    const nestedDir = path.join(DATA_DIR, 'exchange-fixtures');
+    t.after(() => removeAll([nestedDir, ...CREDENTIAL_TEMP_ENTRIES.map((name) => path.join(DATA_DIR, name))]));
+    for (const name of CREDENTIAL_TEMP_ENTRIES) {
+      const file = path.join(DATA_DIR, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'synthetic-secret');
+    }
+    const ordinaryEntry = 'exchange-fixtures/pair/state.json';
+    fs.writeFileSync(path.join(DATA_DIR, ordinaryEntry), '{}');
+
+    const result = await createBackup();
+    assert.equal(result.success, true);
+    createdBackups.push(result.filename);
+    const entries = listZipEntries(path.join(BACKUP_DIR, result.filename));
+    for (const name of CREDENTIAL_TEMP_ENTRIES) {
+      assert.ok(!entries.includes(name), `archive should not contain credential temp ${name}`);
+    }
+    assert.ok(entries.includes(ordinaryEntry), 'ordinary state remains archived');
+  });
+
   it('excludes interrupted credential writer siblings, including a real provider-store crash window', async () => {
     const { createProviderStore } = require('../src/ai/provider-store');
     const store = createProviderStore({ dataDir: DATA_DIR, allowedOrigins: new Set(['https://api.openai.com']) });
@@ -564,6 +596,11 @@ describe('backup-service — restoreBackup preserves existing credentials', () =
       'operator-bootstrap-secret.123.550e8400-e29b-41d4-a716-446655440000.tmp',
       'ipc-secret.123.0123abcd.tmp',
     ]) fs.writeFileSync(path.join(sourceDir, name), 'archive-temp-secret-must-not-land');
+    for (const name of CREDENTIAL_TEMP_ENTRIES) {
+      const file = path.join(sourceDir, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'archive-temp-secret-must-not-land');
+    }
     fs.writeFileSync(path.join(sourceDir, 'ipc-secret'), 'archive-ipc-secret-must-not-land');
     fs.writeFileSync(path.join(sourceDir, 'config.json'), '{"global":{"notifications":{"telegram":{"botToken":"archive-telegram-must-not-land"}}}}');
     fs.writeFileSync(path.join(sourceDir, '__backup_service_test_restore_state.json'), JSON.stringify({ marker: 'restored-from-archive' }));
@@ -591,7 +628,7 @@ describe('backup-service — restoreBackup preserves existing credentials', () =
     assert.equal(fs.readFileSync(liveCredentials.bootstrap, 'utf8'), 'live-bootstrap-secret');
     assert.equal(fs.readFileSync(liveCredentials.ipc, 'utf8'), 'live-ipc-secret');
     assert.equal(fs.readFileSync(liveCredentials.config, 'utf8'), '{"global":{"notifications":{"telegram":{"botToken":"live-telegram-token"}}}}');
-    for (const name of fs.readdirSync(sourceDir).filter((entry) => entry.endsWith('.tmp'))) {
+    for (const name of fs.readdirSync(sourceDir, { recursive: true }).filter((entry) => entry.endsWith('.tmp'))) {
       const restoredArtifact = path.join(DATA_DIR, name);
       assert.equal(fs.existsSync(restoredArtifact), false, `restore must skip credential artifact ${name}`);
     }

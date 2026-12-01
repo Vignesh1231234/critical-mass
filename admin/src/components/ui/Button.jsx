@@ -23,11 +23,11 @@ const VARIANTS = {
   // where a solid button would outweigh the row it sits in.
   'soft-warning': 'bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 disabled:opacity-50',
   'soft-success': 'bg-green-500/20 hover:bg-green-500/30 text-green-400 disabled:opacity-50',
-  'soft-danger': 'bg-red-500/20 hover:bg-red-500/30 text-red-400 disabled:opacity-50',
+  'soft-danger': 'bg-red-500/20 hover:bg-red-500/30 text-red-300 disabled:opacity-50',
   'soft-primary': 'bg-blue-600/30 hover:bg-blue-600/50 text-blue-300 border border-blue-500/30 disabled:opacity-50',
   'soft-purple': 'bg-purple-600/30 hover:bg-purple-600/50 text-purple-300 border border-purple-500/30 disabled:opacity-50',
   'soft-secondary': 'bg-gray-600/30 hover:bg-gray-600/50 text-gray-400 border border-gray-500/30 disabled:opacity-50',
-  'soft-info': 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-400 disabled:opacity-50',
+  'soft-info': 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 disabled:opacity-50',
   // Text-only actions: no fill, muted text that brightens on hover.
   quiet: 'bg-transparent text-gray-400 hover:text-white disabled:opacity-50',
   'quiet-muted': 'bg-transparent text-gray-400 hover:text-gray-200 disabled:opacity-50',

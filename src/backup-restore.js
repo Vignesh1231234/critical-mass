@@ -25,6 +25,8 @@ const {
 } = require('./config-utils');
 const { normalizeExchangeTreeToPairs, normalizeLegacyRootToNamespace } = require('./migration');
 const {
+  isConfigTempArtifact,
+  isKeyCredentialArtifact,
   isPlacementIntentOwnershipPath,
   isRootCredentialArtifact,
   MANIFEST_FILENAME,
@@ -671,8 +673,8 @@ const restoreBackup = (filename, { paths: pathOverrides, legacyBaseConfig = null
         || isPlacementIntentOwnershipPath(rel)
         || rel.startsWith(SCORECARD_MAINTENANCE_LOCK)
         || (isRoot && (name === CONFIG_LOCK_DIR || name.startsWith(`${BASE_SNAPSHOT_FILENAME}.`)))
-        || name.endsWith('-keys.json')
-        || (isRoot && isRootCredentialArtifact(name))
+        || isKeyCredentialArtifact(name)
+        || (isRoot && (isRootCredentialArtifact(name) || isConfigTempArtifact(name)))
         || (isRoot && (name === MANIFEST_FILENAME || (legacy && !override && name === 'config.json'))),
     });
 

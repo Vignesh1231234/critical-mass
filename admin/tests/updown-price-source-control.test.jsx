@@ -19,6 +19,19 @@ const stubApi = ({ config = { success: true, priceSource: 'coinbase', stateSourc
 const puts = (fetchMock) => fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT')
 const coinbase = { priceSource: 'coinbase', stateSource: 'coinbase', pauseReason: null, substitutesLastHour: 0 }
 
+it('the selected source is focusable and activating it does not request a switch', async () => {
+  const fetchMock = stubApi()
+  render(<PriceSourceControl status={coinbase} />)
+  const selected = await screen.findByRole('button', { name: 'Coinbase', pressed: true })
+  expect(selected.disabled).toBe(false)
+  expect(selected.tabIndex).toBe(0)
+  selected.focus()
+  expect(document.activeElement).toBe(selected)
+  fireEvent.click(selected)
+  expect(screen.queryByRole('button', { name: /^Switch to/ })).toBeNull()
+  expect(puts(fetchMock)).toHaveLength(0)
+})
+
 it('switch asks to confirm and PUTs priceSource', async () => {
   const fetchMock = stubApi({ put: { status: 200, body: { success: true, priceSource: 'cryptocom', summary: archive } } })
   const onSwitched = vi.fn()
