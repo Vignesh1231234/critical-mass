@@ -194,6 +194,71 @@ describe('GET /api/:exchange/regime/status', () => {
   });
 });
 
+describe('GET /api/:exchange/regime/chart-data', () => {
+  afterEach(() => mock.restoreAll());
+
+  const route = 'GET /api/:exchange/regime/chart-data';
+
+  for (const code of ['transport', 'timeout']) {
+    it(`returns 503 for an IPC ${code} rejection`, async () => {
+      const error = Object.assign(new Error('cache request failed'), { code });
+      const app = setupApp(() => Promise.reject(error));
+
+      const res = await invoke(app, route, reqFor({}));
+
+      assert.equal(res.statusCode, 503);
+      assert.deepEqual(res.body, { success: false, error: 'Engine unavailable: cache request failed' });
+    });
+  }
+
+  it('returns 500 for an engine handler error', async () => {
+    const error = Object.assign(new Error('cache handler crashed'), { code: 'handler' });
+    const app = setupApp(() => Promise.reject(error));
+
+    const res = await invoke(app, route, reqFor({}));
+
+    assert.equal(res.statusCode, 500);
+    assert.equal(res.body.success, false);
+    assert.doesNotMatch(res.body.error, /cache handler crashed|unavailable/i);
+  });
+
+  it('returns the engine-busy refusal unchanged with its HTTP status', async () => {
+    const reply = require('../src/ipc/ipc-protocol').engineBusy();
+    const app = setupApp(() => Promise.resolve(reply));
+
+    const res = await invoke(app, route, reqFor({}));
+
+    assert.equal(res.statusCode, 503);
+    assert.deepEqual(res.body, reply);
+  });
+
+  it('returns 500 for a malformed successful IPC reply', async () => {
+    const app = setupApp(() => Promise.resolve({ priceHistory: [] }));
+
+    const res = await invoke(app, route, reqFor({}));
+
+    assert.equal(res.statusCode, 500);
+    assert.equal(res.body.success, false);
+  });
+
+  it('returns chart history in the existing success envelope', async () => {
+    const data = {
+      priceHistory: [{ timestamp: 1000, price: 100 }],
+      atrHistory: [],
+      regimeHistory: [],
+    };
+    const request = mock.fn(async () => data);
+    const app = setupApp(request);
+
+    const res = await invoke(app, route, reqFor({}));
+
+    assert.deepEqual(request.mock.calls.map(({ arguments: args }) => args),
+      [['regime:chart-data', {}, 'cryptocom', 'CRO_USD']]);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, { success: true, exchange: 'cryptocom', pair: 'CRO_USD', data });
+  });
+});
+
 describe('POST /api/:exchange/regime/close', () => {
   afterEach(() => mock.restoreAll());
 
