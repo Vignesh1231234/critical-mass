@@ -531,15 +531,17 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
 
     // Use the latest observed price with the new window immediately and again
     // when its first refresh settles. This avoids an extra macro candle poll.
-    const updateBias = () => {
-      if (store === longTermStore && lastObservedPrice > 0) {
-        longTermBias = computeDepressionScore(lastObservedPrice, store.getCandles());
-      }
-    };
-    if (store.getStats().health === 'full') updateBias();
-    store.refresh().then(updateBias).catch(err => {
-      logger.warn(`⚠️ [${exchange}] Long-term bias update failed: ${err.message}`, { error: err.message });
-    });
+    if (lastObservedPrice > 0) {
+      const updateBias = () => {
+        if (store === longTermStore && lastObservedPrice > 0) {
+          longTermBias = computeDepressionScore(lastObservedPrice, store.getCandles());
+        }
+      };
+      if (store.getStats().health === 'full') updateBias();
+      store.refresh().then(updateBias).catch(err => {
+        logger.warn(`⚠️ [${exchange}] Long-term bias update failed: ${err.message}`, { error: err.message });
+      });
+    }
     logger.info(`🗓️ [${exchange}] Long-term bias store started (${lookbackDays}d window, refresh every ${(refreshIntervalMs / 60000).toFixed(0)}m)`, longTermOptions);
   };
 
