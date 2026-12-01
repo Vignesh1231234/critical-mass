@@ -142,9 +142,87 @@ describe('Manual Trade Import', () => {
     delete require.cache[fillLedgerPath];
   });
 
-  // -----------------------------------------------------------------------
-  // importSell — validation happens before any mutation
-  // -----------------------------------------------------------------------
+  it('rejects malformed imports before calling the adapter or writing state', async () => {
+    const adapter = createFakeAdapter();
+    const importer = createImporter({ adapter });
+    const sell = { sellOrderId: 'sell-1' };
+    const buy = { buyOrderId: 'buy-1' };
+    const pair = { ...sell, ...buy };
+    const cases = {
+      importSell: [
+        ...[0, false, true, -1, NaN, Infinity, 'Infinity', '95000abc', [95000], {}, ' ']
+          .map(recoveryBuyPrice => [{ ...sell, recoveryBuyPrice }, /Invalid recoveryBuyPrice/]),
+        [{ ...sell, recoveryBuyPrice: 95000, existingBuyOrderId: 'buy-1' }, /only one/],
+        [{ ...sell, existingBuyOrderId: '  ' }, /existingBuyOrderId/],
+        [{ ...sell, existingBuyOrderId: 123 }, /existingBuyOrderId/],
+        [{ sellOrderId: {} }, /sellOrderId/],
+      ],
+      importBuy: [
+        [{ buyOrderId: 123 }, /buyOrderId/],
+        [{ buyOrderId: '  ' }, /buyOrderId/],
+      ],
+      importPair: [
+        [{ ...pair, buyOrderId: ' sell-1 ' }, /must be different/],
+        [{ ...pair, buyOrderId: [] }, /buyOrderId/],
+        [{ ...pair, sellOrderId: null }, /sellOrderId/],
+      ],
+    };
+    for (const [method, valid] of [['importSell', sell], ['importBuy', buy], ['importPair', pair]]) {
+      for (const [payload, error] of [
+        ...cases[method],
+        [[], /plain object/],
+        [null, /plain object/],
+        [{ ...valid, note: { reason: 'rebalance' } }, /note/],
+        [{ ...valid, note: 'a'.repeat(501) }, /note/],
+      ]) {
+        const result = await importer[method](payload);
+        assert.equal(result.success, false);
+        assert.match(result.error, error);
+      }
+    }
+    assert.deepEqual(adapter.calls, { getOrder: [], getOrderFills: [], placeLimitBuy: [] });
+    assert.equal(fillLedger.getFillCount(), 0);
+    assert.deepEqual(store.getAll(), []);
+    assert.equal(readManualTradesFile(), null);
+  });
+
+  it('validates direct IPC payloads before loading trade state or running recovery', async () => {
+    const { registerRegimeIpcHandlers } = require('../src/ipc/regime-ipc-handlers');
+    const { IPC_CHANNELS } = require('../src/ipc/ipc-protocol');
+    const handlers = new Map();
+    let storeReads = 0;
+    registerRegimeIpcHandlers({ onRequest: (channel, handler) => handlers.set(channel, handler) }, {
+      resolvePair: (_exchange, pair) => pair,
+      getManualTradeStore: () => { storeReads++; return store; },
+      fundKey: () => assert.fail('invalid import reached fund setup and recovery'),
+    });
+    const call = (channel, payload) => handlers.get(channel)(payload, EXCHANGE, PAIR);
+    const dismiss = IPC_CHANNELS.REGIME_DISMISS_FILLS;
+    const malformedImports = [
+      [IPC_CHANNELS.REGIME_MANUAL_TRADE, { sellOrderId: 'sell-1', recoveryBuyPrice: false }],
+      [IPC_CHANNELS.REGIME_MANUAL_TRADE_BUY, { buyOrderId: 1 }],
+      [IPC_CHANNELS.REGIME_MANUAL_TRADE_PAIR, { buyOrderId: 'same', sellOrderId: 'same' }],
+    ];
+    for (const [channel, payload] of malformedImports) {
+      const result = await call(channel, payload);
+      assert.equal(result.success, false);
+      assert.equal(result.statusCode, 400);
+    }
+    for (const orderIds of [null, [], ['valid', null], [123], [{}], [''], ['   '], Array(1), Array(501).fill('id')]) {
+      const result = await call(dismiss, { orderIds });
+      assert.equal(result.success, false);
+      assert.equal(result.statusCode, 400);
+    }
+    assert.equal(storeReads, 0);
+    assert.equal(readManualTradesFile(), null);
+
+    const orderIds = Array.from({ length: 500 }, (_, index) => `order-${index}`);
+    const result = await call(dismiss, { orderIds: orderIds.map(id => ` ${id} `) });
+    assert.equal(result.success, true);
+    assert.equal(result.dismissed, 500);
+    assert.deepEqual(readManualTradesFile().dismissedFillOrderIds, orderIds);
+  });
+
   it('refuses a malformed adapter fill without acknowledging the import or touching the ledger (#875)', async () => {
     const adapter = createFakeAdapter({ fillsByOrder: { bad: [
       makeFill({ tradeId: 'good-1' }), makeFill({ tradeId: 'bad-1', price: 'invalid' }),
@@ -344,9 +422,8 @@ describe('Manual Trade Import', () => {
     it('links an existing buy order instead of placing one', async () => {
       const adapter = createFakeAdapter({ fillsByOrder: { 'sell-1': sellFills } });
       const result = await createImporter({ adapter }).importSell({
-        sellOrderId: 'sell-1',
-        recoveryBuyPrice: '95000',
-        existingBuyOrderId: 'already-placed-9',
+        sellOrderId: ' sell-1 ',
+        existingBuyOrderId: ' already-placed-9 ',
       });
 
       assert.equal(result.success, true);
@@ -3316,11 +3393,10 @@ describe('Manual Trade Import', () => {
           for (const productId of [...accepted, ...rejected]) {
             const adapter = raw({ b: [idFill({ orderId: 'b', productId })] });
             const importer = createImporter({ exchange, adapter, fundConfig: { productId: fundProduct } });
-            const outcome = await importer.importPair({ buyOrderId: 'b', sellOrderId: 'b' });
-            // Pair fetches the buy leg first; identity failure surfaces as a product error,
-            // acceptance proceeds to the sell leg (side mismatch) instead.
-            const productRejected = /product /.test(outcome.error || '');
-            assert.equal(productRejected, rejected.includes(productId), `${exchange} ${productId}`);
+            const outcome = await importer.importPair({ buyOrderId: 'b', sellOrderId: 's' });
+            // A matching buy product advances to the separate, unfilled sell.
+            assert.match(outcome.error, rejected.includes(productId) ? /product / : /No fills found for sell order s/,
+              `${exchange} ${productId}`);
           }
         });
       }

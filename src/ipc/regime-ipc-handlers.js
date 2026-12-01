@@ -16,6 +16,7 @@ const { IPC_CHANNELS } = require('./ipc-protocol');
 const { parseAggregateQuery } = require('../transactions-regime-query');
 const { hasPendingDcaImport } = require('../dca-conversion-transaction');
 const { validateUnaccountedFillsStartDate } = require('../unaccounted-fills-start-date');
+const { parseSellImport, parseBuyImport, parsePairImport, parseDismissFills } = require('../manual-trade-input');
 
 /** Upper bound on joining the standalone consumer before an import; matches the start handover fence. */
 const CONVERSION_FENCE_TIMEOUT_MS = 30_000;
@@ -393,9 +394,13 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
    * Wire an IPC manual-trade request to one importer method.
    * @param {string} channel - IPC request channel
    * @param {'importSell'|'importBuy'|'importPair'|'checkPendingBuy'|'retryRecovery'|'resumeBodyImport'} method
+   * @param {typeof parseSellImport|typeof parseBuyImport|typeof parsePairImport} [parse]
    */
-  const wireManualTradeImport = (channel, method) => {
+  const wireManualTradeImport = (channel, method, parse) => {
     ipcServer.onRequest(channel, async (payload, exchange, pair) => {
+      // Reject malformed imports before the recovery sweeps can touch the exchange or disk.
+      const parsed = parse?.(payload);
+      if (parsed && !parsed.payload) return { success: false, statusCode: 400, error: parsed.error };
       const resolvedPair = resolvePair(exchange, pair);
       let importer;
       try {
@@ -415,7 +420,7 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
       // exchange holds, release one it positively never received. A failed
       // lookup keeps that sell blocked from placing another buy.
       await importer.recoverPendingRecoveryIntents();
-      return importer[method](payload || {});
+      return importer[method](parsed?.payload ?? (payload || {}));
     });
   };
 
@@ -458,23 +463,19 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
     return { success: true, exchange, pair: resolvedPair, trades: store.getAll() };
   });
 
-  // Manual-trade import behavior lives in src/manual-trade-import.js — extracted
-  // from this module so it can be tested (this file has require-time side
-  // effects). These handlers only resolve the fund and delegate.
-  wireManualTradeImport(IPC_CHANNELS.REGIME_MANUAL_TRADE, 'importSell');
+  // The importer owns trade accounting and order placement.
+  wireManualTradeImport(IPC_CHANNELS.REGIME_MANUAL_TRADE, 'importSell', parseSellImport);
   wireManualTradeImport(IPC_CHANNELS.REGIME_MANUAL_TRADE_CHECK, 'checkPendingBuy');
   wireManualTradeImport(IPC_CHANNELS.REGIME_MANUAL_TRADE_RETRY, 'retryRecovery');
   wireManualTradeImport(IPC_CHANNELS.REGIME_MANUAL_TRADE_RESUME, 'resumeBodyImport');
-  wireManualTradeImport(IPC_CHANNELS.REGIME_MANUAL_TRADE_BUY, 'importBuy');
-  wireManualTradeImport(IPC_CHANNELS.REGIME_MANUAL_TRADE_PAIR, 'importPair');
+  wireManualTradeImport(IPC_CHANNELS.REGIME_MANUAL_TRADE_BUY, 'importBuy', parseBuyImport);
+  wireManualTradeImport(IPC_CHANNELS.REGIME_MANUAL_TRADE_PAIR, 'importPair', parsePairImport);
 
   ipcServer.onRequest(IPC_CHANNELS.REGIME_DISMISS_FILLS, async (payload, exchange, pair) => {
+    const parsed = parseDismissFills(payload);
+    if (!parsed.payload) return { success: false, statusCode: 400, error: parsed.error };
     const resolvedPair = resolvePair(exchange, pair);
-    const { orderIds } = payload || {};
-
-    if (!Array.isArray(orderIds) || orderIds.length === 0) {
-      return { success: false, error: 'orderIds array is required' };
-    }
+    const { orderIds } = parsed.payload;
 
     const store = getManualTradeStore(exchange, resolvedPair);
     store.dismissFills(orderIds);

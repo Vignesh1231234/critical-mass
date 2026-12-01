@@ -27,7 +27,8 @@ const { createNewBody, syncPositionState, mergeIntoBody, computeBuyOrderShortfal
 const { loadFundRegimeState, saveFundRegimeState } = require('./regime-state-store');
 const { STATUS, INTENT_PHASE, SIZE_EPSILON, getUncoveredSize } = require('./manual-trades');
 const { FillValidationError, validateFillInput, LEGACY_CONSUMPTION_KEY } = require('./fill-ledger');
-const { readBooleanFlag, isFilledStatus, isCancelledStatus, sleep } = require('./shared-utils');
+const { isFilledStatus, isCancelledStatus, sleep } = require('./shared-utils');
+const { parseSellImport, parseBuyImport, parsePairImport } = require('./manual-trade-input');
 const { getQuoteCurrency, getRegimeConfig } = require('./config-utils');
 
 /** Logger used when a caller supplies none (tests, CLI paths). */
@@ -296,17 +297,12 @@ const createManualTradeImporter = ({
    * @param {string} [payload.existingBuyOrderId] - Already-placed buy to link instead
    * @param {string} [payload.note]
    */
-  const importSell = async ({ sellOrderId, recoveryBuyPrice, existingBuyOrderId, note } = {}) => {
-    if (!sellOrderId) return fail('sellOrderId is required');
-
-    // Validate BEFORE touching the ledger or the store: the pre-extraction code
-    // ingested fills and persisted the trade record first and only then parsed
-    // the price, so a bad price reported failure over already-mutated disk state.
-    const placingRecoveryBuy = Boolean(recoveryBuyPrice) && !existingBuyOrderId;
-    const buyPrice = placingRecoveryBuy ? parseFloat(String(recoveryBuyPrice)) : 0;
-    if (placingRecoveryBuy && (!Number.isFinite(buyPrice) || buyPrice <= 0)) {
-      return fail('Invalid recoveryBuyPrice');
-    }
+  const importSell = async (payload = {}) => {
+    const parsed = parseSellImport(payload);
+    if (!parsed.payload) return fail(parsed.error);
+    const { sellOrderId, existingBuyOrderId, note, recoveryBuyPrice } = parsed.payload;
+    const placingRecoveryBuy = recoveryBuyPrice !== undefined;
+    const buyPrice = recoveryBuyPrice ?? 0;
 
     // Serialize per sell on the store (shared by every importer instance) so
     // overlapping requests cannot both pass the buyOrderId check and place a
@@ -892,19 +888,9 @@ const createManualTradeImporter = ({
    * @param {boolean} [payload.createBody=true]
    */
   const importBuy = async (payload = {}) => {
-    const { buyOrderId, note } = payload;
-    if (!buyOrderId) return fail('buyOrderId is required');
-
-    // Validate before the first ledger/store mutation (issue #423's ordering
-    // contract, extended to this flag by issue #454): createBody selects
-    // between ledger-only import and injecting/persisting a body that may
-    // place a live TP order, so a non-boolean (e.g. the string "false") must
-    // never reach that branch.
-    const createBodyFlag = readBooleanFlag(payload, 'createBody', true);
-    if (createBodyFlag.error) return fail(createBodyFlag.error);
-    const createBody = createBodyFlag.value;
-
-    return store.withBuyLock(buyOrderId, () => importBuyLocked({ buyOrderId, note, createBody }));
+    const parsed = parseBuyImport(payload);
+    if (!parsed.payload) return fail(parsed.error);
+    return store.withBuyLock(parsed.payload.buyOrderId, () => importBuyLocked(parsed.payload));
   };
 
   const importBuyLocked = async ({ buyOrderId, note, createBody }) => {
@@ -1311,8 +1297,10 @@ const createManualTradeImporter = ({
    * @param {string} payload.sellOrderId
    * @param {string} [payload.note]
    */
-  const importPair = async ({ buyOrderId, sellOrderId, note } = {}) => {
-    if (!buyOrderId || !sellOrderId) return fail('Both buyOrderId and sellOrderId are required');
+  const importPair = async (payload = {}) => {
+    const parsed = parsePairImport(payload);
+    if (!parsed.payload) return fail(parsed.error);
+    const { buyOrderId, sellOrderId } = parsed.payload;
 
     // A paired import claims both whole orders (issue #1802), so it holds both
     // legs' locks: the buy's (shared with importBuy and body recovery) and the
@@ -1320,7 +1308,7 @@ const createManualTradeImporter = ({
     // pair takes buy before sell and no other path nests them, so two
     // overlapping pairs can never wait on each other in a cycle.
     return store.withBuyLock(buyOrderId, () =>
-      store.withSellLock(sellOrderId, () => importPairLocked({ buyOrderId, sellOrderId, note })));
+      store.withSellLock(sellOrderId, () => importPairLocked(parsed.payload)));
   };
 
   /**

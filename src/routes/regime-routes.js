@@ -11,6 +11,7 @@ const { resolvePlacementIntent } = require('../placement-intent-storage');
 const { buildStoppedRegimeStatus } = require('../regime-status');
 const { createContextLogger } = require('../logger');
 const { readBooleanFlag } = require('../shared-utils');
+const { parseSellImport, parseBuyImport, parsePairImport, parseDismissFills } = require('../manual-trade-input');
 const { parseFillsQuery, parseAggregateQuery } = require('../transactions-regime-query');
 const {
   createIPCResolver, withConfiguredPair, asyncRoute, engineError, ipcFailureKind, sendIpcFailure, parsePaging,
@@ -89,6 +90,11 @@ const buildOfflineStatus = (exchange, pair) => buildStoppedRegimeStatus(exchange
 const REJECT = Symbol('rejectRequest');
 /** Payload-builder result that answers 400 with `message` instead of calling the engine. */
 const rejectRequest = (message) => ({ [REJECT]: message });
+
+const validatedPayload = (parse) => (req) => {
+  const { payload, error } = parse(req.body);
+  return error ? rejectRequest(error) : payload;
+};
 
 /**
  * @param {import('express').Express} app
@@ -455,7 +461,7 @@ module.exports = (app, deps) => {
 
   app.get('/api/:exchange/regime/manual-trades', proxyRegime(IPC_CHANNELS.REGIME_MANUAL_TRADES));
 
-  app.post('/api/:exchange/regime/manual-trade', proxyRegime(IPC_CHANNELS.REGIME_MANUAL_TRADE, { payload: (req) => req.body }));
+  app.post('/api/:exchange/regime/manual-trade', proxyRegime(IPC_CHANNELS.REGIME_MANUAL_TRADE, { payload: validatedPayload(parseSellImport) }));
 
   app.post('/api/:exchange/regime/manual-trade/:tradeId/check', proxyRegime(IPC_CHANNELS.REGIME_MANUAL_TRADE_CHECK, { payload: (req) => ({ tradeId: req.params.tradeId }) }));
 
@@ -479,20 +485,13 @@ module.exports = (app, deps) => {
   }));
 
   app.post('/api/:exchange/regime/manual-trade-buy', proxyRegime(IPC_CHANNELS.REGIME_MANUAL_TRADE_BUY, {
-    payload: (req) => {
-      const body = req.body || {};
-      const createBodyFlag = readBooleanFlag(body, 'createBody', true);
-      return createBodyFlag.error ? rejectRequest(createBodyFlag.error) : { ...body, createBody: createBodyFlag.value };
-    },
+    payload: validatedPayload(parseBuyImport),
   }));
 
-  app.post('/api/:exchange/regime/manual-trade-pair', proxyRegime(IPC_CHANNELS.REGIME_MANUAL_TRADE_PAIR, { payload: (req) => req.body }));
+  app.post('/api/:exchange/regime/manual-trade-pair', proxyRegime(IPC_CHANNELS.REGIME_MANUAL_TRADE_PAIR, { payload: validatedPayload(parsePairImport) }));
 
   app.post('/api/:exchange/regime/dismiss-fills', proxyRegime(IPC_CHANNELS.REGIME_DISMISS_FILLS, {
-    payload: (req) => {
-      const { orderIds } = req.body || {};
-      return Array.isArray(orderIds) && orderIds.length > 0 ? { orderIds } : rejectRequest('orderIds array is required');
-    },
+    payload: validatedPayload(parseDismissFills),
   }));
 
   // ============ Dry-Run Routes (forwarded via IPC) ============
