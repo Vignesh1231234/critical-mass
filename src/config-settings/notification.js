@@ -13,7 +13,7 @@ const NOTIFICATION_DEFAULTS = {
   telegram: { botToken: '', chatId: '' },
   events: {
     buy_filled: true,
-    entry_filled: true,
+    entry_filled: true, // Keep accepting this key in saved configs.
     tp_filled: true,
     regime_change: true,
     flash_move: true,

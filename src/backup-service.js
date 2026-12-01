@@ -174,6 +174,7 @@ const createBackup = async ({ includePriceCache = false, paths: pathOverrides } 
     'runs/*',           // AI prompts and outputs are local history
     '*-keys.json',      // Never include API keys
     '*/*-keys.json',    // Keys in subdirectories
+    '*-keys.json.*.tmp', '*/*-keys.json.*.tmp', // Interrupted key writes
     ...ROOT_CREDENTIAL_FILES,
     ...ROOT_CREDENTIAL_FILES.map((name) => `${name}.*.tmp`),
     'config.json',      // Portable configuration is carried by the manifest
@@ -250,6 +251,7 @@ const createBackup = async ({ includePriceCache = false, paths: pathOverrides } 
   const publishedPath = path.join(paths.backupsDir, filename);
   let published = false;
   try {
+    fs.chmodSync(zipPath, 0o600);
     fsyncFile(zipPath);
     fs.renameSync(zipPath, publishedPath);
     published = true;

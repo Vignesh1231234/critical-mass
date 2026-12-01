@@ -231,7 +231,10 @@ export function useChartDataBuffer(status) {
 
   // Initialize from cached server data
   const initializeFromCache = useCallback((cachedData) => {
-    if (!cachedData || initializedRef.current) return
+    if (initializedRef.current ||
+        !Array.isArray(cachedData?.priceHistory) ||
+        !Array.isArray(cachedData.atrHistory) ||
+        !Array.isArray(cachedData.regimeHistory)) return
 
     const now = Date.now()
     const cutoff = now - MAX_RETENTION_MS

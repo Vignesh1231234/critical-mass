@@ -1,5 +1,5 @@
 import React from 'react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ContractSetup from '../src/components/updown/ContractSetup'
 
@@ -16,6 +16,44 @@ describe('ContractSetup screenshot request ownership', () => {
   })
   afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
+  it('delegates native keyboard activation of the upload button to the hidden file input', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, providers: [{ id: 'provider-a', models: ['model-a'] }] }),
+    })))
+    render(<ContractSetup />)
+    const model = screen.getByRole('combobox', { name: 'AI Model' })
+    await within(model).findByRole('option', { name: 'model-a' })
+    const upload = screen.getByRole('button', { name: 'Drop, paste, or click to upload screenshot' })
+    const input = document.querySelector('input[type="file"]')
+    const click = vi.spyOn(input, 'click')
+
+    expect(upload.tagName).toBe('BUTTON')
+    expect(upload.type).toBe('button')
+    expect(model.compareDocumentPosition(upload) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    upload.focus()
+    expect(document.activeElement).toBe(upload)
+    expect(input.tabIndex).toBe(-1)
+    expect(input.getAttribute('aria-hidden')).toBe('true')
+
+    // jsdom does not synthesize the native click from Enter or Space.
+    fireEvent.click(upload, { detail: 0 })
+    expect(click).toHaveBeenCalledOnce()
+  })
+
+  it('announces screenshot validation errors as alerts', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, providers: [{ id: 'provider-a', models: ['model-a'] }] }),
+    })))
+    render(<ContractSetup />)
+    await screen.findByRole('option', { name: 'model-a' })
+    fireEvent.change(document.querySelector('input[type="file"]'), {
+      target: { files: [new File(['text'], 'screenshot.txt', { type: 'text/plain' })] },
+    })
+    expect(screen.getByRole('alert').textContent).toBe('File must be an image')
+  })
+
   it('lets only the latest overlapping analysis set preview and busy state', async () => {
     const requests = []
     vi.stubGlobal('fetch', vi.fn((url, options = {}) => {
@@ -25,21 +63,28 @@ describe('ContractSetup screenshot request ownership', () => {
       return pending.promise
     }))
     render(<ContractSetup />)
-    const input = document.querySelector('input[type="file"]')
+    const upload = screen.getByRole('button', { name: 'Drop, paste, or click to upload screenshot' })
+    const [status] = screen.getAllByRole('status')
+    expect(status.getAttribute('aria-live')).toBe('polite')
+    expect(status.textContent).toBe('')
     const file = (name) => new File([name], `${name}.png`, { type: 'image/png' })
-    fireEvent.change(input, { target: { files: [file('first')] } })
-    fireEvent.change(input, { target: { files: [file('second')] } })
+    fireEvent.drop(upload, { dataTransfer: { files: [file('first')] } })
+    expect(upload.disabled).toBe(true)
+    fireEvent.paste(screen.getByRole('combobox', { name: 'AI Provider' }), {
+      clipboardData: { items: [{ type: 'image/png', getAsFile: () => file('second') }] },
+    })
     expect(requests).toHaveLength(2)
     expect(requests[0].signal.aborted).toBe(true)
 
     requests[0].resolve({ ok: true, json: async () => ({ success: true, extracted: { target: 111 } }) })
-    await waitFor(() => expect(screen.getByText('Analyzing screenshot...')).toBeTruthy())
+    expect(status.textContent).toBe('Analyzing screenshot...')
     expect(screen.queryByText('$111')).toBeNull()
     requests[1].resolve({ ok: true, json: async () => ({ success: true, extracted: { target: 222 } }) })
     await screen.findByText('$222')
     await waitFor(() => expect(screen.getByText('$222')).toBeTruthy())
     expect(screen.queryByText('$111')).toBeNull()
-    expect(screen.queryByText('Analyzing screenshot...')).toBeNull()
+    expect(status.textContent).toBe('Extracted screenshot values are ready')
+    expect(upload.disabled).toBe(false)
   })
 
   it('keeps the newer preview when its older predecessor resolves late', async () => {
@@ -210,10 +255,14 @@ describe('ContractSetup save feedback', () => {
   it('keeps the Saved confirmation on success', async () => {
     mockFetchForSave(() => Promise.resolve({ ok: true, json: async () => ({ success: true }) }))
     render(<ContractSetup />)
+    const [, status] = screen.getAllByRole('status')
+    expect(status.getAttribute('aria-live')).toBe('polite')
+    expect(status.textContent).toBe('')
 
     fireEvent.click(screen.getByRole('button', { name: 'Save Contract' }))
 
     expect(await screen.findByRole('button', { name: 'Saved' })).toBeTruthy()
+    expect(status.textContent).toBe('Contract saved')
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })
@@ -249,9 +298,12 @@ describe('ContractSetup failure recovery', () => {
     fireEvent.change(document.querySelector('input[type="file"]'), { target: { files: [new File(['x'], 'x.png', { type: 'image/png' })] } })
     fireEvent.click(await screen.findByRole('button', { name: 'Apply' }))
 
-    expect((await screen.findByRole('alert')).textContent).toContain('gateway unavailable')
+    const alerts = await screen.findAllByRole('alert')
+    expect(alerts.map(alert => alert.textContent)).toEqual([
+      expect.stringContaining('applied to the form but not saved'),
+      expect.stringContaining('gateway unavailable'),
+    ])
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save Contract' }).disabled).toBe(false))
-    expect(screen.getByText(/applied to the form but not saved/)).toBeTruthy()
     expect(screen.getByLabelText(/Target/).value).toBe('70000')
   })
 })

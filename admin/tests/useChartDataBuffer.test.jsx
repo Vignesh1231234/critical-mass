@@ -271,6 +271,28 @@ describe('useChartDataBuffer hook', () => {
     expect(result.current.regimeHistory[0].mode).toBe('TREND')
   })
 
+  it.each([
+    ['a refusal', { success: false, code: 'engine-busy' }],
+    ['missing ATR history', { priceHistory: [], regimeHistory: [] }],
+    ['non-array regime history', { priceHistory: [], atrHistory: [], regimeHistory: {} }],
+  ])('accepts valid cache data after receiving %s', (_label, malformed) => {
+    const startTime = 1700000000000
+    vi.setSystemTime(startTime)
+    const { result } = renderHook(() => useChartDataBuffer(null))
+
+    act(() => {
+      result.current.initializeFromCache(malformed)
+    })
+    expect(result.current.initialized).toBe(false)
+
+    const priceHistory = [{ timestamp: startTime - 1000, price: 100 }]
+    act(() => {
+      result.current.initializeFromCache({ priceHistory, atrHistory: [], regimeHistory: [] })
+    })
+    expect(result.current.initialized).toBe(true)
+    expect(result.current.priceHistory).toEqual(priceHistory)
+  })
+
   it('initializes only once with stable callback identity', () => {
     const startTime = 1700000000000
     vi.setSystemTime(startTime)
@@ -293,6 +315,8 @@ describe('useChartDataBuffer hook', () => {
     act(() => {
       result.current.initializeFromCache({
         priceHistory: [{ timestamp: startTime - 500, price: 999 }],
+        atrHistory: [],
+        regimeHistory: [],
       })
     })
     expect(result.current.priceHistory[0].price).toBe(100)

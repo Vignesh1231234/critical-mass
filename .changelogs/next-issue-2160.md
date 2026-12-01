@@ -1,0 +1,1 @@
+- Clarify that TP Auto-Management preserves the Holdback Ratio configured in the Take-Profit card.

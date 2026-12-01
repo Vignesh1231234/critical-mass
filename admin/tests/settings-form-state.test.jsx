@@ -176,6 +176,26 @@ describe('NotificationsConfig', () => {
     expect(body.telegram).toEqual({ chatId: 'not-a-chat' })
   })
 
+  it('saves Buy Filled without echoing retired event settings', async () => {
+    const config = { ...savedConfig(), events: { buy_filled: true, entry_filled: true, depth_pause: false } }
+    const fetchMock = vi.fn(async (url, options) => {
+      if (options?.method === 'PUT') return ok({ success: true })
+      return ok(url === '/api/notifications/config' ? config : { isRunning: true })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<NotificationsConfig />)
+
+    const buyFilled = await screen.findByRole('checkbox', { name: 'Buy Filled' })
+    expect(buyFilled.checked).toBe(true)
+    expect(screen.queryByRole('checkbox', { name: 'Entry Filled' })).toBeNull()
+    fireEvent.click(buyFilled)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('Notification settings saved!')).toBeTruthy()
+    const [, request] = fetchMock.mock.calls.find(([url, options]) => url === '/api/notifications/config' && options?.method === 'PUT')
+    expect(JSON.parse(request.body).events).toEqual({ buy_filled: false })
+  })
+
   it('shows error when Send Test returns HTTP 200 with success: false', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url, options) => {
       if (url === '/api/notifications/test' && options?.method === 'POST') {

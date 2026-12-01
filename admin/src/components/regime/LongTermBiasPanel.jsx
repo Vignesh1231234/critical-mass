@@ -8,7 +8,7 @@ import { SUGGESTED_LEVEL_STYLES, CACHE_HEALTH_STYLES } from './regimeStyles'
 import { ConfigTooltip } from './RegimeHelp'
 import { LONG_TERM_BIAS_TOOLTIP } from './regimeTooltips'
 
-export default function LongTermBiasPanel({ bias, config, presets, exchange, pairQuery, onConfigUpdate, addToast }) {
+export default function LongTermBiasPanel({ bias, autoAggressiveness, config, presets, exchange, pairQuery, onConfigUpdate, addToast }) {
   const [applying, setApplying] = useState(false)
   const seenAdvisories = useRef(new Set())
   const advisory = bias?.ready ? bias.advisory : null
@@ -24,10 +24,11 @@ export default function LongTermBiasPanel({ bias, config, presets, exchange, pai
     addToast({ type: 'info', title: 'Aggressiveness suggestion',
       message: `${exchange}${pairQuery ? ` ${new URLSearchParams(pairQuery).get('pair') || ''}` : ''}: Long-term bias suggests ${AGGRESSIVENESS_LEVEL_META[advisory.suggestedLevel]?.label || advisory.suggestedLevel} (stable for ${advisory.hours}h). Apply the suggestion manually to change sizing.` })
   }, [advisory, addToast, exchange, pairQuery, config, presets, bias?.suggestedLevel])
-  if (!bias) return null
+  const autoEnabled = autoAggressiveness?.enabled ?? (config?.autoAggressivenessEnabled === true)
+  if (!bias && !autoEnabled) return null
 
   const currentLevel = detectAggressivenessLevel(config, presets)
-  const suggested = bias.suggestedLevel || 'conservative'
+  const suggested = bias?.suggestedLevel || 'conservative'
   const suggestedStyle = SUGGESTED_LEVEL_STYLES[suggested] || SUGGESTED_LEVEL_STYLES.conservative
   const divergent = currentLevel && currentLevel !== 'custom' && suggested !== currentLevel
   const canApply = !!(exchange && presets?.[suggested] && onConfigUpdate)
@@ -68,30 +69,41 @@ export default function LongTermBiasPanel({ bias, config, presets, exchange, pai
     }
   }
 
-  const cacheHealth = bias.cache?.health || 'empty'
+  const cacheHealth = bias?.cache?.health || 'empty'
   const healthStyle = CACHE_HEALTH_STYLES[cacheHealth] || CACHE_HEALTH_STYLES.empty
-  const coveragePct = bias.cache?.coveragePct || 0
+  const modeBadge = (
+    <span className={`px-1.5 py-0.5 rounded-sm text-2xs border ${autoEnabled ? 'bg-cyan-900/30 text-cyan-300 border-cyan-800' : 'bg-gray-900 text-gray-400 border-gray-700'}`}>
+      {autoEnabled ? (autoAggressiveness ? `Auto ×${autoAggressiveness.multiplier.toFixed(2)}` : 'Auto') : 'Advisory'}
+    </span>
+  )
 
-  if (!bias.ready) {
+  if (!bias?.ready) {
     return (
       <div className="bg-gray-800 rounded-lg p-3 border border-gray-700">
         <div className="flex items-center justify-between mb-2">
           <h3 className="text-xs font-medium text-gray-400">
             Long-Term Bias<ConfigTooltip tip={LONG_TERM_BIAS_TOOLTIP} align="left" width="w-80" />
           </h3>
-          <span className={`px-1.5 py-0.5 rounded-sm text-2xs ${healthStyle.bg} ${healthStyle.text}`}>
-            {healthStyle.label}
-          </span>
+          <div className="flex items-center gap-1">
+            {bias && (
+              <span className={`px-1.5 py-0.5 rounded-sm text-2xs ${healthStyle.bg} ${healthStyle.text}`}>
+                {healthStyle.label}
+              </span>
+            )}
+            {modeBadge}
+          </div>
         </div>
-        <div className="text-2xs text-gray-400">
-          Need ≥30 daily candles. Currently have {bias.sampleSize || 0}.
-          {bias.cache?.lastRefresh ? ` Last refresh ${new Date(bias.cache.lastRefresh).toLocaleTimeString()}.` : ' Refreshing...'}
-        </div>
+        {bias && (
+          <div className="text-2xs text-gray-400">
+            Need ≥30 daily candles. Currently have {bias.sampleSize || 0}.
+            {bias.cache?.lastRefresh ? ` Last refresh ${new Date(bias.cache.lastRefresh).toLocaleTimeString()}.` : ' Refreshing...'}
+          </div>
+        )}
+        <LongTermBiasDetails bias={bias} autoEnabled={autoEnabled} autoAggressiveness={autoAggressiveness} />
       </div>
     )
   }
 
-  const c = bias.components || {}
   const scorePct = (bias.score * 100).toFixed(0)
 
   return (
@@ -104,9 +116,7 @@ export default function LongTermBiasPanel({ bias, config, presets, exchange, pai
           <span className={`px-1.5 py-0.5 rounded-sm text-2xs ${healthStyle.bg} ${healthStyle.text}`}>
             {healthStyle.label}
           </span>
-          <span className="px-1.5 py-0.5 rounded-sm text-2xs bg-gray-900 text-gray-400 border border-gray-700">
-            Advisory
-          </span>
+          {modeBadge}
         </div>
       </div>
 
@@ -152,7 +162,7 @@ export default function LongTermBiasPanel({ bias, config, presets, exchange, pai
         )}
       </div>
 
-      <LongTermBiasDetails c={c} bias={bias} coveragePct={coveragePct} />
+      <LongTermBiasDetails bias={bias} autoEnabled={autoEnabled} autoAggressiveness={autoAggressiveness} />
     </div>
   )
 }

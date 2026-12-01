@@ -1,0 +1,1 @@
+- Removed the unused Entry Filled notification toggle. Buy Filled controls fill alerts for both Simple DCA and Regime funds.

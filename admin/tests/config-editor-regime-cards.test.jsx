@@ -6,9 +6,9 @@ import ConfigEditor from '../src/components/ConfigEditor'
 
 vi.mock('../src/utils/productId.mjs', () => ({ getBaseCurrency: () => 'BTC', getQuoteCurrency: () => 'USD' }))
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
-const setup = regime => {
+const setup = (regime, regimeDefaults) => {
   vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => ({ ok: true, json: async () => options.method ? {} : { presets: {} } })))
-  return render(<ConfigEditor config={{ productId: 'BTC-USD', regime }} strategy="regime" />)
+  return render(<ConfigEditor config={{ productId: 'BTC-USD', regime }} regimeDefaults={regimeDefaults} strategy="regime" />)
 }
 const save = async expected => {
   fireEvent.click(screen.getByRole('button', { name: /Save Configuration/ }))
@@ -66,6 +66,38 @@ it('keeps macro, celestial and TP auto-management conditional fields and save va
   expect(screen.getByLabelText('Evaluation Cycles')).toBeTruthy()
   expect(screen.getByText(/Higher tiers have wider TP targets/)).toBeTruthy()
   await save({ regime: { macroEnabled: true, celestialEnabled: true, tpAutoManaged: true } })
+})
+
+it('saves Long-Term Bias and Auto Aggressiveness edits from server defaults', async () => {
+  setup({ macroEnabled: true }, {
+    longTermBiasEnabled: true, longTermLookbackDays: 365, longTermUpdateIntervalMs: 3600000,
+    autoAggressivenessEnabled: false, autoAggressivenessMinMult: 0.5, autoAggressivenessMaxMult: 1.5,
+    autoAggressivenessGovernorStart: 0.4, autoAggressivenessGovernorEnd: 0.9,
+  })
+  const heading = screen.getByText('Macro Regime (Multi-Timeframe)')
+  const card = heading.closest('details')
+  if (!card.open) fireEvent.click(heading)
+  const bias = screen.getByRole('switch', { name: 'Long-Term Bias' })
+  const auto = screen.getByRole('switch', { name: 'Auto Aggressiveness' })
+  expect(bias.getAttribute('aria-checked')).toBe('true')
+  expect(screen.queryByLabelText('Auto Aggressiveness Min Multiplier')).toBeNull()
+  fireEvent.click(bias)
+  fireEvent.click(auto)
+  fireEvent.click(bias)
+  const edit = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  edit('Long-Term Lookback Days', '480')
+  expect(screen.getByLabelText('Long-Term Update Interval unit').value).toBe('min')
+  edit('Long-Term Update Interval', '90')
+  edit('Auto Aggressiveness Min Multiplier', '0.6')
+  edit('Auto Aggressiveness Max Multiplier', '1.8')
+  edit('Auto Aggressiveness Governor Start', '0')
+  edit('Auto Aggressiveness Governor End', '0.8')
+  expect(screen.getByText('7 changed from default')).toBeTruthy()
+  await save({ regime: {
+    longTermBiasEnabled: true, longTermLookbackDays: 480, longTermUpdateIntervalMs: 5400000,
+    autoAggressivenessEnabled: true, autoAggressivenessMinMult: 0.6, autoAggressivenessMaxMult: 1.8,
+    autoAggressivenessGovernorStart: 0, autoAggressivenessGovernorEnd: 0.8,
+  } })
 })
 
 it.each(['save', 'toggle'])('disables every extracted fund control while a %s is pending', async action => {

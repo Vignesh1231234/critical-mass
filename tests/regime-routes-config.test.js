@@ -134,6 +134,26 @@ describe('PUT/GET /api/:exchange/regime/config dryRun round-trip', () => {
     assert.equal(getRes.body.config.baseSizeUsdc, 25, 'regime field must still persist');
   });
 
+  it('persists and applies all Long-Term Bias and Auto Aggressiveness settings', async () => {
+    setupFsMocks(BASE_CONFIG);
+    let ipcPayload;
+    const app = createFakeApp();
+    registerRegimeRoutes(app, {
+      exchangeIPCMap: { cryptocom: { request: (_op, payload) => { ipcPayload = payload; return Promise.resolve({ success: true }); } } },
+    });
+    const update = {
+      longTermBiasEnabled: true, longTermLookbackDays: 480, longTermUpdateIntervalMs: 5_400_000,
+      autoAggressivenessEnabled: true, autoAggressivenessMinMult: 0.6, autoAggressivenessMaxMult: 1.8,
+      autoAggressivenessGovernorStart: 0, autoAggressivenessGovernorEnd: 0.8,
+    };
+
+    const putRes = await invoke(app, 'PUT /api/:exchange/regime/config', reqFor(update));
+    assert.equal(putRes.statusCode, 200, JSON.stringify(putRes.body));
+    assert.deepEqual(ipcPayload, update);
+    const getRes = await invoke(app, 'GET /api/:exchange/regime/config', reqFor({}));
+    for (const [key, value] of Object.entries(update)) assert.equal(getRes.body.config[key], value, key);
+  });
+
   for (const [label, update] of [
     ['base 1250 / cap 22500', { baseSizeUsdc: 1250, maxUsdcDeployed: 22500 }],
     ['base 90 / cap 900', { baseSizeUsdc: 90, maxUsdcDeployed: 900 }],

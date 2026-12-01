@@ -92,8 +92,8 @@ export default function ScorecardPanel({ scorecard, perp: perpOverride }) {
         </div>
         <div className="flex justify-between text-xs text-gray-400">
           <span>{perp?.rounds ?? 0} rounds</span>
-          <span className="text-green-500">{perp?.wins ?? 0}W</span>
-          <span className="text-red-500">{perp?.losses ?? 0}L</span>
+          <span className="text-green-400">{perp?.wins ?? 0}W</span>
+          <span className="text-red-400">{perp?.losses ?? 0}L</span>
           <span>{perp?.winRate != null ? `${perp.winRate.toFixed(0)}%` : '---'}</span>
         </div>
         {(perp?.avgWin !== 0 || perp?.avgLoss !== 0) && (
@@ -133,8 +133,8 @@ export default function ScorecardPanel({ scorecard, perp: perpOverride }) {
         </div>
         <div className="flex justify-between text-xs text-gray-400">
           <span title="Each prediction is evaluated at 1m, 5m, 15m, and 1h windows">{totalEvaluated} outcomes</span>
-          <span className="text-green-500">{overall?.correct ?? 0}W</span>
-          <span className="text-red-500">{overall?.incorrect ?? 0}L</span>
+          <span className="text-green-400">{overall?.correct ?? 0}W</span>
+          <span className="text-red-400">{overall?.incorrect ?? 0}L</span>
         </div>
         <div className="flex justify-between text-xs text-gray-400 mt-1">
           <span>{totalPredictions} UP calls</span>
@@ -157,9 +157,9 @@ export default function ScorecardPanel({ scorecard, perp: perpOverride }) {
               {contractAware.accuracy.toFixed(1)}%
             </span>
             <span className="text-xs text-gray-400">
-              <span className="text-green-500">{contractAware.wins}W</span>
+              <span className="text-green-400">{contractAware.wins}W</span>
               {' / '}
-              <span className="text-red-500">{contractAware.losses}L</span>
+              <span className="text-red-400">{contractAware.losses}L</span>
               {' / '}
               {contractAware.total} total
             </span>

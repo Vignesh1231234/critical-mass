@@ -123,12 +123,6 @@ class TradeEventEmitter extends EventEmitter {
       { orderId, assetAmount, price, regime });
   }
 
-  entryFilled(exchange, assetAmount, price, avgCostBasis, cycleBuys) {
-    this.emitTradeEvent('entry_filled', exchange,
-      `Entry filled: ${assetAmount.toFixed(8)} BTC @ $${price.toFixed(2)} (buy ${cycleBuys}, avg $${avgCostBasis.toFixed(2)})`,
-      { assetAmount, price, avgCostBasis, cycleBuys });
-  }
-
   tpPlaced(exchange, orderId, assetAmount, price) {
     this.emitTradeEvent('tp_placed', exchange,
       `TP placed: ${assetAmount.toFixed(8)} BTC @ $${price.toFixed(2)}`,

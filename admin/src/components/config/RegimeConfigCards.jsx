@@ -247,6 +247,23 @@ export function MacroRegimeCard({ regimeConfig, defaults, handleRegimeChange, di
           <div className="mt-2 text-xs text-gray-400">
             RANGING mode uses 1.0x for all multipliers (passthrough). Score range: -100 to +100. Thresholds must be ordered: decline &lt; accumulation &lt; markup.
           </div>
+          <div className="mt-4 border-t border-gray-700 pt-3">
+            <h4 className="mb-2 text-sm font-medium text-gray-300">Long-Term Bias &amp; Auto Aggressiveness</h4>
+            <div className="mb-3 grid gap-3 sm:grid-cols-2">
+              <ToggleSwitch label="Long-Term Bias" hint="Score the current price against daily candle history." checked={fv('longTermBiasEnabled') === true} onChange={(v) => handleRegimeChange('longTermBiasEnabled', v)} />
+              <ToggleSwitch label="Auto Aggressiveness" hint="Scale new reactive entries and ladder orders using fresh Long-Term Bias data." checked={fv('autoAggressivenessEnabled') === true} onChange={(v) => handleRegimeChange('autoAggressivenessEnabled', v)} />
+              <FormInput label="Long-Term Lookback Days" hint="Daily candle window (minimum effective lookback of 60 days)." value={fv('longTermLookbackDays')} onChange={(v) => handleRegimeChange('longTermLookbackDays', v)} type="number" />
+              <DurationInput label="Long-Term Update Interval" hint="How often to refresh daily candle history." value={fv('longTermUpdateIntervalMs')} onChange={(v) => handleRegimeChange('longTermUpdateIntervalMs', v)} />
+            </div>
+            {fv('autoAggressivenessEnabled') === true && (
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <FormInput label="Auto Aggressiveness Min Multiplier" hint="Entry size factor at a depression score of 0 (0.1–3)." value={fv('autoAggressivenessMinMult')} onChange={(v) => handleRegimeChange('autoAggressivenessMinMult', v)} type="number" />
+                <FormInput label="Auto Aggressiveness Max Multiplier" hint="Entry size factor at a depression score of 100 before damping (0.1–3)." value={fv('autoAggressivenessMaxMult')} onChange={(v) => handleRegimeChange('autoAggressivenessMaxMult', v)} type="number" />
+                <FormInput label="Auto Aggressiveness Governor Start" hint="Fraction of the deployed capital limit where the boost starts fading (0–1)." value={fv('autoAggressivenessGovernorStart')} onChange={(v) => handleRegimeChange('autoAggressivenessGovernorStart', v)} type="number" />
+                <FormInput label="Auto Aggressiveness Governor End" hint="Fraction where the boost is fully removed (0–1, above the start)." value={fv('autoAggressivenessGovernorEnd')} onChange={(v) => handleRegimeChange('autoAggressivenessGovernorEnd', v)} type="number" />
+              </div>
+            )}
+          </div>
         </>
       )}
     </DisclosureCard>
@@ -282,7 +299,7 @@ export function TpAutoManagementCard({ regimeConfig, defaults, handleRegimeChang
           <div className="mt-2 text-xs text-gray-400">
             Auto-adjusts TP range every {fv('tpEvaluationCycles')} cycles or {fv('tpEvaluationMaxHours')}h.
             Requires {fv('tpMinSampleSize')} samples before first adjustment.
-            Holdback auto-set to half of TP Min.
+            The Holdback Ratio stays at the value configured in the Take-Profit card.
           </div>
         </>
       )}

@@ -12,7 +12,7 @@ function ConfidenceBar({ value }) {
       <div className="flex-1 bg-gray-700 rounded-full h-2">
         <div className={`${color} h-2 rounded-full transition-all`} style={{ width: `${pct}%` }} />
       </div>
-      <span className="text-xs text-gray-400 w-20 text-right">Strength {pct.toFixed(0)}%</span>
+      <span className="text-xs text-gray-300 w-20 text-right">Strength {pct.toFixed(0)}%</span>
     </div>
   )
 }

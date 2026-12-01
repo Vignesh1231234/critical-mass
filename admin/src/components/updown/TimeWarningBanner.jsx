@@ -9,7 +9,7 @@ const NO_TRADE_ZONE_H = 6
 function getTimeColor(hoursLeft) {
   if (hoursLeft > WARNING_ZONE_H) return { bg: 'bg-green-500', border: 'border-green-500/30', text: 'text-green-400', label: 'Safe' }
   if (hoursLeft >= NO_TRADE_ZONE_H) return { bg: 'bg-yellow-500', border: 'border-yellow-500/30', text: 'text-yellow-400', label: 'Caution' }
-  return { bg: 'bg-red-500', border: 'border-red-500/30', text: 'text-red-400', label: 'Critical', pulse: true }
+  return { bg: 'bg-red-500', border: 'border-red-500/30', text: 'text-red-300', label: 'Critical', pulse: true }
 }
 
 export default function TimeWarningBanner({ timeRemaining, expiry }) {
