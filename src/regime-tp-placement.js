@@ -463,8 +463,8 @@ const createTpPlacement = ({
     }
 
     // Legacy path for untracked core position (no bodies). A gated orphan
-    // sized for a body may be selling this very position, so no legacy TP is
-    // (re)placed while any entry names a candidate body.
+    // sized for a body, or an unclassified one, may be selling this very
+    // position, so no legacy TP is (re)placed while such an entry exists.
     if (orphanGate.hasBlockingEntries()) return;
     const tpPrice = calculateDynamicTP();
 

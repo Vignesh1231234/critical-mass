@@ -75,8 +75,12 @@ const createOrphanGate = ({ positionState, logger, exchange, productId, baseCurr
 
   /** Whether some entry (the sentinel included) names `bodyId` as a candidate. */
   const blocks = (bodyId) => entries().some(e => e.matchedBodyIds.includes(bodyId));
-  /** Whether any entry has a candidate body at all (zero-candidate entries block nothing). */
-  const hasBlockingEntries = () => entries().some(e => e.matchedBodyIds.length > 0);
+  /**
+   * For the legacy single-TP path (no bodies): whether any entry may be
+   * selling the core position — one with a candidate body, or the sentinel
+   * (unclassified orphans). Zero-candidate entries block nothing.
+   */
+  const hasBlockingEntries = () => entries().some(e => e.matchedBodyIds.length > 0 || isUnknown(e.orderId));
 
   /**
    * Gate an order, or widen its entry: candidate bodies are unioned and the
@@ -95,7 +99,7 @@ const createOrphanGate = ({ positionState, logger, exchange, productId, baseCurr
     write({ ...orders(), [orderId]: entry });
     if (!prior) {
       logger.warn(
-        `🚧 [${exchange}] Orphan gate: ${isUnknown(orderId) ? 'unclassified orphans' : `order ${orderId.slice(0, 8)}`} on ${productId} (${reason}) — ${entry.matchedBodyIds.length > 0 ? `blocks TP placement, TP replacement and merges for bodies ${shortIds(entry.matchedBodyIds)} until it is resolved; the rest of the fund trades normally` : 'sized for no body, so it blocks nothing; its cancel is retried until the order is closed'}`,
+        `🚧 [${exchange}] Orphan gate: ${isUnknown(orderId) ? 'unclassified orphans' : `order ${orderId.slice(0, 8)}`} on ${productId} (${reason}) — ${entry.matchedBodyIds.length > 0 ? `blocks TP placement, TP replacement and merges for bodies ${shortIds(entry.matchedBodyIds)} until it is resolved; the rest of the fund trades normally` : isUnknown(orderId) ? 'no body was without a TP, so no body is held; the rectification pass is retried' : 'sized for no body, so it blocks nothing; its cancel is retried until the order is closed'}`,
         { orderId, reason, matchedBodyIds: entry.matchedBodyIds, maxExecuted: entry.maxExecuted }
       );
     }

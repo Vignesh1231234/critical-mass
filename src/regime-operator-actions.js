@@ -622,7 +622,7 @@ const createOperatorActions = ({
       return { success: false, message: `TP rebuild left ${gatedBodies.length} body(ies) without a TP: the orphan gate blocks ${gatedBodies.map(b => b.id.slice(-8)).join(', ')} (${orphanGate.describe()}) — every other body was rebuilt` };
     }
     if (bodies.length === 0 && orphanGate?.hasBlockingEntries()) {
-      return { success: false, message: `TP rebuild refused: the orphan gate names candidate bodies (${orphanGate.describe()}) — no legacy TP is placed until it is resolved` };
+      return { success: false, message: `TP rebuild refused: the orphan gate holds an orphan that may be selling the position (${orphanGate.describe()}) — no legacy TP is placed until it is resolved` };
     }
     return { success: true, message: `TP rebuilt for ${positionState.totalAsset.toFixed(8)} ${baseCurrency} @ ${fmtPrice(positionState.lastTpPrice)}` };
   };
