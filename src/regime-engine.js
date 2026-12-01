@@ -80,6 +80,9 @@ const { LIVE_STATE_SAVE_INTERVAL_MS, DRY_RUN_STATE_SAVE_INTERVAL_MS } = require(
 /** Interval between periodic metrics/regime-classification updates (ms) */
 const METRICS_INTERVAL_MS = 60000;
 const HOURLY_SUMMARY_EVENT_MS = 60 * 60 * 1000;
+// How long the TP safety net may defer to merges/reconciles/fills before it
+// warns (and then at most this often).
+const TP_SAFETY_NET_DEFERRED_WARN_MS = 10 * 60 * 1000;
 
 /**
  * @typedef {import('./types').RegimeStrategyConfig} RegimeStrategyConfig
@@ -1764,6 +1767,28 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     }
   };
 
+  // When the TP safety net started deferring to a mutation, and when it last
+  // said so. A stuck lock flag would otherwise leave bodies without TPs silently.
+  let tpSafetyNetDeferredSince = null;
+  let tpSafetyNetDeferredWarnedAt = 0;
+  const warnIfTpSafetyNetDeferredLong = () => {
+    const now = Date.now();
+    tpSafetyNetDeferredSince ??= now;
+    if (now - tpSafetyNetDeferredSince < TP_SAFETY_NET_DEFERRED_WARN_MS) return;
+    if (now - tpSafetyNetDeferredWarnedAt < TP_SAFETY_NET_DEFERRED_WARN_MS) return;
+    tpSafetyNetDeferredWarnedAt = now;
+    const flags = engineLocks.getFlags();
+    const busy = [
+      ...(flags.mergeInProgress ? ['merge'] : []),
+      ...(flags.reconcileInProgress ? ['reconcile'] : []),
+      ...(flags.fillInProgress > 0 ? [`${flags.fillInProgress} fill(s)`] : []),
+    ].join(', ') || 'a mutation';
+    logger.warn(
+      `⚠️ [${exchange}] TP safety net deferred for ${Math.round((now - tpSafetyNetDeferredSince) / 60000)} min by an in-progress ${busy} — bodies without a TP stay unprotected until it clears`,
+      { deferredMs: now - tpSafetyNetDeferredSince, busy }
+    );
+  };
+
   /**
    * Place a TP for any held position that lacks a resting sell order. Extracted
    * from updateMetrics so it can run even when candle fetch fails (TP placement
@@ -1775,7 +1800,11 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     // an await — a roll-up clears the source's tpOrderId before removing the
     // source — and re-places the right TP itself. Placing one here in that
     // window orphans it (Coinbase BTC-USDC, 2026-11-21). Retry next tick.
-    if (engineLocks.isMutatingPosition()) return;
+    if (engineLocks.isMutatingPosition()) {
+      warnIfTpSafetyNetDeferredLong();
+      return;
+    }
+    tpSafetyNetDeferredSince = null;
     // Recover stranded sub-min dust first so a merged body gets its TP below.
     await consolidateDustBodies();
     const bodies = positionState.celestialBodies || [];

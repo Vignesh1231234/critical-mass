@@ -1344,3 +1344,40 @@ describe('TP safety net and roll-ups across awaits (review round 1)', () => {
     }
   });
 });
+
+describe('TP safety net — long deferral warning (review round 1, M5)', () => {
+  it('warns once the safety net has been deferred by a mutation for 10 minutes, rate-limited, and resets when it runs again', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+    const warnings = [];
+    const originalWarn = console.warn;
+    console.warn = (line) => warnings.push(String(line));
+    try {
+      const eng = makeEngine({ bodies: [makeBody('deferred', 50000, 0.01, null)] });
+      eng._test.setReconcileInProgress(true);
+      const tick = async (advanceMs) => { t.mock.timers.tick(advanceMs); await eng._test.ensureTakeProfitPlaced(); };
+      const deferralWarnings = () => warnings.filter(w => w.includes('TP safety net deferred'));
+
+      await tick(0);
+      await tick(9 * 60_000);
+      assert.equal(deferralWarnings().length, 0, 'under 10 minutes: no warning');
+      await tick(60_000);
+      assert.equal(deferralWarnings().length, 1, 'at 10 minutes: one warning');
+      assert.match(deferralWarnings()[0], /reconcile/);
+      await tick(60_000);
+      await tick(5 * 60_000);
+      assert.equal(deferralWarnings().length, 1, 'rate-limited');
+      await tick(4 * 60_000);
+      assert.equal(deferralWarnings().length, 2, 'repeats every 10 minutes while still deferred');
+
+      eng._test.setReconcileInProgress(false);
+      await tick(60_000); // runs (places the TP), which resets the clock
+      eng._test.setReconcileInProgress(true);
+      eng._getPositionState().celestialBodies[0].tpOrderId = null;
+      await tick(60_000);
+      await tick(9 * 60_000);
+      assert.equal(deferralWarnings().length, 2, 'a fresh deferral starts its own 10 minutes');
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+});
