@@ -109,6 +109,18 @@ describe('index series', () => {
     assert.equal(series.getLastAcceptedAt(), BASE + 3_600_000);
   });
 
+  it('drains only changed keys in ascending order across batches', () => {
+    const { series, setNow } = setup();
+    setNow(BASE + 3000);
+    series.add({ value: 1, timestamp: BASE + 500 });
+    series.add({ value: 2, timestamp: BASE + 1500 });
+    series.add({ value: 3, timestamp: BASE + 2500 });
+    assert.deepEqual(series.drainChanged(), [
+      { t: BASE, value: 1 }, { t: BASE + 1000, value: 2 }, { t: BASE + 2000, value: 3 },
+    ]);
+    assert.deepEqual(series.drainChanged(), []);
+  });
+
   it('limits getValues to the requested seconds', () => {
     const { series, setNow } = setup();
     for (let s = 0; s < 5; s++) { setNow(BASE + s * 1000); series.add({ value: s + 1, timestamp: BASE + s * 1000 }); }

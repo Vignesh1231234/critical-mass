@@ -1,0 +1,1 @@
+- Reduce BTC feed event-loop work by throttling trade ID eviction to once per second and draining changed index seconds without scanning the retained series.
