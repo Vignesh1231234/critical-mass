@@ -875,25 +875,26 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
 
     const geminiGranularity = granularityMap[granularity] || '1day';
 
-    const candles = await makePublicRequest(`/v2/candles/${symbol}/${geminiGranularity}`)
-      .catch(err => {
-        logger.error(`Gemini candles API error for ${symbol}: ${err.message}`, {
-          pair: productId,
-          symbol,
-          granularity: geminiGranularity,
-          error: err.message,
-        });
-        return []; // Return empty array on error
+    const endpoint = `/v2/candles/${symbol}/${geminiGranularity}`;
+    const candles = await makePublicRequest(endpoint).catch(err => {
+      logger.error(`Gemini candles API error for ${symbol}: ${err.message}`, {
+        pair: productId,
+        symbol,
+        granularity: geminiGranularity,
+        error: err.message,
       });
+      throw err;
+    });
 
     if (!Array.isArray(candles)) {
+      const error = createPublicNetworkError('Gemini', endpoint, new Error('Unexpected response format (expected an array)'));
       logger.error(`Gemini candles API returned unexpected format for ${symbol}`, {
         pair: productId,
         symbol,
         granularity: geminiGranularity,
         responseType: typeof candles,
       });
-      return [];
+      throw error;
     }
 
     // Gemini returns [timestamp, open, high, low, close, volume]
