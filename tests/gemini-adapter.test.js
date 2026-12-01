@@ -684,6 +684,29 @@ describe('Gemini client-id array lookup', () => {
 });
 
 describe('Gemini transport failures', () => {
+  it('classifies an undecodable private response as a network error', async () => {
+    installFetchMock(() => '<html>Bad Gateway</html>');
+    const adapter = createGeminiAdapter(keysPath);
+
+    await assert.rejects(() => adapter.getAccountBalance('USD'), (err) => {
+      assert.equal(err.status, 'network');
+      assert.equal(err.endpoint, 'POST /v1/balances');
+      assert.ok(err.cause instanceof SyntaxError);
+      return true;
+    });
+  });
+
+  it('preserves the status and endpoint of a public HTTP failure', async () => {
+    global.fetch = async () => new Response(null, { status: 429, statusText: 'Too Many Requests' });
+    const adapter = createGeminiAdapter(keysPath);
+
+    await assert.rejects(() => adapter.getCurrentPrice('BTC-USD'), {
+      message: 'Gemini API 429: Too Many Requests',
+      status: 429,
+      endpoint: '/v1/pubticker/btcusd',
+    });
+  });
+
   it('preserves the fetch cause and endpoint for private and public requests', async () => {
     const cause = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
     const failure = new TypeError('fetch failed', { cause });

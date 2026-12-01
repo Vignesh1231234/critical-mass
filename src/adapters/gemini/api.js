@@ -188,17 +188,19 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
       }
 
       const preserved = rawText.replace(/"(order_id|tid)":\s*(\d{15,})/g, '"$1":"$2"');
-      // A 2xx whose body we cannot decode is the same ambiguity as a lost
-      // response: Gemini accepted something we can't read. Only placement needs
-      // the reconcilable shape; every other endpoint can surface the raw parse
-      // failure. A try/catch is required — JSON.parse signals by throwing.
-      if (endpoint !== ORDER_PLACEMENT_ENDPOINT) return JSON.parse(preserved);
+      const requestEndpoint = `POST ${endpoint}`;
       let acknowledgement;
       try {
         acknowledgement = JSON.parse(preserved);
       } catch (err) {
-        throw createAmbiguousPlacementError('Gemini', `POST ${endpoint}`, payload?.client_order_id, `undecodable response: ${err.message}`);
+        // An unreadable placement acknowledgement leaves the order outcome unknown.
+        if (endpoint === ORDER_PLACEMENT_ENDPOINT) {
+          throw createAmbiguousPlacementError('Gemini', requestEndpoint, payload?.client_order_id, `undecodable response: ${err.message}`);
+        }
+        throw createNetworkError(`Gemini API undecodable response on ${requestEndpoint}: ${err.message}`, requestEndpoint, err);
       }
+      if (endpoint !== ORDER_PLACEMENT_ENDPOINT) return acknowledgement;
+
       const rejected = acknowledgement?.result === 'error' &&
         typeof acknowledgement.reason === 'string' && acknowledgement.reason.trim().length > 0;
       const cancelled = acknowledgement?.is_cancelled;
@@ -226,12 +228,15 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
       return await withAbortTimeout(async (signal) => {
         const response = await fetch(`${REST_BASE_URL}${endpoint}`, { signal });
         if (!response.ok) {
-          throw new Error(`Gemini API ${response.status}: ${response.statusText}`);
+          throw Object.assign(new Error(`Gemini API ${response.status}: ${response.statusText}`), {
+            status: response.status,
+            endpoint,
+          });
         }
         return response.json();
       });
     } catch (err) {
-      if (err.status || err.message?.startsWith('Gemini API')) throw err;
+      if (typeof err.status === 'number') throw err;
       throw createPublicNetworkError('Gemini', endpoint, err);
     }
   };

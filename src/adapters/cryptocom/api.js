@@ -169,7 +169,7 @@ const createCryptocomAdapter = (keysPath = null) => {
       if (method === ORDER_PLACEMENT_METHOD) {
         throw createAmbiguousPlacementError('Crypto.com', method, params?.client_oid, `undecodable response: ${err.message}`);
       }
-      throw err;
+      throw createNetworkError(`Crypto.com API undecodable response on ${method}: ${err.message}`, method, err);
     }
 
     if (method === ORDER_PLACEMENT_METHOD) {
@@ -226,10 +226,18 @@ const createCryptocomAdapter = (keysPath = null) => {
     }
 
     if (!response.ok) {
-      throw new Error(`Crypto.com API ${response.status}: ${response.statusText}`);
+      throw Object.assign(new Error(`Crypto.com API ${response.status}: ${response.statusText}`), {
+        status: response.status,
+        endpoint: method,
+      });
     }
 
-    const data = safeParseBigInt(rawText);
+    let data;
+    try {
+      data = safeParseBigInt(rawText);
+    } catch (err) {
+      throw createPublicNetworkError('Crypto.com', method, err);
+    }
 
     if (data.code !== 0) {
       throw new Error(`Crypto.com API error: ${data.message || 'Unknown error'} (code: ${data.code})`);
