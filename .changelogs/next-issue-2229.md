@@ -1,0 +1,1 @@
+- Replace the source-text check for stopped regime status with runtime IPC coverage for auto-close persistence ordering, corrupt state, and startup flags.
