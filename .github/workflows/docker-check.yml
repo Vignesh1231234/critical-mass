@@ -9,7 +9,10 @@ on:
       - docker-entrypoint.sh
       - docker-compose.yml
       - package*.json
-      - admin/**
+      - admin/package*.json
+      - admin/vite.config.js
+      - admin/postcss.config.js
+      - admin/index.html
       - ecosystem.config.cjs
       - config.example.json
       - shared/**
@@ -48,10 +51,7 @@ jobs:
           load: true
           push: false
           tags: ${{ env.IMAGE }}
-          cache-from: |
-            type=gha,scope=docker-check
-            type=gha
-          cache-to: type=gha,mode=max,scope=docker-check
+          cache-from: type=gha
 
       - name: Scan candidate for fixable HIGH and CRITICAL vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -61,6 +61,7 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
+          cache: false
         env:
           TRIVY_IMAGE_SRC: docker
           TRIVY_PLATFORM: linux/amd64
@@ -70,11 +71,9 @@ jobs:
 
       - name: Storage smoke test
         env:
-          ALPINE_IMAGE: alpine:3.20
+          ALPINE_IMAGE: ${{ env.IMAGE }}
           NODE_IMAGE: ${{ env.IMAGE }}
-        run: |
-          docker pull "$ALPINE_IMAGE"
-          npm run test:docker-storage
+        run: npm run test:docker-storage
 
       - name: Stop order smoke test
         env:

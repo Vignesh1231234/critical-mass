@@ -18,6 +18,7 @@ tmp-*
 .ghostty-theme
 umbrel/
 tests/
+admin/tests/
 scripts/*
 !scripts/pm2-stack.js
 !scripts/reset-up-dip-paper.js

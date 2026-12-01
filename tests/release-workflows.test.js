@@ -185,11 +185,30 @@ test('Docker workflow fails unless both platforms are in the pushed manifest', (
   assert.match(dockerWorkflow, /Verify immutable release tag/);
 });
 
-test('Docker PR checks reuse the release amd64 cache and run all three smoke tests', () => {
+test('Docker PR checks use a read-only build cache and disable Trivy caching', () => {
   assert.match(dockerWorkflow, /arch: amd64[\s\S]*?cache: buildkit\n/);
   assert.match(dockerWorkflow, /arch: arm64[\s\S]*?cache: buildkit-arm64\n/);
-  assert.match(dockerCheckWorkflow, /cache-from: \|\n\s+type=gha,scope=docker-check\n\s+type=gha\n/);
-  assert.match(dockerCheckWorkflow, /cache-to: type=gha,mode=max,scope=docker-check/);
+  assert.match(dockerCheckWorkflow, /^\s+cache-from: type=gha$/m);
+  assert.doesNotMatch(dockerCheckWorkflow, /^\s+cache-to:/m);
+  assert.match(dockerCheckWorkflow, /uses: aquasecurity\/trivy-action@[^\n]+\n        with:\n(?: {10}[^\n]+\n)* {10}cache: false\n/);
+});
+
+test('Docker PR checks trigger on admin packaging inputs and exclude admin tests from the build', () => {
+  const adminPaths = [...dockerCheckWorkflow.matchAll(/^      - (admin\/[^\n]+)$/gm)]
+    .map(([, adminPath]) => adminPath);
+  assert.deepEqual(adminPaths, [
+    'admin/package*.json',
+    'admin/vite.config.js',
+    'admin/postcss.config.js',
+    'admin/index.html',
+  ]);
+  const dockerIgnore = fs.readFileSync(path.join(root, '.dockerignore'), 'utf8');
+  assert.match(dockerIgnore, /^admin\/tests\/$/m);
+});
+
+test('Docker PR checks run all three smoke tests using the locally built storage image', () => {
+  assert.match(dockerCheckWorkflow, /- name: Storage smoke test\n        env:\n          ALPINE_IMAGE: \$\{\{ env\.IMAGE \}\}\n          NODE_IMAGE: \$\{\{ env\.IMAGE \}\}\n        run: npm run test:docker-storage/);
+  assert.doesNotMatch(dockerCheckWorkflow, /docker pull|alpine:3\.20/);
   for (const smoke of ['seed', 'storage', 'stop-order']) {
     assert.match(dockerCheckWorkflow, new RegExp(`npm run test:docker-${smoke}`));
   }
