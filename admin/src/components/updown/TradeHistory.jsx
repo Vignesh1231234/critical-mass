@@ -66,6 +66,7 @@ export default function TradeHistory() {
   const boughtId = useId()
   const costErrorId = useId()
   const returnErrorId = useId()
+  const importedAmountsId = useId()
   const { addToast } = useToast()
   const [deleteTrade, setDeleteTrade] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -78,6 +79,7 @@ export default function TradeHistory() {
   const [tradesOwner] = useState(createRequestOwner)
   const [showForm, setShowForm] = useState(false)
   const [editId, setEditId] = useState(null)
+  const [editingImported, setEditingImported] = useState(false)
   const [form, setForm] = useState({ date: '', cost: '', returnAmount: '', note: '', direction: '', boughtTime: '' })
   const [validationErrors, setValidationErrors] = useState({})
   const [expandedId, setExpandedId] = useState(null)
@@ -118,6 +120,7 @@ export default function TradeHistory() {
     setForm({ date: toLocalDate(new Date()), cost: '', returnAmount: '', note: '', direction: '', boughtTime: '' })
     setShowForm(false)
     setEditId(null)
+    setEditingImported(false)
     setValidationErrors({})
   }
 
@@ -133,14 +136,13 @@ export default function TradeHistory() {
       cost: Number.isNaN(parsedCost) ? INVALID_AMOUNT_MESSAGE : undefined,
       returnAmount: Number.isNaN(parsedReturnAmount) ? INVALID_AMOUNT_MESSAGE : undefined,
     }
-    if (errors.cost || errors.returnAmount) {
+    if (!editingImported && (errors.cost || errors.returnAmount)) {
       setValidationErrors(errors)
       return
     }
     const payload = {
       date: form.date,
-      cost: parsedCost,
-      returnAmount: parsedReturnAmount,
+      ...(!editingImported && { cost: parsedCost, returnAmount: parsedReturnAmount }),
       note: form.note,
       direction: form.direction || undefined,
       // Local date + time the option was bought; lets the server record the
@@ -174,6 +176,7 @@ export default function TradeHistory() {
       boughtTime: trade.entryTimeSource === 'operator' && trade.entryTime ? toLocalTime(trade.entryTime) : '',
     })
     setEditId(trade.id)
+    setEditingImported(trade.source === 'app-order-history')
     setShowForm(true)
     setValidationErrors({})
   }
@@ -210,7 +213,7 @@ export default function TradeHistory() {
         </div>
         <Button
           disabled={busy}
-          onClick={() => { resetForm(); setShowForm(!showForm) }}
+          onClick={() => { resetForm(); setShowForm(!showForm || editId != null) }}
           variant="success" size="xs" touchTarget="always" className="gap-1"
         >
           <Plus size={12} /> Add Trade
@@ -291,14 +294,15 @@ export default function TradeHistory() {
               <input
                 id={costId}
                 disabled={busy}
+                readOnly={editingImported}
                 type="text"
                 inputMode="decimal"
                 value={form.cost}
                 onChange={e => updateAmount('cost', e.target.value)}
-                placeholder="200+300"
-                required
+                placeholder={editingImported ? undefined : '200+300'}
+                required={!editingImported}
                 aria-invalid={Boolean(validationErrors.cost)}
-                aria-describedby={validationErrors.cost ? costErrorId : undefined}
+                aria-describedby={editingImported ? importedAmountsId : validationErrors.cost ? costErrorId : undefined}
                 className={`w-full bg-gray-800 border rounded-sm px-2 py-1 text-xs text-white placeholder-gray-400 focus:outline-hidden ${validationErrors.cost ? 'border-red-500 focus:border-red-500 focus-visible:ring-2 focus-visible:ring-red-400' : 'border-gray-700 focus:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-400'}`}
               />
               {validationErrors.cost && (
@@ -313,14 +317,15 @@ export default function TradeHistory() {
               <input
                 id={returnId}
                 disabled={busy}
+                readOnly={editingImported}
                 type="text"
                 inputMode="decimal"
                 value={form.returnAmount}
                 onChange={e => updateAmount('returnAmount', e.target.value)}
-                placeholder="300+350"
-                required
+                placeholder={editingImported ? undefined : '300+350'}
+                required={!editingImported}
                 aria-invalid={Boolean(validationErrors.returnAmount)}
-                aria-describedby={validationErrors.returnAmount ? returnErrorId : undefined}
+                aria-describedby={editingImported ? importedAmountsId : validationErrors.returnAmount ? returnErrorId : undefined}
                 className={`w-full bg-gray-800 border rounded-sm px-2 py-1 text-xs text-white placeholder-gray-400 focus:outline-hidden ${validationErrors.returnAmount ? 'border-red-500 focus:border-red-500 focus-visible:ring-2 focus-visible:ring-red-400' : 'border-gray-700 focus:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-400'}`}
               />
               {validationErrors.returnAmount && (
@@ -331,6 +336,11 @@ export default function TradeHistory() {
               )}
             </div>
           </div>
+          {editingImported && (
+            <p id={importedAmountsId} className="text-2xs text-gray-400">
+              Amounts come from app fills. Re-import to change them.
+            </p>
+          )}
           <div>
             <label htmlFor={boughtId} className="text-2xs text-gray-400 block mb-0.5">Bought at (optional — teaches the dip-buy detector your entry)</label>
             <input

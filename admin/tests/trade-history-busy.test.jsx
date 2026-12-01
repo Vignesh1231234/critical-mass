@@ -31,3 +31,53 @@ it('every form and row control is disabled while a trade mutation is pending, an
   await act(async () => release(ok({ success: true })))
   await waitFor(() => expect(controls().some(c => !c.disabled)).toBe(true))
 })
+
+it('saves app-imported trade metadata without sending the read-only amounts', async () => {
+  const fetchTrade = vi.fn(async (_url, options = {}) => options.method === 'PUT'
+    ? ok({ success: true })
+    : ok({ success: true, items: [{ ...trade, source: 'app-order-history' }], total: 1 }))
+  vi.stubGlobal('fetch', fetchTrade)
+  render(<TradeHistory />)
+
+  fireEvent.click(await screen.findByRole('button', { name: /Edit trade/ }))
+  expect(screen.getByLabelText('Cost (Open)')).toMatchObject({ value: '500', readOnly: true })
+  expect(screen.getByLabelText('Return (Close)')).toMatchObject({ value: '650', readOnly: true })
+  expect(screen.getByText('Amounts come from app fills. Re-import to change them.')).toBeTruthy()
+
+  fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2026-09-08' } })
+  fireEvent.change(screen.getByLabelText(/Bought at/), { target: { value: '12:30' } })
+  fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'Updated note' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Down' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Update' }))
+
+  await waitFor(() => expect(screen.queryByText('Edit Trade')).toBeNull())
+  const [url, request] = fetchTrade.mock.calls.find(([, options]) => options?.method === 'PUT')
+  expect(url).toBe('/api/updown/trades/7')
+  expect(JSON.parse(request.body)).toEqual({
+    date: '2026-09-08',
+    boughtAt: new Date('2026-09-08T12:30').toISOString(),
+    note: 'Updated note',
+    direction: 'down',
+  })
+})
+
+it('keeps manual amounts editable and switches from edit to a blank new trade', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ok({ success: true, items: [trade], total: 1 })))
+  render(<TradeHistory />)
+
+  fireEvent.click(await screen.findByRole('button', { name: /Edit trade/ }))
+  expect(screen.getByLabelText('Cost (Open)').readOnly).toBe(false)
+  expect(screen.getByLabelText('Return (Close)').readOnly).toBe(false)
+  fireEvent.change(screen.getByLabelText('Cost (Open)'), { target: { value: '200+300' } })
+  expect(screen.getByLabelText('Cost (Open)').value).toBe('200+300')
+
+  const addTrade = screen.getByRole('button', { name: 'Add Trade' })
+  fireEvent.click(addTrade)
+  expect(screen.getByText('New Trade')).toBeTruthy()
+  expect(screen.getByLabelText('Cost (Open)').value).toBe('')
+  expect(screen.getByLabelText('Return (Close)').value).toBe('')
+  expect(screen.getByLabelText('Note (optional)').value).toBe('')
+
+  fireEvent.click(addTrade)
+  expect(screen.queryByText('New Trade')).toBeNull()
+})
