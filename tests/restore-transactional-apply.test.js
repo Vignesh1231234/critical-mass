@@ -27,6 +27,7 @@ const { spawn } = require('child_process');
 
 const {
   applyStagedFiles,
+  isRestoreBookkeeping,
   recoverIncompleteRestore,
   guardIncompleteRestore,
   JOURNAL_FILENAME,
@@ -975,6 +976,16 @@ describe('backup-service — restore failure leaves the install coherent (#431)'
     assert.match(result.error, /ENOSPC/);
     assert.equal(JSON.parse(read(stateFile())).generation, 'current', 'the destination is untouched');
     assert.deepEqual(fs.readdirSync(install.dataDir).filter((n) => n.startsWith('.restore-')), [], 'no staging directory leaks');
+  });
+
+  it('reserves transaction bookkeeping paths for the destination', () => {
+    for (const name of [JOURNAL_FILENAME, OWNER_DIR, '.restore-originals-stale', '.restore-temp-stale']) {
+      assert.equal(isRestoreBookkeeping(name, true), true);
+      assert.equal(isRestoreBookkeeping(name, false), false);
+    }
+    assert.equal(isRestoreBookkeeping('.state.json.restore-tmp', true), true);
+    assert.equal(isRestoreBookkeeping('.state.json.restore-tmp', false), true);
+    assert.equal(isRestoreBookkeeping('state.json', true), false);
   });
 
   it('never archives its own restore bookkeeping', async () => {

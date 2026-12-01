@@ -4,8 +4,7 @@
  *
  * Plumbing shared by the backup, fund-state snapshot and restore modules: the
  * resolved paths, manifest/credential constants, zip/unzip process helpers and
- * configuration readers. A leaf module, so the others can depend on it without
- * importing each other in a cycle.
+ * configuration readers. This module depends only on lower-level primitives.
  */
 
 const fs = require('fs');
@@ -13,23 +12,12 @@ const path = require('path');
 const { jsonReadError } = require('./json-diagnostics');
 const { spawn } = require('child_process');
 const { DATA_DIR, BACKUP_DIR } = require('./paths');
+const { BASE_SNAPSHOT_FILENAME, CONFIG_LOCK_DIR } = require('./config-base-drift');
+const { LOCK_FILENAME: LEGACY_MIGRATION_LOCK } = require('./legacy-namespace-migration');
+const {
+  isRestoreBookkeeping, JOURNAL_FILENAME, RESTORE_BOOKKEEPING_PREFIXES, RESTORE_TMP_SUFFIX,
+} = require('./restore-apply');
 const { resolveBaseConfigFile, normalizeToMultiExchange, deepMerge } = require('./config-utils');
-
-// UpDown scorecard maintenance lock (relative to data/). A backup taken while a
-// backfill holds it would carry a lock no live process owns into the restore.
-const SCORECARD_MAINTENANCE_LOCK = path.join('updown', 'scorecard', '.maintenance-lock');
-
-// Process ownership is not trading data. Match only the lock component at
-// <exchange>/<pair>/, leaving the durable placement-intents.json untouched.
-const PLACEMENT_INTENT_LOCK_NAMES = [
-  'placement-intents.json.lock',
-  'placement-intents.json.lock.new-*',
-  'placement-intents.json.lock.reclaim',
-];
-const isPlacementIntentOwnershipPath = (rel) => {
-  const [, , name] = rel.split(path.sep);
-  return /^placement-intents\.json\.lock(?:\.new-[^/]+|\.reclaim)?$/.test(name || '');
-};
 
 const BACKUPS_DIR = BACKUP_DIR;
 
@@ -77,24 +65,103 @@ const spawnAsync = (command, args, { cwd, timeout = SPAWN_TIMEOUT_MS } = {}) => 
   child.on('close', (status) => finish({ status, error: undefined }));
 });
 
-/** Root-level credential files that must remain machine-local. */
-const ROOT_CREDENTIAL_FILES = [
-  'operator-auth.json',
-  'providers.json',
-  'operator-bootstrap-secret',
-  'ipc-secret',
+const SCORECARD_LOCK_NAME = '.maintenance-lock';
+const SCORECARD_LOCK_PATH = path.join('updown', 'scorecard', SCORECARD_LOCK_NAME);
+const PLACEMENT_INTENT_LOCK = 'placement-intents.json.lock';
+const PLACEMENT_INTENT_LOCK_NAMES = [PLACEMENT_INTENT_LOCK, `${PLACEMENT_INTENT_LOCK}.reclaim`];
+const PLACEMENT_INTENT_CONTENDER_PREFIX = `${PLACEMENT_INTENT_LOCK}.new-`;
+const CONFIG_FILENAME = 'config.json';
+const KEY_FILE_SUFFIX = '-keys.json';
+
+const isKeyCredentialArtifact = (name) => name.endsWith(KEY_FILE_SUFFIX)
+  || (name.includes(`${KEY_FILE_SUFFIX}.`) && name.endsWith('.tmp'));
+
+/**
+ * Archive exclusions describe Info-ZIP paths. Restore filters describe staged
+ * destinations, where config.json and the base snapshot can be locally rebuilt.
+ * Protected-segment tests also cover aliases at any depth on folded disks.
+ * @type {Array<{
+ *   zip: string[],
+ *   skip: (name: string, isRoot: boolean, rel: string, options: {legacy: boolean, hasOverride: boolean}) => boolean,
+ *   protect: (folded: string) => boolean
+ * }>}
+ */
+const NON_PORTABLE_ARTIFACTS = [
+  ...['backups', 'runs'].map((name) => ({
+    zip: [`${name}/**`],
+    skip: (segment, isRoot) => isRoot && segment === name,
+    protect: (folded) => folded === name,
+  })),
+  ...[
+    'operator-auth.json', 'providers.json', 'operator-bootstrap-secret', 'ipc-secret',
+    CONFIG_FILENAME, BASE_SNAPSHOT_FILENAME,
+  ].map((name) => {
+    const prefix = `${name}.`;
+    return {
+      zip: [name, `${prefix}**.tmp`],
+      skip: (segment, isRoot, _rel, { legacy, hasOverride }) => {
+        if (!isRoot) return false;
+        if (name === BASE_SNAPSHOT_FILENAME) return segment.startsWith(prefix);
+        if (segment.startsWith(prefix) && segment.endsWith('.tmp')) return true;
+        return segment === name && (name !== CONFIG_FILENAME || (legacy && !hasOverride));
+      },
+      protect: (folded) => folded === name || folded.startsWith(prefix),
+    };
+  }),
+  ...[CONFIG_LOCK_DIR, MANIFEST_FILENAME].map((name) => ({
+    zip: name === CONFIG_LOCK_DIR ? [name, `${name}/**`] : [name],
+    skip: (segment, isRoot) => isRoot && segment === name,
+    protect: (folded) => folded === name,
+  })),
+  {
+    zip: [`**${KEY_FILE_SUFFIX}`, `**/**${KEY_FILE_SUFFIX}`,
+      `**${KEY_FILE_SUFFIX}.**.tmp`, `**/**${KEY_FILE_SUFFIX}.**.tmp`],
+    skip: isKeyCredentialArtifact,
+    protect: isKeyCredentialArtifact,
+  },
+  {
+    zip: [
+      JOURNAL_FILENAME,
+      ...RESTORE_BOOKKEEPING_PREFIXES.flatMap((prefix) => [`${prefix}**`, `${prefix}**/**`]),
+      `**${RESTORE_TMP_SUFFIX}`, `**/**${RESTORE_TMP_SUFFIX}`,
+    ],
+    skip: isRestoreBookkeeping,
+    protect: (folded) => isRestoreBookkeeping(folded, true),
+  },
+  {
+    zip: [`${LEGACY_MIGRATION_LOCK}**`],
+    skip: (name, isRoot) => isRoot && name.startsWith(LEGACY_MIGRATION_LOCK),
+    protect: (folded) => folded.startsWith(LEGACY_MIGRATION_LOCK),
+  },
+  {
+    zip: [`${SCORECARD_LOCK_PATH}**`],
+    skip: (_name, _isRoot, rel) => rel.startsWith(SCORECARD_LOCK_PATH),
+    protect: (folded) => folded === SCORECARD_LOCK_NAME || folded.startsWith(`${SCORECARD_LOCK_NAME}.`),
+  },
+  {
+    // With zip -ws, single wildcards pin ownership to <exchange>/<pair>/.
+    zip: [...PLACEMENT_INTENT_LOCK_NAMES, `${PLACEMENT_INTENT_CONTENDER_PREFIX}*`]
+      .flatMap((name) => [`*/*/${name}`, `*/*/${name}/**`]),
+    skip: (_name, _isRoot, rel) => {
+      const [, , segment = ''] = rel.split(path.sep);
+      return PLACEMENT_INTENT_LOCK_NAMES.includes(segment)
+        || (segment.startsWith(PLACEMENT_INTENT_CONTENDER_PREFIX) && segment.length > PLACEMENT_INTENT_CONTENDER_PREFIX.length);
+    },
+    protect: (folded) => folded.startsWith(PLACEMENT_INTENT_LOCK),
+  },
 ];
 
-/** Root credential writer leftovers are sensitive for the same reason as the target. */
-const isRootCredentialArtifact = (name) => ROOT_CREDENTIAL_FILES.some((credential) =>
-  name === credential || (name.startsWith(`${credential}.`) && name.endsWith('.tmp')));
+const buildZipExcludeArgs = ({ includePriceCache }) => {
+  const patterns = NON_PORTABLE_ARTIFACTS.flatMap(({ zip }) => zip);
+  if (!includePriceCache) patterns.push('**-price-cache**.json', '**/**-price-cache**.json');
+  return patterns.flatMap((pattern) => ['-x', pattern]);
+};
 
-/** Exchange key files and interrupted writes can appear at any depth. */
-const isKeyCredentialArtifact = (name) => name.endsWith('-keys.json')
-  || (name.includes('-keys.json.') && name.endsWith('.tmp'));
+const isRestoreSkippedPath = (name, isRoot, rel, options) =>
+  NON_PORTABLE_ARTIFACTS.some(({ skip }) => skip(name, isRoot, rel, options));
 
-/** An interrupted write of the root config can contain local secrets. */
-const isConfigTempArtifact = (name) => name.startsWith('config.json.') && name.endsWith('.tmp');
+const isProtectedNonPortableSegment = (folded) =>
+  NON_PORTABLE_ARTIFACTS.some(({ protect }) => protect(folded));
 
 /** Callers that have no context logger (CLI, tests) get silence, not console noise. */
 const SILENT_LOGGER = { info: () => {}, warn: () => {}, error: () => {} };
@@ -111,7 +178,7 @@ const resolvePaths = ({ dataDir = DATA_DIR, baseConfigFile } = {}) => ({
   backupsDir: path.join(dataDir, 'backups'),
   fundStateBackupsDir: path.join(dataDir, 'backups', FUND_STATE_BACKUP_DIRNAME),
   baseConfigFile: baseConfigFile || resolveBaseConfigFile(),
-  userConfigFile: path.join(dataDir, 'config.json'),
+  userConfigFile: path.join(dataDir, CONFIG_FILENAME),
 });
 
 /**
@@ -200,9 +267,9 @@ const readEffectiveConfig = ({ baseConfigFile, userConfigFile }) => {
 const unzipMember = (name) => name.replace(/[\\*?\[\]]/g, '\\$&');
 
 module.exports = {
-  SCORECARD_MAINTENANCE_LOCK,
-  PLACEMENT_INTENT_LOCK_NAMES,
-  isPlacementIntentOwnershipPath,
+  buildZipExcludeArgs,
+  isRestoreSkippedPath,
+  isProtectedNonPortableSegment,
   BACKUPS_DIR,
   MANIFEST_FILENAME,
   MANIFEST_VERSION,
@@ -210,10 +277,6 @@ module.exports = {
   SPAWN_TIMEOUT_MS,
   ROOT_COMPARE_MAX_BYTES,
   spawnAsync,
-  ROOT_CREDENTIAL_FILES,
-  isRootCredentialArtifact,
-  isKeyCredentialArtifact,
-  isConfigTempArtifact,
   SILENT_LOGGER,
   resolvePaths,
   ensureBackupsDir,

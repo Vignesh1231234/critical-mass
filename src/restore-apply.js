@@ -58,6 +58,13 @@ const STAGE_PREFIX = '.restore-temp-';
 
 /** Immutable, per-contender identities; never archive or restore these files. */
 const OWNER_PREFIX = '.restore-owner-';
+const RESTORE_BOOKKEEPING_PREFIXES = [OWNER_PREFIX, STAGE_PREFIX, ORIGINALS_PREFIX];
+const RESTORE_TMP_SUFFIX = '.restore-tmp';
+
+/** Restore transaction files belong to the live destination, never the staged set. */
+const isRestoreBookkeeping = (name, isRoot) => name.endsWith(RESTORE_TMP_SUFFIX)
+  || (isRoot && (name === JOURNAL_FILENAME || RESTORE_BOOKKEEPING_PREFIXES.some((prefix) => name.startsWith(prefix))));
+
 const OWNER_DIR = `${OWNER_PREFIX}lock`;
 const OWNER_WAIT_MS = 5_000;
 const OWNER_POLL_MS = 25;
@@ -134,7 +141,7 @@ const withRestoreOwnership = (dataDir, waitMs, operation) => {
  * @param {string} dest - Destination file
  * @returns {string} Temp file path next to `dest`
  */
-const restoreTmpPath = (dest) => path.join(path.dirname(dest), `.${path.basename(dest)}.restore-tmp`);
+const restoreTmpPath = (dest) => path.join(path.dirname(dest), `.${path.basename(dest)}${RESTORE_TMP_SUFFIX}`);
 
 /**
  * Copy `src` over `dest` without ever leaving `dest` partially written: the
@@ -465,7 +472,7 @@ const applyStagedFilesOwned = ({ dataDir, stageDir, filename = 'archive', skip, 
   let staged;
   try {
     staged = collectStagedSet({ stageDir, dataDir, skip: (name, isRoot, rel) =>
-      (isRoot && name.startsWith(OWNER_PREFIX)) || Boolean(skip?.(name, isRoot, rel)) });
+      isRestoreBookkeeping(name, isRoot) || Boolean(skip?.(name, isRoot, rel)) });
   } catch (error) {
     logger.error(`❌ 💾 Restore refused before any write: could not read the staged set: ${error.message}`, { action: 'restore-apply', filename, error: error.message });
     return { success: false, code: 'staged-set-unreadable', error: `Could not read the extracted archive: ${error.message}. No files were changed.`, rolledBack: true };
@@ -758,6 +765,9 @@ const guardIncompleteRestore = ({ processLabel, logger, dataDir = DATA_DIR, exit
 
 module.exports = {
   applyStagedFiles,
+  isRestoreBookkeeping,
+  RESTORE_BOOKKEEPING_PREFIXES,
+  RESTORE_TMP_SUFFIX,
   recoverIncompleteRestore,
   guardIncompleteRestore,
   JOURNAL_FILENAME,

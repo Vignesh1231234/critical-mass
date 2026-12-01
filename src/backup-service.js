@@ -21,27 +21,22 @@
  */
 
 const fs = require('fs');
-const { BASE_SNAPSHOT_FILENAME, CONFIG_LOCK_DIR } = require('./config-base-drift');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { fsyncDir } = require('./fsync-dir');
 const { fsyncFile } = require('./durable-write');
-const { STAGE_PREFIX, ORIGINALS_PREFIX, JOURNAL_FILENAME, OWNER_PREFIX } = require('./restore-apply');
-const { LOCK_FILENAME: LEGACY_MIGRATION_LOCK } = require('./legacy-namespace-migration');
 const { buildConfigSnapshot } = require('./config-snapshot');
 const { GLOBAL_DEFAULTS } = require('./config-utils');
 const {
   BACKUPS_DIR,
+  buildZipExcludeArgs,
   ensureBackupsDir,
   MANIFEST_FILENAME,
   MANIFEST_VERSION,
-  PLACEMENT_INTENT_LOCK_NAMES,
   readEffectiveConfig,
   resolveArchivePath,
   resolvePaths,
-  ROOT_CREDENTIAL_FILES,
-  SCORECARD_MAINTENANCE_LOCK,
   spawnAsync,
 } = require('./backup-common');
 const {
@@ -169,51 +164,6 @@ const createBackup = async ({ includePriceCache = false, paths: pathOverrides } 
   const filename = `backup-${timestamp}-${id}.zip`;
   const zipPath = path.join(paths.backupsDir, `.backup-${id}.tmp.zip`);
 
-  // Build exclusion patterns
-  const excludes = [
-    'backups/*',        // Don't include backups dir in backup
-    'runs/*',           // AI prompts and outputs are local history
-    '*-keys.json',      // Never include API keys
-    '*/*-keys.json',    // Keys in subdirectories
-    '*-keys.json.*.tmp', '*/*-keys.json.*.tmp', // Interrupted key writes
-    ...ROOT_CREDENTIAL_FILES,
-    ...ROOT_CREDENTIAL_FILES.map((name) => `${name}.*.tmp`),
-    'config.json',      // Portable configuration is carried by the manifest
-    'config.json.*.tmp', // Interrupted atomic writes can contain secrets too
-    BASE_SNAPSHOT_FILENAME, // Full local base may contain secrets; rebuild on restore
-    `${BASE_SNAPSHOT_FILENAME}.*.tmp`,
-    CONFIG_LOCK_DIR, `${CONFIG_LOCK_DIR}/*`,
-    MANIFEST_FILENAME,  // The manifest is generated below, never archived from data/
-    // Restore bookkeeping (rollback journal, saved originals, extraction
-    // staging). Archiving these would ship a stale journal into the next
-    // restore, and a startup recovery would then "roll back" a restore that
-    // never ran on that machine (issue #431).
-    JOURNAL_FILENAME,
-    `${OWNER_PREFIX}*`, `${OWNER_PREFIX}*/*`,
-    `${STAGE_PREFIX}*`, `${STAGE_PREFIX}*/*`,
-    `${ORIGINALS_PREFIX}*`, `${ORIGINALS_PREFIX}*/*`,
-    '*.restore-tmp', '*/*.restore-tmp', // Orphaned atomic-replace temp files
-    // Legacy namespace migration ownership (issue #971): a captured lock is
-    // meaningless on another machine or after a restore.
-    `${LEGACY_MIGRATION_LOCK}*`,
-    // Scorecard maintenance ownership (the lock dir, its owner.json, and any
-    // stale-reclaim aside copy); a restored lock would stall UpDown for 2 minutes.
-    `${SCORECARD_MAINTENANCE_LOCK}*`,
-  ];
-
-  if (!includePriceCache) {
-    excludes.push('*-price-cache*.json');
-    excludes.push('*/*-price-cache*.json');
-  }
-
-  // Preserve the old exclusions' cross-directory wildcard behavior, while
-  // -ws lets the ownership patterns pin their first two path components.
-  const ownershipExcludes = PLACEMENT_INTENT_LOCK_NAMES.flatMap((name) => [
-    `*/*/${name}`, `*/*/${name}/**`,
-  ]);
-  const excludeArgs = [...excludes.map((pattern) => pattern.replace(/\*/g, '**')), ...ownershipExcludes]
-    .flatMap((pattern) => ['-x', pattern]);
-
   // Create zip from data directory
   const result = await spawnAsync('zip', [
     '-r',               // Recursive
@@ -221,7 +171,7 @@ const createBackup = async ({ includePriceCache = false, paths: pathOverrides } 
     '-ws',              // A single wildcard cannot cross path components
     zipPath,
     '.',                // Current directory (data/)
-    ...excludeArgs,
+    ...buildZipExcludeArgs({ includePriceCache }),
   ], { cwd: paths.dataDir });
 
   // zip exits 12 when the live data directory contains no entries after the
