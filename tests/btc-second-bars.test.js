@@ -6,10 +6,10 @@ const { createSecondBars } = require('../src/btc-feed/second-bars');
 const at = (sec, ms = 0) => 1_800_000_000_000 + sec * 1000 + ms;
 
 /** Bars connected during second 0, so second 1 is the first kept. */
-const setup = () => {
+const setup = (options = {}) => {
   let clock = at(0, 500);
   let nextId = 1000;
-  const bars = createSecondBars({ now: () => clock });
+  const bars = createSecondBars({ now: () => clock, ...options });
   bars.markConnected();
   return {
     bars,
@@ -57,6 +57,15 @@ describe('1s bars', () => {
     assert.equal(add(at(1), 100, { tradeId: '5' }), 'accepted');
     assert.equal(add(at(1), 100, { tradeId: '5' }), 'duplicate');
     assert.equal(bars.getBars(3600)[0].trades, 1);
+  });
+
+  it('preserves duplicate and retention behavior when eviction is throttled', () => {
+    const { bars, add } = setup({ retentionSeconds: 10 });
+    assert.equal(add(at(1), 100, { tradeId: 'repeat' }), 'accepted');
+    assert.equal(add(at(1, 100), 101, { tradeId: 'repeat' }), 'duplicate');
+    assert.equal(add(at(12), 110), 'accepted');
+    assert.deepEqual(bars.getBars(3600).map((bar) => bar.t), [at(12)]);
+    assert.equal(add(at(1), 100, { tradeId: 'repeat', arrival: at(12, 1) }), 'late');
   });
 
   it('drops a trade more than 10s old on arrival', () => {

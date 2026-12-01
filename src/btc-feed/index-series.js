@@ -20,7 +20,8 @@ const createIndexSeries = ({ now = Date.now, retentionSeconds = 3600, maxAgeMs =
   const evict = (at) => {
     const cutoff = at - retentionSeconds * SECOND_MS;
     for (const t of bySecond.keys()) {
-      if (t <= cutoff) bySecond.delete(t);
+      if (t > cutoff) break;
+      bySecond.delete(t);
     }
   };
 
@@ -56,7 +57,12 @@ const createIndexSeries = ({ now = Date.now, retentionSeconds = 3600, maxAgeMs =
 
   const drainChanged = () => {
     if (!changed.size) return [];
-    const out = read((t) => changed.has(t));
+    const out = [];
+    for (const t of changed) {
+      const value = bySecond.get(t);
+      if (value !== undefined) out.push({ t, value });
+    }
+    if (out.length > 1) out.sort((a, b) => a.t - b.t);
     changed.clear();
     return out;
   };

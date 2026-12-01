@@ -37,6 +37,7 @@ const createSecondBars = ({ now = Date.now, retentionSeconds = 3600, maxTradeAge
   const seen = new Map();
   let epoch = 0;
   let seq = 0;
+  let lastEvictAt = -Infinity;
   let connected = false;
   let acceptFrom = Infinity;
   /** @type {number | null} */
@@ -81,7 +82,10 @@ const createSecondBars = ({ now = Date.now, retentionSeconds = 3600, maxTradeAge
     if (!connected || timestamp < acceptFrom) return 'pre-connect';
     if (at - timestamp > maxTradeAgeMs) return 'late';
     if (seen.has(tradeId)) return 'duplicate';
-    evict(at);
+    if (at - lastEvictAt >= SECOND_MS) {
+      evict(at);
+      lastEvictAt = at;
+    }
     seen.set(tradeId, timestamp);
     lastAcceptedAt = at;
 
