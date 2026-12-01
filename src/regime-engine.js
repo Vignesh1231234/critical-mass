@@ -2585,6 +2585,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     handleOrderFill, knownTpCancelExecution, bookTpCancelExecution,
     cancelBodyTpForReplace, placeBodyTp, orphanGate,
     reconcilePendingPlacements, completeOwedCycleReset, recheckOrphanGate,
+    // Declared below; only called from a reconcile tick, after start().
+    retryOrphanRectification: () => startupRecovery.retryOrphanRectification(),
     saveLiveState,
   });
 
@@ -2603,6 +2605,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     handleOrderFill, knownTpCancelExecution, bookTpCancelExecution, catchUpTerminalEntry,
     cancelBodyTpForReplace, placeBodyTp, placeTakeProfitOrder,
     planBodyTp, sizeBodyTpAt, linkBodyBuysToTp, orphanGate,
+    isRectificationUnsafe: () => tpPlacementInFlight.size > 0 || engineLocks.getFlags().fillInProgress > 0,
     recoverUnbookedOwnedEntryTranches, sealLegacyClosure,
     loadLiveState, saveLiveState, refreshRealizedFromCyclePairs,
     syncActiveCycleIdAfterRecalc, resyncLiveCycleCountersAfterRecalc,

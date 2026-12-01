@@ -700,6 +700,26 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.deepEqual(events.filter(e => e[0] === 'placeBodyTpOrder').map(e => e[1]).sort(), ['twin-a', 'twin-b']);
   });
 
+  it('round 5: an incomplete listing skips the startup pass; the reconcile tick re-runs it (waiting out an in-flight fill) and then rectifies', async () => {
+    const { RECTIFY_RETRY_BASE_TICKS } = require('../src/regime-startup-recovery');
+    const pair = nextPair();
+    const orphan = sell(pair);
+    let complete = false;
+    const { eng, events, lines } = await startWith(pair, [], {
+      openOrders: () => (complete ? [orphan] : Object.defineProperty([orphan], 'incomplete', { value: true })),
+    });
+    assert.deepEqual(events, [], 'nothing decided from a truncated listing');
+    assert.ok(has(lines, 'warn', 'incomplete'), JSON.stringify(lines.filter(l => l[0] === 'warn')));
+
+    complete = true;
+    eng._test.setFillInProgress(1);
+    for (let i = 0; i < RECTIFY_RETRY_BASE_TICKS + 2; i++) await eng._test.reconcileTick();
+    assert.deepEqual(events, [], 'waits while a fill is in flight');
+    eng._test.setFillInProgress(0);
+    await eng._test.reconcileTick();
+    assert.deepEqual(events, [['cancelOrder', orphan.orderId]]);
+  });
+
   it('E: while the gate is closed, rebuildTP reports it instead of claiming success, and the hourly summary lists it', async (t) => {
     const { size, price } = await plannedTpFor(twin('probe-e'));
     const pair = nextPair();

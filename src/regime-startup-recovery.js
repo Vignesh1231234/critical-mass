@@ -29,15 +29,24 @@ const { roundAsset, roundPrice } = require('./volatility-utils');
 const { fmtCurrency: fmtPrice, isFilledStatus, isCancelledStatus, isTerminalStatus, isOrderNotFoundError, floorToIncrement } = require('./shared-utils');
 const { buildPartialFillData, isBuyAlreadyCommitted, isUnsettledBuyRow } = require('./regime-pure-helpers');
 const { restorePersistedCycleId, repairHistoricalFillAnnotations } = require('./regime-fill-annotations');
-const { planUntrackedSellRectification, placedSizeOf } = require('./orphan-sell-rectifier');
+const { planUntrackedSellRectification, placedSizeOf, sameQuantity } = require('./orphan-sell-rectifier');
+const { isEngineClientOrderId } = require('./engine-client-order-id');
 const { DEFAULT_FEE_RATE_PER_SIDE } = require('../shared/fee-defaults.mjs');
 const { describePlacementIntents } = require('./placement-intent-storage');
 const { classifyBodyTpCancellation } = require('./cancellation-result');
 const { createOrphanGate } = require('./orphan-gate');
 
 /**
+ * Reconcile ticks before an owed orphan-rectification re-run (after a failed
+ * pass or an incomplete open-order listing). Each failed re-run doubles the
+ * wait, up to the cap.
+ */
+const RECTIFY_RETRY_BASE_TICKS = 5;
+const RECTIFY_RETRY_MAX_TICKS = 60;
+
+/**
  * @param {Object} deps
- * @returns {{restoreAll: Function, checkOfflineOrderFills: Function}}
+ * @returns {{restoreAll: Function, checkOfflineOrderFills: Function, retryOrphanRectification: () => Promise<void>}}
  */
 const createStartupRecovery = ({
   exchange, pair, productId, baseCurrency, fundLabel, config, logger,
@@ -53,6 +62,9 @@ const createStartupRecovery = ({
   // shares with TP placement, the fill pipeline, the operator actions and the
   // reconcile loop.
   orphanGate = createOrphanGate({ positionState, logger, exchange, productId, baseCurrency }),
+  // True while a fill or a TP placement is in flight: a reconcile-tick re-run
+  // of the rectification pass waits (startup has nothing in flight).
+  isRectificationUnsafe = () => false,
   recoverUnbookedOwnedEntryTranches, sealLegacyClosure,
   // State persistence (regime-state-persistence)
   loadLiveState, saveLiveState, refreshRealizedFromCyclePairs,
@@ -1119,6 +1131,67 @@ const createStartupRecovery = ({
     );
   };
 
+  /** Sell ids the fund already owns: body TPs, the legacy TP, and _cancelOnStartup's. */
+  const trackedSellIds = () => {
+    const ids = new Set(positionState._cancelOnStartup || []);
+    if (positionState.activeTpOrderId) ids.add(positionState.activeTpOrderId);
+    for (const body of (positionState.celestialBodies || [])) {
+      if (body.tpOrderId) ids.add(body.tpOrderId);
+    }
+    return ids;
+  };
+
+  /** Whether the listing shows an open sell carrying this fund's tag that the fund does not track. */
+  const hasOwnUntrackedSell = (orders) => {
+    const tracked = trackedSellIds();
+    return orders.some(o => String(o?.side || '').toUpperCase() === 'SELL' && !tracked.has(o.orderId)
+      && o.size > 0 && isEngineClientOrderId(o.clientOrderId, exchange, pair));
+  };
+
+  /**
+   * One rectification pass over `openOrders`. Returns true when nothing more
+   * is owed, false when the reconcile tick must re-run it: the listing was
+   * incomplete (nothing is decided from a truncated listing), or the pass
+   * failed while the fund had an untracked tagged sell. That failure adds the
+   * sentinel, holding the bodies that were without a TP when the pass began.
+   * A pass that succeeds removes the sentinel. Never throws.
+   * @param {import('./types').OpenOrder[] & {incomplete?: boolean}} openOrders
+   * @returns {Promise<boolean>}
+   */
+  const runRectificationPass = async (openOrders) => {
+    const withoutTp = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0).map(b => b.id);
+    if (openOrders.incomplete) {
+      // Deviation (conservative): a visible own orphan in a truncated listing
+      // is unclassified; without the sentinel, the missing-TP pass would place
+      // a second sell for the body it may belong to.
+      if (hasOwnUntrackedSell(openOrders)) orphanGate.addUnknown('open-order listing incomplete', withoutTp);
+      logger.warn(
+        `⚠️ [${exchange}] Open-order listing for ${productId} is incomplete — orphaned-order rectification skipped (nothing adopted or cancelled); the reconcile tick re-runs it`,
+        { listed: openOrders.length, heldBodyIds: orphanGate.entries().filter(e => orphanGate.isUnknown(e.orderId)).flatMap(e => e.matchedBodyIds) }
+      );
+      return false;
+    }
+    const ownOrphan = hasOwnUntrackedSell(openOrders);
+    try {
+      await planAndRectifyUntrackedSells(openOrders);
+      orphanGate.removeUnknown('a rectification pass re-planned every orphan');
+      return true;
+    } catch (err) {
+      if (ownOrphan) orphanGate.addUnknown(`rectification failed: ${err.message}`, withoutTp);
+      logger.warn(
+        `⚠️ [${exchange}] Orphaned-order rectification failed: ${err.message} — ${ownOrphan ? `holding ${withoutTp.length} body(ies) without a TP until a re-run succeeds; the reconcile tick retries it` : 'no untracked sell of this fund is open, so nothing is held'}`,
+        { error: err.message, heldBodyIds: ownOrphan ? withoutTp : [] }
+      );
+      return !ownOrphan;
+    }
+  };
+
+  /** An owed re-run: {failures, ticksLeft}, or null when none is owed. */
+  let rectifyRetry = null;
+  const scheduleRetry = (failures) => {
+    rectifyRetry = { failures, ticksLeft: Math.min(RECTIFY_RETRY_BASE_TICKS * 2 ** failures, RECTIFY_RETRY_MAX_TICKS) };
+  };
+
   /**
    * Rectify open SELLs on this product that no body or legacy TP tracks,
    * automatically (see orphan-sell-rectifier.js for the cases). Only an order
@@ -1127,23 +1200,43 @@ const createStartupRecovery = ({
    * engine order placed before tagging — is left alone, because acting on it
    * could sell assets that are not this engine's. Runs before
    * placeMissingBodyTakeProfits so a body whose orphan was cancelled is given
-   * a correctly sized TP there. Never throws: a failure closes the orphan
-   * gate (src/orphan-gate.js) rather than risk a second TP.
+   * a correctly sized TP there. Never throws; a pass that cannot complete is
+   * re-run by the reconcile tick (retryOrphanRectification).
    * @param {import('./types').OpenOrder[]} exchangeOpenOrders
    */
   const rectifyUntrackedExchangeSells = async (exchangeOpenOrders) => {
-    const withoutTp = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0).map(b => b.id);
-    try {
-      await planAndRectifyUntrackedSells(exchangeOpenOrders);
-    } catch (err) {
-      // Unclassified orphans: a sentinel holds the bodies that were without a
-      // TP until the next startup re-plans them.
-      orphanGate.addUnknown(`rectification failed: ${err.message}`, withoutTp);
-      logger.warn(
-        `⚠️ [${exchange}] Orphaned-order rectification failed: ${err.message} — startup continues with the orphan gate closed until the next startup`,
-        { error: err.message }
-      );
+    rectifyRetry = null;
+    if (!(await runRectificationPass(exchangeOpenOrders))) scheduleRetry(0);
+  };
+
+  /**
+   * Reconcile-tick hook: re-run an owed rectification pass, at most once per
+   * RECTIFY_RETRY_BASE_TICKS ticks, doubling after each failure. Waits a tick
+   * while a fill or TP placement is in flight. Never throws.
+   * @returns {Promise<void>}
+   */
+  const retryOrphanRectification = async () => {
+    if (!rectifyRetry) {
+      if (!orphanGate.entries().some(e => orphanGate.isUnknown(e.orderId))) return;
+      scheduleRetry(0); // a sentinel with no re-run owed (cannot normally happen)
     }
+    rectifyRetry.ticksLeft--;
+    if (rectifyRetry.ticksLeft > 0) return;
+    if (isRectificationUnsafe()) {
+      rectifyRetry.ticksLeft = 1;
+      return;
+    }
+    const { failures } = rectifyRetry;
+    const openOrders = await getAdapter().getOpenOrders(productId).catch((err) => {
+      logger.warn(`⚠️ [${exchange}] Orphaned-order rectification re-run could not list open orders: ${err.message}`, { error: err.message });
+      return null;
+    });
+    if (Array.isArray(openOrders) && await runRectificationPass(openOrders)) {
+      rectifyRetry = null;
+      logger.info(`🚦 [${exchange}] Orphaned-order rectification re-run on ${productId} completed`);
+      return;
+    }
+    scheduleRetry(failures + 1);
   };
 
   /** One adopt or cancel; a failure is contained to its own order (and gates it). */
@@ -1162,11 +1255,6 @@ const createStartupRecovery = ({
   };
 
   const planAndRectifyUntrackedSells = async (exchangeOpenOrders) => {
-    const trackedSellIds = new Set(positionState._cancelOnStartup || []);
-    if (positionState.activeTpOrderId) trackedSellIds.add(positionState.activeTpOrderId);
-    for (const body of (positionState.celestialBodies || [])) {
-      if (body.tpOrderId) trackedSellIds.add(body.tpOrderId);
-    }
     // Orders a persisted placement intent may still own belong to the
     // placement reconciler (it knows the intended body). An unreadable intent
     // file could hide any of them, so then every tagged order waits.
@@ -1195,7 +1283,7 @@ const createStartupRecovery = ({
 
     const plan = planUntrackedSellRectification({
       orders: exchangeOpenOrders,
-      trackedOrderIds: trackedSellIds,
+      trackedOrderIds: trackedSellIds(),
       bodies: positionState.celestialBodies || [],
       exchange,
       pair,
@@ -1227,6 +1315,13 @@ const createStartupRecovery = ({
     }
     let adopted = 0;
     for (const { body, order } of plan.adopt) {
+      // A reconcile-tick re-run awaits the exchange between planning and
+      // here: re-check that the plan still holds, or fail the pass (it is
+      // re-run) rather than adopt onto a body that changed.
+      if (isRectificationUnsafe() || !(positionState.celestialBodies || []).includes(body) || body.tpOrderId
+        || !sameQuantity(adoptableTpSellQtyAt(body, order.price) ?? NaN, placedSizeOf(order))) {
+        throw new Error(`body ${body.id.slice(-8)} changed before orphan ${order.orderId.slice(0, 8)} could be adopted`);
+      }
       if (isAdoptionBlocked(body, order)) {
         // Left live and unowned: it is gated too.
         orphanGate.add(order.orderId, { matchedBodyIds: [body.id], executed: order.filledSize, reason: 'adoption blocked by another gated orphan' });
@@ -1340,9 +1435,6 @@ const createStartupRecovery = ({
     let hasSavedState;
     try {
       hasSavedState = loadLiveState();
-      // The sentinel (orphans a failed pass could not classify) is re-planned
-      // from scratch below.
-      orphanGate.removeUnknown('re-planned at startup');
       fillLedger.resumeBuyCorrections();
       fillLedger.resumeSellCorrections();
     } catch (err) {
@@ -1461,7 +1553,7 @@ const createStartupRecovery = ({
     return null;
   };
 
-  return { restoreAll, checkOfflineOrderFills };
+  return { restoreAll, checkOfflineOrderFills, retryOrphanRectification };
 };
 
-module.exports = { createStartupRecovery };
+module.exports = { createStartupRecovery, RECTIFY_RETRY_BASE_TICKS, RECTIFY_RETRY_MAX_TICKS };

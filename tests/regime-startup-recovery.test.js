@@ -95,7 +95,7 @@ const make = (overrides = {}, { adapter: adapterOver = {}, executor: executorOve
 describe('createStartupRecovery (issue #1601)', () => {
   it('exposes restoreAll and checkOfflineOrderFills', () => {
     const { api } = make();
-    assert.deepEqual(Object.keys(api).sort(), ['checkOfflineOrderFills', 'restoreAll']);
+    assert.deepEqual(Object.keys(api).sort(), ['checkOfflineOrderFills', 'restoreAll', 'retryOrphanRectification']);
   });
 
   it('restoreAll runs the recovery phases in the original startImpl order and resolves null', async () => {
@@ -247,42 +247,151 @@ describe('restore-to-startup recovery-buy ownership (#1893)', () => {
   });
 });
 
-describe('orphan rectification never fails the fund\'s start (review round 1, M3)', () => {
-  it('a throwing rectification pass is logged, startup completes, and a sentinel closes the orphan gate until the next startup re-plans', async () => {
-    const { createEngineClientOrderId } = require('../src/engine-client-order-id');
+describe('orphan rectification never fails the fund\'s start, and heals itself (review rounds 1 and 5)', () => {
+  const { createEngineClientOrderId } = require('../src/engine-client-order-id');
+  const { RECTIFY_RETRY_BASE_TICKS } = require('../src/regime-startup-recovery');
+  const ownOrphan = (over = {}) => ({
+    orderId: 'orphan-throw-1', side: 'SELL', status: 'OPEN', size: 0.5, originalSize: 0.5, price: 200, filledSize: 0,
+    clientOrderId: createEngineClientOrderId('coinbase', TEST_PAIR), ...over,
+  });
+  const bodyE = () => ({ id: 'body-eeeeeeee', tier: 'ASTEROID', assetQty: 0.01, costBasis: 1, avgPrice: 100, tpOrderId: null, buyOrders: [] });
+  const bodyF = () => ({ id: 'body-ffffffff', tier: 'ASTEROID', assetQty: 0.01, costBasis: 1, avgPrice: 100, tpOrderId: 'tp-f', tpPrice: 101, assetOnOrder: 0.01, buyOrders: [] });
+  const truncated = (orders) => Object.defineProperty([...orders], 'incomplete', { value: true });
+  /** Run `n` reconcile ticks' worth of re-run attempts. */
+  const ticks = async (api, n) => { for (let i = 0; i < n; i++) await api.retryOrphanRectification(); };
+
+  it('a throwing pass with an untracked tagged sell leaves a sentinel holding only the bodies that were without a TP; a later reconcile re-run that succeeds removes it', async () => {
     const warnings = [];
-    const orphan = {
-      orderId: 'orphan-throw-1', side: 'SELL', status: 'OPEN', size: 0.5, originalSize: 0.5, price: 200, filledSize: 0,
-      clientOrderId: createEngineClientOrderId('coinbase', TEST_PAIR),
-    };
+    let sizingBroken = true;
+    let cancelled = false;
     const { api, calls, positionState } = make({
       logger: { ...noopLogger, warn: (m) => warnings.push(m) },
-      sizeBodyTpAt: () => { throw new Error('sizing exploded'); },
+      sizeBodyTpAt: (body) => { if (sizingBroken) throw new Error('sizing exploded'); return { sellQty: body.assetQty, holdbackQty: 0, fullQtyFallback: false }; },
       loadLiveState: () => {
-        positionState.celestialBodies = [{ id: 'body-eeeeeeee', tier: 'ASTEROID', assetQty: 0.01, costBasis: 1, avgPrice: 100, tpOrderId: null, buyOrders: [] }];
+        positionState.celestialBodies = [bodyE(), bodyF()];
         return true;
       },
-    }, { adapter: { getOpenOrders: async () => [orphan] } });
+    }, { adapter: {
+      getOpenOrders: async () => (cancelled ? [] : [ownOrphan(), { orderId: 'tp-f', side: 'SELL', status: 'OPEN', size: 0.01, price: 101 }]),
+      cancelOrder: async () => { cancelled = true; return { success: true }; },
+      getOrder: async () => ({ status: cancelled ? 'CANCELLED' : 'OPEN', filledSize: 0 }),
+    } });
 
     assert.equal(await api.restoreAll(), null, 'startup completes');
     assert.ok(warnings.some(w => w.includes('Orphaned-order rectification failed: sizing exploded')), warnings.join('\n'));
     assert.ok(!calls.includes('placeBodyTp'), 'no possibly-second TP beside an orphan nobody could classify');
-    assert.ok(calls.includes('saveLiveState'));
-    const gated = Object.keys(positionState.orphanGate?.orders || {});
+    const gated = Object.entries(positionState.orphanGate?.orders || {});
     assert.equal(gated.length, 1);
-    assert.match(gated[0], /^unknown:/);
+    assert.match(gated[0][0], /^unknown:/);
+    assert.deepEqual(gated[0][1].matchedBodyIds, ['body-eeeeeeee'], 'the body that already had a TP is not held');
 
-    // The next startup drops the sentinel and re-plans (here: the pass works).
-    const second = make({
-      loadLiveState: () => {
-        second.positionState.celestialBodies = [{ id: 'body-eeeeeeee', tier: 'ASTEROID', assetQty: 0.01, costBasis: 1, avgPrice: 100, tpOrderId: null, buyOrders: [] }];
-        second.positionState.orphanGate = positionState.orphanGate;
-        return true;
-      },
-    });
-    await second.api.restoreAll();
-    assert.equal(second.positionState.orphanGate, undefined);
-    assert.ok(second.calls.includes('placeBodyTp'));
+    sizingBroken = false;
+    await ticks(api, RECTIFY_RETRY_BASE_TICKS - 1);
+    assert.ok(positionState.orphanGate, 'backed off');
+    assert.equal(cancelled, false);
+    await ticks(api, 1);
+    assert.equal(cancelled, true, 'the re-run classified and cancelled the orphan');
+    assert.equal(positionState.orphanGate, undefined, 'the sentinel left once the re-run succeeded');
+  });
+
+  it('a throwing pass with no untracked tagged sell adds nothing and still places the TP', async () => {
+    const { createOrphanGate } = require('../src/orphan-gate');
+    const warnings = [];
+    let positionStateRef = null;
+    const gateProxy = {};
+    const { api, calls, positionState } = make({
+      logger: { ...noopLogger, warn: (m) => warnings.push(m) },
+      loadLiveState: () => { positionStateRef.celestialBodies = [bodyE()]; return true; },
+      orphanGate: gateProxy,
+    }, { adapter: { getOpenOrders: async () => [ownOrphan({ clientOrderId: 'manual-1' })] } });
+    positionStateRef = positionState;
+    // The real gate, whose recheck (inside the pass) throws.
+    Object.assign(gateProxy, createOrphanGate({ positionState, logger: noopLogger, exchange: 'coinbase', productId: TEST_PAIR, baseCurrency: 'BTC' }),
+      { recheck: async () => { throw new Error('recheck exploded'); } });
+    await api.restoreAll();
+    assert.ok(warnings.some(w => w.includes('recheck exploded')), warnings.join('\n'));
+    assert.equal(positionState.orphanGate, undefined);
+    assert.ok(calls.includes('placeBodyTp'));
+  });
+
+  it('re-runs back off: each failed re-run doubles the wait', async () => {
+    let attempts = 0;
+    const { api, positionState } = make({
+      sizeBodyTpAt: () => { attempts++; throw new Error('sizing exploded'); },
+      loadLiveState: () => { positionState.celestialBodies = [bodyE()]; return true; },
+    }, { adapter: { getOpenOrders: async () => [ownOrphan()] } });
+    await api.restoreAll();
+    const seen = [];
+    for (let tick = 1; tick <= RECTIFY_RETRY_BASE_TICKS * 7; tick++) {
+      const before = attempts;
+      await api.retryOrphanRectification();
+      if (attempts > before) seen.push(tick);
+    }
+    const b = RECTIFY_RETRY_BASE_TICKS;
+    assert.deepEqual(seen, [b, b + 2 * b, b + 2 * b + 4 * b], 're-runs after N, then 2N, then 4N ticks');
+  });
+
+  it('an incomplete open-order listing skips the startup pass (no adopt, no cancel); the reconcile re-run rectifies once the listing is complete', async () => {
+    const warnings = [];
+    let complete = false;
+    let cancelled = false;
+    const { api, positionState } = make({
+      logger: { ...noopLogger, warn: (m) => warnings.push(m) },
+      loadLiveState: () => { positionState.celestialBodies = []; return true; },
+    }, { adapter: {
+      getOpenOrders: async () => (cancelled ? [] : complete ? [ownOrphan()] : truncated([ownOrphan()])),
+      cancelOrder: async () => { cancelled = true; return { success: true }; },
+      getOrder: async () => ({ status: cancelled ? 'CANCELLED' : 'OPEN', filledSize: 0 }),
+    } });
+    await api.restoreAll();
+    assert.equal(cancelled, false, 'nothing is cancelled from a truncated listing');
+    assert.ok(warnings.some(w => /incomplete/i.test(w) && /rectification/i.test(w)), warnings.join('\n'));
+
+    complete = true;
+    await ticks(api, RECTIFY_RETRY_BASE_TICKS);
+    assert.equal(cancelled, true);
+    assert.equal(positionState.orphanGate, undefined);
+  });
+
+  it('an incomplete listing with no visible tagged sell adds no gate entry and places TPs normally', async () => {
+    const { api, calls, positionState } = make({
+      loadLiveState: () => { positionState.celestialBodies = [bodyE()]; return true; },
+    }, { adapter: { getOpenOrders: async () => truncated([]) } });
+    await api.restoreAll();
+    assert.equal(positionState.orphanGate, undefined);
+    assert.ok(calls.includes('placeBodyTp'));
+  });
+
+  it('an incomplete listing that shows an untracked tagged sell holds the bodies without a TP (sentinel) until the re-run classifies it', async () => {
+    let complete = false;
+    let cancelled = false;
+    const { api, calls, positionState } = make({
+      loadLiveState: () => { positionState.celestialBodies = [bodyE()]; return true; },
+    }, { adapter: {
+      getOpenOrders: async () => (cancelled ? [] : complete ? [ownOrphan()] : truncated([ownOrphan()])),
+      cancelOrder: async () => { cancelled = true; return { success: true }; },
+      getOrder: async () => ({ status: cancelled ? 'CANCELLED' : 'OPEN', filledSize: 0 }),
+    } });
+    await api.restoreAll();
+    assert.ok(!calls.includes('placeBodyTp'), 'no TP beside an orphan nobody could classify');
+    assert.deepEqual(Object.values(positionState.orphanGate.orders)[0].matchedBodyIds, ['body-eeeeeeee']);
+    complete = true;
+    await ticks(api, RECTIFY_RETRY_BASE_TICKS);
+    assert.equal(cancelled, true);
+    assert.equal(positionState.orphanGate, undefined);
+  });
+
+  it('a persisted sentinel survives a restart whose pass fails again, and leaves only when a pass succeeds', async () => {
+    let sizingBroken = true;
+    const persisted = { orders: { 'unknown:1': { matchedBodyIds: ['body-eeeeeeee'], maxExecuted: 0, reason: 'rectification failed: earlier', since: 1 } } };
+    const { api, positionState } = make({
+      sizeBodyTpAt: (body) => { if (sizingBroken) throw new Error('still broken'); return { sellQty: body.assetQty, holdbackQty: 0, fullQtyFallback: false }; },
+      loadLiveState: () => { positionState.celestialBodies = [bodyE()]; positionState.orphanGate = structuredClone(persisted); return true; },
+    }, { adapter: { getOpenOrders: async () => [ownOrphan()], cancelOrder: async () => ({ success: true }) } });
+    await api.restoreAll();
+    assert.deepEqual(Object.keys(positionState.orphanGate.orders), ['unknown:1'], 'the same sentinel, not dropped at load');
+    sizingBroken = false;
+    await ticks(api, RECTIFY_RETRY_BASE_TICKS);
+    assert.equal(positionState.orphanGate, undefined);
   });
 });
-

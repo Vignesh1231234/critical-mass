@@ -149,4 +149,4 @@ const planUntrackedSellRectification = ({
   return plan;
 };
 
-module.exports = { planUntrackedSellRectification, placedSizeOf };
+module.exports = { planUntrackedSellRectification, placedSizeOf, sameQuantity };

@@ -52,6 +52,8 @@ const createReconcileLoop = ({
   reconcilePendingPlacements, completeOwedCycleReset,
   // Re-check the orphan gate (orphan-gate.js) so an entry leaves once its order ends unfilled
   recheckOrphanGate = async () => {},
+  // Re-run an owed orphan-rectification pass (regime-startup-recovery.js), with backoff
+  retryOrphanRectification = async () => {},
   // State persistence (regime-state-persistence)
   saveLiveState,
 }) => {
@@ -550,6 +552,9 @@ const createReconcileLoop = ({
       await reconcilePendingPlacements();
       await recheckOrphanGate().catch((err) => {
         logger.warn(`⚠️ [${exchange}] Orphan gate re-check failed (will retry next reconcile): ${err.message}`, { error: err.message });
+      });
+      await retryOrphanRectification().catch((err) => {
+        logger.warn(`⚠️ [${exchange}] Orphaned-order rectification re-run failed (will retry): ${err.message}`, { error: err.message });
       });
       await completeOwedCycleReset().catch((err) => {
         logger.error(`❌ [${exchange}] Owed cycle reset failed (will retry next reconcile): ${err.message}`, { error: err.message });
