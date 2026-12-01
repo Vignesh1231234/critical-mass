@@ -250,6 +250,7 @@ const createBackup = async ({ includePriceCache = false, paths: pathOverrides } 
   const publishedPath = path.join(paths.backupsDir, filename);
   let published = false;
   try {
+    fs.chmodSync(zipPath, 0o600);
     fsyncFile(zipPath);
     fs.renameSync(zipPath, publishedPath);
     published = true;

@@ -61,13 +61,13 @@ const ensureLogFile = (exchange = 'coinbase', pair) => {
   }
 
   if (!fs.existsSync(logFile)) {
-    fs.writeFileSync(logFile, HEADERS.join('\t') + '\n');
+    fs.writeFileSync(logFile, HEADERS.join('\t') + '\n', { mode: 0o600 });
     return;
   }
 
   // Check if migration is needed (old schema missing Timestamp column)
-  const content = fs.readFileSync(logFile, 'utf8');
-  const lines = content.split('\n');
+  const original = fs.readFileSync(logFile);
+  const lines = original.toString('utf8').split('\n');
   const existingHeaders = lines[0].split('\t');
 
   if (existingHeaders[0] !== 'Timestamp' && existingHeaders[0] === 'Date') {
@@ -86,7 +86,13 @@ const ensureLogFile = (exchange = 'coinbase', pair) => {
     });
     // One-time backup of the original before the swap (never overwritten once present)
     const backupFile = `${logFile}.pre-timestamp-migration`;
-    if (!fs.existsSync(backupFile)) fs.copyFileSync(logFile, backupFile);
+    if (!fs.existsSync(backupFile)) {
+      try {
+        atomicWriteSync(backupFile, original, { exclusive: true });
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+    }
     atomicWriteSync(logFile, newLines.join('\n'));
   }
 };
@@ -135,7 +141,7 @@ const logTransaction = (type, details, state, exchange = 'coinbase', pair) => {
     formatNumber(state.totalRebates || 0, 4),
   ];
 
-  fs.appendFileSync(logFile, row.join('\t') + '\n');
+  fs.appendFileSync(logFile, row.join('\t') + '\n', { mode: 0o600 });
 };
 
 /**

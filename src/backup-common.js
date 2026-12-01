@@ -112,7 +112,12 @@ const resolvePaths = ({ dataDir = DATA_DIR, baseConfigFile } = {}) => ({
  * @param {string} [dir]
  */
 const ensureBackupsDir = (dir = BACKUPS_DIR) => {
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    if ((fs.statSync(dir).mode & 0o777) !== 0o700) fs.chmodSync(dir, 0o700);
+  } catch (error) {
+    if (!['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) throw error;
+  }
 };
 
 /**
