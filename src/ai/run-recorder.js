@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('crypto');
+const { scrubSecretText } = require('../ai-security');
 const { atomicWriteSync } = require('../durable-write');
 const { httpError, DEFAULT_TIMEOUT_MS } = require('./provider-store');
 
@@ -100,7 +101,8 @@ const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, maxRuns 
       body: JSON.stringify({ model: model || undefined, messages: [{ role: 'user', content: prompt }], stream: true }),
     });
     if (!response.ok) {
-      const body = (await response.text()).replace(/\s+/g, ' ').trim().slice(0, ERROR_BODY_CHARS);
+      const body = scrubSecretText(await response.text(), [provider.apiKey])
+        .replace(/\s+/g, ' ').trim().slice(0, ERROR_BODY_CHARS);
       throw new Error(`API error: HTTP ${response.status}${body ? ` — ${body}` : ''}`);
     }
 
@@ -151,7 +153,7 @@ const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, maxRuns 
     try {
       result = await requestCompletion(provider, model, prompt, entry.controller.signal);
     } catch (err) {
-      error = entry.reason || err.message;
+      error = entry.reason || scrubSecretText(err.message, [provider.apiKey]);
     } finally {
       clearTimeout(timer);
     }
@@ -217,7 +219,10 @@ const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, maxRuns 
       active.set(runId, entry);
       const timeoutMs = Number(timeout) || provider.timeout || DEFAULT_TIMEOUT_MS;
       entry.done = execute(runId, provider, effectiveModel, prompt, timeoutMs, entry)
-        .catch((err) => onRunFailed({ ...metadata, error: `Run could not be recorded: ${err.message}` }))
+        .catch((err) => onRunFailed({
+          ...metadata,
+          error: `Run could not be recorded: ${scrubSecretText(err.message, [provider.apiKey])}`,
+        }))
         .finally(() => active.delete(runId));
       // Owned by the process lifecycle, not the request: the caller's socket may
       // close long before the output and terminal metadata are durable.

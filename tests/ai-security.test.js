@@ -4,10 +4,20 @@ const http = require('http');
 
 const {
   MAX_RESPONSE_BYTES, REDACTED, createAllowlistedFetch, extractJsonObject,
-  redactSecrets, restoreRedactedValues, stripThinkBlocks, validateProvider,
+  redactSecrets, restoreRedactedValues, scrubSecretText, stripThinkBlocks, validateProvider,
 } = require('../src/ai-security');
 
 describe('AI provider response text', () => {
+  it('redacts literal keys and common tokens while preserving JSON diagnostics', () => {
+    const key = 'fixture.$[key]"suffix';
+    const text = JSON.stringify({ error: `Rejected ${key}, bEaReR\topaque-token, sk-example_123` });
+    const expected = '{"error":"Rejected [REDACTED], bEaReR\\t[REDACTED], [REDACTED]"}';
+    assert.equal(scrubSecretText(text, [key, 'fixture', '', null, 'foo']), expected);
+    assert.equal(scrubSecretText(expected, [key]), expected);
+    assert.equal(scrubSecretText('Bearer wrapped-token', []), 'Bearer [REDACTED]');
+    assert.equal(scrubSecretText('{"error":"rate limited"}', ['rat', '']), '{"error":"rate limited"}');
+  });
+
   it('removes complete blocks and retains intervening text and an unmatched tail', () => {
     const text = 'Before<think>{"one":1}</think>between<think>line\nbreak</think>after<think>unfinished';
     assert.equal(stripThinkBlocks(text), 'Beforebetweenafter<think>unfinished');

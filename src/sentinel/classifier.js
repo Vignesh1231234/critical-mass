@@ -11,7 +11,7 @@ const { readFile } = require('fs/promises');
 const path = require('path');
 const { createContextLogger } = require('../logger');
 const { SENTINEL_DEFAULTS } = require('../config-utils');
-const { createAllowlistedFetch, extractJsonObject, parseAllowedOrigins, stripThinkBlocks, validateProvider } = require('../ai-security');
+const { createAllowlistedFetch, extractJsonObject, parseAllowedOrigins, scrubSecretText, stripThinkBlocks, validateProvider } = require('../ai-security');
 const { DATA_DIR } = require('../paths');
 const { MAX_TITLE_LENGTH } = require('./feed-poller');
 
@@ -126,6 +126,7 @@ const classifyByAI = async (item, aiConfig, deadlineSignal) => {
   if (!hasAIQuota(maxPerHour)) return null;
 
   let timeout;
+  let apiKey;
   try {
     const controller = new AbortController();
     const signal = deadlineSignal ? AbortSignal.any([deadlineSignal, controller.signal]) : controller.signal;
@@ -139,6 +140,7 @@ const classifyByAI = async (item, aiConfig, deadlineSignal) => {
     const isEnabledApi = (provider) => provider?.enabled && provider.type === 'api';
     const activeProvider = isEnabledApi(configured) ? configured : Object.values(providers).find(isEnabledApi);
     if (!activeProvider) return null;
+    apiKey = activeProvider.apiKey;
     const allowedOrigins = parseAllowedOrigins();
     if (validateProvider(activeProvider, allowedOrigins)) return null;
     const fetchProvider = createAllowlistedFetch(allowedOrigins);
@@ -169,7 +171,7 @@ Return:
 }`;
 
     const headers = { 'Content-Type': 'application/json' };
-    if (activeProvider.apiKey) headers['Authorization'] = `Bearer ${activeProvider.apiKey}`;
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
     /** @type {RequestInit} */
     const requestOptions = {
@@ -217,9 +219,10 @@ Return:
     };
   } catch (err) {
     if (deadlineSignal?.aborted) return null;
-    classifierLogger.warn(`⚠️ Sentinel AI classification failed: ${err.message}`, {
+    const error = scrubSecretText(err.message, [apiKey]);
+    classifierLogger.warn(`⚠️ Sentinel AI classification failed: ${error}`, {
       action: 'classify',
-      error: err.message,
+      error,
     });
     return null;
   } finally {

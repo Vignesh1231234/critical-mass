@@ -359,6 +359,44 @@ describe('owned AI provider and run routes', () => {
     assert.equal((await api('/api/runs')).json.total, 0);
   });
 
+  it('redacts upstream credentials before truncating, recording, logging and serving failed runs', async (t) => {
+    const apiKey = 'fixture-provider-key-' + 'x'.repeat(80);
+    const prefix = 'x'.repeat(240);
+    providerBehavior['/v1/chat/completions'] = (req, res) => {
+      res.writeHead(401).end(JSON.stringify({
+        error: `Authorization: Bearer opaque-gateway-token ${prefix} ${req.headers.authorization.slice(7)}`,
+      }));
+    };
+    const warn = t.mock.method(console, 'warn', () => {});
+    await api('/api/providers', { method: 'POST', body: apiProvider({ apiKey }) });
+
+    const { runId } = (await api('/api/runs', { method: 'POST', body: { providerId: 'fixture', prompt: 'p' } })).json;
+    await waitFor(async () => (await api(`/api/runs/${runId}`)).json.endTime, 'redacted failed run');
+    const expected = `API error: HTTP 401 — {"error":"Authorization: Bearer [REDACTED] ${prefix} [REDACTED]"}`;
+    const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'runs', runId, 'metadata.json'), 'utf8'));
+    assert.equal(stored.error, expected);
+    assert.equal((await api(`/api/runs/${runId}`)).json.error, expected);
+    assert.equal((await api('/api/runs')).json.runs.find((run) => run.id === runId).error, expected);
+    const log = warn.mock.calls.map(({ arguments: [message] }) => message).find((message) => message.includes('AI run failed'));
+    assert.ok(log, 'a failed run was logged');
+    assert.ok(log.includes(expected));
+    assert.ok(log.includes(JSON.stringify({ error: expected }).slice(1, -1)));
+    assert.ok(!log.includes(apiKey) && !log.includes('opaque-gateway-token'));
+  });
+
+  it('redacts caught provider errors in runs, connectivity tests and model refreshes', async () => {
+    const apiKey = 'fixture-provider-key';
+    providerFetch = async () => { throw new Error(`Rejected ${apiKey} and Bearer opaque-gateway-token`); };
+    await api('/api/providers', { method: 'POST', body: apiProvider({ apiKey }) });
+    const expected = 'Rejected [REDACTED] and Bearer [REDACTED]';
+
+    const { runId } = (await api('/api/runs', { method: 'POST', body: { providerId: 'fixture', prompt: 'p' } })).json;
+    await waitFor(async () => (await api(`/api/runs/${runId}`)).json.endTime, 'redacted request failure');
+    assert.equal((await api(`/api/runs/${runId}`)).json.error, expected);
+    assert.equal((await api('/api/providers/fixture/test', { method: 'POST' })).json.error, expected);
+    assert.equal((await api('/api/providers/fixture/refresh-models', { method: 'POST' })).json.error, `Model refresh failed: ${expected}`);
+  });
+
   it('prunes the oldest inactive run when a new run starts', async () => {
     const parallelApi = (route, options = {}) => api('/parallel' + route, options);
     providerBehavior['/v1/chat/completions'] = (req, res, body) => {

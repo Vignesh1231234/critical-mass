@@ -164,6 +164,35 @@ describe('createVisionClient.analyzeScreenshot', () => {
     assert.equal(result.error, `AI provider returned 429: ${'x'.repeat(200)}`);
   });
 
+  it('scrubs an upstream error body before applying the 502 preview limit', async () => {
+    const logger = makeLogger();
+    const args = baseArgs(logger);
+    args.provider.apiKey = 'provider-key-' + 'x'.repeat(80);
+    const prefix = 'x'.repeat(126);
+    const { client } = makeClient({
+      fetchImpl: () => Response.json({ error: `Bearer opaque-token ${prefix} ${args.provider.apiKey}` }, { status: 503 }),
+    });
+    assert.deepEqual(await client.analyzeScreenshot(args), {
+      ok: false,
+      status: 502,
+      error: `AI provider returned 503: {"error":"Bearer [REDACTED] ${prefix} [REDACTED]"}`,
+    });
+    assert.ok(!JSON.stringify(logger.calls).includes(args.provider.apiKey));
+    assert.ok(!JSON.stringify(logger.calls).includes('opaque-token'));
+  });
+
+  it('scrubs caught request errors in both the response and log', async () => {
+    const logger = makeLogger();
+    const args = baseArgs(logger);
+    const { client } = makeClient({
+      fetchImpl: () => { throw new Error(`upstream rejected ${args.provider.apiKey} and Bearer opaque-token`); },
+    });
+    const error = 'upstream rejected [REDACTED] and Bearer [REDACTED]';
+    assert.deepEqual(await client.analyzeScreenshot(args), { ok: false, status: 502, error: `AI request failed: ${error}` });
+    assert.ok(logger.calls.error[0][0].endsWith(error));
+    assert.equal(logger.calls.error[0][1].error, error);
+  });
+
   it('hides SSRF-blocked redirect details behind a generic 502', async () => {
     const { client } = makeClient({
       fetchImpl: () => Response.redirect('https://unlisted.example/v1/chat/completions', 307),
@@ -181,12 +210,16 @@ describe('createVisionClient.analyzeScreenshot', () => {
   });
 
   it('returns 422 with a truncated raw reply when the model output is unparseable', async () => {
-    const { client } = makeClient({ fetchImpl: () => okResponse('nothing useful '.repeat(100)) });
-    const result = await client.analyzeScreenshot(baseArgs(makeLogger()));
+    const args = baseArgs(makeLogger());
+    const { client } = makeClient({
+      fetchImpl: () => okResponse(`Rejected ${args.provider.apiKey} and Bearer opaque-token ${'nothing useful '.repeat(100)}`),
+    });
+    const result = await client.analyzeScreenshot(args);
     assert.equal(result.ok, false);
     assert.equal(result.status, 422);
     assert.equal(result.error, 'AI returned unparseable response');
     assert.equal(result.raw.length, 500);
+    assert.ok(result.raw.startsWith('Rejected [REDACTED] and Bearer [REDACTED] nothing useful'));
   });
 
   it('treats a missing message content as an unparseable empty reply', async () => {
