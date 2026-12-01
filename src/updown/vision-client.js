@@ -8,7 +8,7 @@
  * dependency: the route validates the HTTP request and shapes the response.
  */
 
-const { AiEndpointError, createAllowlistedFetch, extractJsonObject, stripThinkBlocks, validateProvider } = require('../ai-security');
+const { AiEndpointError, createAllowlistedFetch, extractJsonObject, scrubSecretText, stripThinkBlocks, validateProvider } = require('../ai-security');
 const { parseFiniteNumber } = require('../shared-utils');
 
 const ALLOWED_EXTRACTED_KEYS = new Set([
@@ -225,7 +225,7 @@ const createVisionClient = ({ fetchImpl, allowedOrigins }) => {
       });
 
       if (!response.ok) {
-        const errBody = await response.text().catch(() => '');
+        const errBody = scrubSecretText(await response.text().catch(() => ''), [provider.apiKey]);
         logger.error(`❌ 🤖 UpDown screenshot AI error: ${response.status}`, {
           action: 'screenshot',
           provider: providerId,
@@ -240,17 +240,18 @@ const createVisionClient = ({ fetchImpl, allowedOrigins }) => {
       aiResponse = typeof content === 'string' ? content : '';
     } catch (err) {
       const isSsrfBlock = err instanceof AiEndpointError;
-      logger.error(`❌ 🤖 UpDown screenshot AI failed: ${err.message}`, {
+      const error = scrubSecretText(err.message, [provider.apiKey]);
+      logger.error(`❌ 🤖 UpDown screenshot AI failed: ${error}`, {
         action: 'screenshot',
         provider: providerId,
         model,
         ssrfBlocked: isSsrfBlock,
-        error: err.message,
+        error,
       });
       if (isSsrfBlock) {
         return { ok: false, status: 502, error: 'AI provider endpoint is misconfigured. Contact the administrator.' };
       }
-      return { ok: false, status: 502, error: `AI request failed: ${err.message}` };
+      return { ok: false, status: 502, error: `AI request failed: ${error}` };
     } finally {
       clearTimeout(timeout);
     }
@@ -263,9 +264,9 @@ const createVisionClient = ({ fetchImpl, allowedOrigins }) => {
         action: 'screenshot',
         provider: providerId,
         model,
-        error: err.message,
+        error: scrubSecretText(err.message, [provider.apiKey]),
       });
-      return { ok: false, status: 422, error: 'AI returned unparseable response', raw: aiResponse.slice(0, 500) };
+      return { ok: false, status: 422, error: 'AI returned unparseable response', raw: scrubSecretText(aiResponse, [provider.apiKey]).slice(0, 500) };
     }
 
     applyExpiry(extracted);

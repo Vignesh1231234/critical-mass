@@ -1,0 +1,1 @@
+- Backup restore now preserves the UpDown price source and custom arbitrage monitor settings.

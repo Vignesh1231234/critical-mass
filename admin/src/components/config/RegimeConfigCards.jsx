@@ -307,6 +307,50 @@ export function TpAutoManagementCard({ regimeConfig, defaults, handleRegimeChang
   )
 }
 
+export function SizeAutoManagementCard({ regimeConfig, defaults, quoteCurrency, handleRegimeChange }) {
+  const fv = (key) => fieldValue(regimeConfig, defaults, key)
+  const enabled = Boolean(fv('sizeAutoManaged'))
+  const autoCycleBuys = Boolean(fv('sizeAutoCycleBuys'))
+
+  return (
+    <SectionCard title="Size Auto-Management" className="lg:col-span-2">
+      <ToggleSwitch
+        label="Enable Size Auto-Management"
+        hint="Adjust base order size and the deployment cap using completed cycles and fund equity"
+        checked={enabled}
+        onChange={(v) => handleRegimeChange('sizeAutoManaged', v)}
+      />
+      {enabled && (
+        <>
+          <div className="mt-3 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+            <FormInput label="Evaluation Cycles" hint="Re-evaluate sizing after this many completed cycles" value={fv('sizeEvaluationCycles')} onChange={(v) => handleRegimeChange('sizeEvaluationCycles', v)} type="number" />
+            <FormInput label="Eval Max Hours" hint="Elapsed hours that trigger re-evaluation on the next completed cycle" value={fv('sizeEvaluationMaxHours')} onChange={(v) => handleRegimeChange('sizeEvaluationMaxHours', v)} type="number" />
+            <FormInput label="Min Sample Size" hint="Minimum completed cycles before adjusting size" value={fv('sizeMinSampleSize')} onChange={(v) => handleRegimeChange('sizeMinSampleSize', v)} type="number" />
+            <FormInput label="Target Utilization" hint="Fraction of fund equity to deploy (0.90 = 90%)" value={fv('sizeTargetUtilization')} onChange={(v) => handleRegimeChange('sizeTargetUtilization', v)} type="number" />
+            <FormInput label="Max Change %" hint="Maximum percentage change to base size and deployment cap per adjustment" value={fv('sizeMaxChangePercent')} onChange={(v) => handleRegimeChange('sizeMaxChangePercent', v)} type="number" />
+            <FormInput label={`Min Base Size (${quoteCurrency})`} hint="Lower bound for the target base order size" value={fv('sizeAbsoluteMinBase')} onChange={(v) => handleRegimeChange('sizeAbsoluteMinBase', v)} type="number" />
+            <FormInput label={`Max Base Size (${quoteCurrency})`} hint="Upper bound for the target base order size" value={fv('sizeAbsoluteMaxBase')} onChange={(v) => handleRegimeChange('sizeAbsoluteMaxBase', v)} type="number" />
+          </div>
+          <div className="mt-3">
+            <ToggleSwitch
+              label="Auto-Adjust Max Cycle Buys"
+              hint="Adjust the per-cycle buy limit using past cycle activity"
+              checked={autoCycleBuys}
+              onChange={(v) => handleRegimeChange('sizeAutoCycleBuys', v)}
+            />
+            {autoCycleBuys && (
+              <div className="mt-2 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                <FormInput label="Min Auto Cycle Buys" hint="Lowest allowed setting for the per-cycle buy limit" value={fv('sizeMinCycleBuys')} onChange={(v) => handleRegimeChange('sizeMinCycleBuys', v)} type="number" />
+                <FormInput label="Max Auto Cycle Buys" hint="Highest allowed setting for the per-cycle buy limit" value={fv('sizeMaxCycleBuys')} onChange={(v) => handleRegimeChange('sizeMaxCycleBuys', v)} type="number" />
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </SectionCard>
+  )
+}
+
 export function RiskCapsCard({ regimeConfig, baseCurrency, quoteCurrency, defaults, handleRegimeChange }) {
   const fv = (key) => fieldValue(regimeConfig, defaults, key)
   return (

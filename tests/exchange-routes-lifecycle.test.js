@@ -256,13 +256,43 @@ describe('fund lifecycle routes', () => {
 
       const res = await invoke(app, 'POST /api/:exchange/funds', {
         params: { exchange: 'coinbase' },
-        body: { pair: 'SOL-USDC', totalAllocation: 5000 },
+        body: { pair: 'SOL-USDC', totalAllocation: 100 },
       });
 
       assert.equal(res.statusCode, 200, JSON.stringify(res.body));
-      assert.equal(res.body.config.totalAllocation, 5000);
-      assert.equal(res.body.config.regime.depositedCapital, 5000, 'totalAllocation must seed regime.depositedCapital');
-      assert.equal(res.body.config.regime.maxUsdcDeployed, 5000, 'totalAllocation must seed regime.maxUsdcDeployed');
+      assert.equal(res.body.config.totalAllocation, 100);
+      assert.equal(res.body.config.regime.depositedCapital, 100, 'totalAllocation must seed regime.depositedCapital');
+      assert.equal(res.body.config.regime.maxUsdcDeployed, 100, 'totalAllocation must seed regime.maxUsdcDeployed');
+    });
+
+    for (const totalAllocation of [Infinity, -10, 50, '1000', null]) {
+      it(`rejects totalAllocation ${typeof totalAllocation} ${totalAllocation} without writing config`, async () => {
+        mock.method(adapters, 'getAdapter', () => ({ hasValidKeys: () => false }));
+        const { app, fsMocks } = setup();
+
+        const res = await invoke(app, 'POST /api/:exchange/funds', {
+          params: { exchange: 'coinbase' },
+          body: { pair: 'SOL-USDC', totalAllocation },
+        });
+
+        assert.equal(res.statusCode, 400, JSON.stringify(res.body));
+        assert.match(res.body.error, /totalAllocation/);
+        assert.equal(fsMocks.user(), null);
+      });
+    }
+
+    it('keeps explicit regime caps when an allocation is supplied', async () => {
+      mock.method(adapters, 'getAdapter', () => ({ hasValidKeys: () => false }));
+      const { app } = setup();
+
+      const res = await invoke(app, 'POST /api/:exchange/funds', {
+        params: { exchange: 'coinbase' },
+        body: { pair: 'SOL-USDC', totalAllocation: 100, regime: { depositedCapital: 0, maxUsdcDeployed: 250 } },
+      });
+
+      assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+      assert.equal(res.body.config.regime.depositedCapital, 0);
+      assert.equal(res.body.config.regime.maxUsdcDeployed, 250);
     });
 
     // Parity regression for #452: a supplied regime seed used to be spread into
@@ -293,7 +323,7 @@ describe('fund lifecycle routes', () => {
 
         const res = await invoke(app, 'POST /api/:exchange/funds', {
           params: { exchange: 'coinbase' },
-          body: { pair: 'SOL-USDC', regime: bad },
+          body: { pair: 'SOL-USDC', totalAllocation: 100, regime: bad },
         });
 
         assert.equal(res.statusCode, 400, JSON.stringify(res.body));

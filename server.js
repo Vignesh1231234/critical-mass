@@ -52,6 +52,7 @@ const { createIPCClient } = require('./src/ipc/ipc-client');
 const { forwardIPCEvent } = require('./src/ipc/realtime-proxy');
 const { createRealtimeBus } = require('./src/realtime-bus');
 const { performBackup } = require('./src/backup-coordinator');
+const { createGatewayWriters } = require('./src/gateway-writers');
 const { drainPendingWrites, trackPendingWrite } = require('./src/pending-writes');
 const { maintenanceGuard, isMaintenanceActive } = require('./src/restore-maintenance');
 const { createUpDownService } = require('./src/updown/updown-service');
@@ -167,19 +168,20 @@ const gatewayShutdown = createGatewayShutdown({
   // (e.g. a full disk) still lets the others persist and stop; any failure is
   // rethrown so the shutdown reports it.
   stopProducers: () => {
-    // A restore owns UpDown and Sentinel from its stop through its reload, and
+    // A restore owns its writers from their stop through their reload, and
     // keeps them stopped after an incomplete rollback. stop() always persists,
     // so stopping them inside that window would write pre-restore memory over
     // the restored files. A service still running under maintenance (a
-    // fund-state snapshot leaves both up) is not owned and must persist.
-    const ownedByMaintenance = (service) => isMaintenanceActive() && !service.getStatus().running;
+    // fund-state snapshot leaves them up) is not owned and must persist.
+    const ownedByMaintenance = (isRunning) => isMaintenanceActive() && !isRunning();
     const failures = [];
     for (const [name, stop] of [
       ...[['UpDown', updownService], ['Sentinel', sentinelService], ['Arbitrage', arbitrageService]]
-        .filter(([, service]) => !ownedByMaintenance(service))
+        .filter(([, service]) => !ownedByMaintenance(() => service.getStatus().running))
         .map(([serviceName, service]) => [serviceName, () => service.stop()]),
-      ['UpDown paper book', () => upDipPaper.stop()],
-      ['UpDown shadow book', () => upDipShadow.stop()],
+      ...[{ name: 'UpDown paper book', book: upDipPaper }, { name: 'UpDown shadow book', book: upDipShadow }]
+        .filter(({ book }) => !ownedByMaintenance(() => book.isRunning()))
+        .map(({ name, book }) => [name, () => book.stop()]),
       ['Up dip candles', () => upDipCandles.stop()],
       ['Crypto.com candles', () => cryptocomCandles.stop()],
       ['BTC feed', () => btcFeedService.stop()],
@@ -260,17 +262,7 @@ const runBackup = (kind, create, { stopGatewayWriters = true } = {}) => performB
   configuredExchanges: getConfiguredExchanges().filter((name) => exchangeIPCMap[name]),
   drainPendingWrites: stopGatewayWriters ? drainPendingWrites
     : (timeoutMs) => drainPendingWrites(timeoutMs, (entry) => entry.label !== SCORECARD_JOURNAL_WRITE_LABEL),
-  gatewayWriters: stopGatewayWriters ? [...[['UpDown', updownService], ['Sentinel', sentinelService], ['Arbitrage', arbitrageService]].map(([name, service]) => {
-    const wasRunning = service.getStatus().running;
-    return {
-      name,
-      stop: () => name === 'Arbitrage' ? service.stop({ preserveAlerts: true }) : service.stop(),
-      resume: () => wasRunning ? service.start() : undefined,
-    };
-  }), ...[{ name: 'UpDown paper book', book: upDipPaper }, { name: 'UpDown shadow book', book: upDipShadow }].map(({ name, book }) => {
-    const wasRunning = book.isRunning();
-    return { name, stop: () => book.stop(), resume: () => wasRunning ? book.start() : undefined };
-  }), { name: 'BTC index history', stop: () => btcFeedService.pauseHistory(), resume: () => btcFeedService.resumeHistory() }, { name: 'BTC second recorder', stop: () => btcFeedService.pauseSeconds(), resume: () => btcFeedService.resumeSeconds() }] : [],
+  gatewayWriters: stopGatewayWriters ? createGatewayWriters(gatewayServices, { reloadOnResume: false }) : [],
   logger: createContextLogger({ module: 'backup-coordinator' }),
 });
 
@@ -501,12 +493,17 @@ const arbitrageService = createArbitrageService(io, { readJSON, writeJSON, DATA_
 
 // ============ Route Modules ============
 
+const gatewayServices = { updownService, sentinelService, arbitrageService, upDipPaper, upDipShadow, btcFeedService };
 const sharedDeps = { trackBackgroundWork: gatewayShutdown.track, io, parseTSV, calculateCostBasis, getNextTradeInfo, readJSON, writeJSON, DATA_DIR, notifier, exchangeIPCMap, rescheduleBackupTimer };
 
 require('./src/routes/sentinel-routes')(routes, { ...sharedDeps, sentinelService, getSentinelConfig, updateSentinelConfig });
 require('./src/routes/arbitrage-routes')(routes, { arbitrageService, getArbitrageConfig, updateArbitrageConfig });
 require('./src/routes/ai-routes')(routes, sharedDeps);
-require('./src/routes/settings-routes')(routes, { ...sharedDeps, updownService, sentinelService, arbitrageService, upDipPaper, upDipShadow, btcFeedService, candleCache, runBackup, getBackupSchedulerStatus: () => backupScheduler.getStatus() });
+require('./src/routes/settings-routes')(routes, {
+  ...sharedDeps, candleCache, runBackup,
+  getGatewayWriters: () => createGatewayWriters(gatewayServices, { reloadOnResume: true }),
+  getBackupSchedulerStatus: () => backupScheduler.getStatus(),
+});
 require('./src/routes/candle-routes')(routes, { candleCache });
 require('./src/routes/btc-feed-routes')(routes, { btcFeedService });
 require('./src/routes/updown-routes')(routes, { ...sharedDeps, updownService, upDipPaper, upDipShadow, upDipHeld, appQuotes, upDipCandles });

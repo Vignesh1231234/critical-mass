@@ -37,6 +37,22 @@ describe('Sentinel AI reply parsing', () => {
     assert.equal(await classifyReply({ text: '{"severity":"critical"}' }), null);
   });
 
+  it('redacts provider credentials from classification warnings', async () => {
+    const apiKey = 'fixture-sentinel-key';
+    const warnings = [];
+    const { classifier, setProviders } = loadClassifier({
+      fetch: async () => { throw new Error(`Rejected ${apiKey} and Bearer opaque-token`); },
+      warn: (message, context) => warnings.push({ message, context }),
+    });
+    setProviders({ test: { enabled: true, type: 'api', endpoint: 'https://provider.example', apiKey } });
+    const item = { title: 'Trading halt', description: 'Trading paused', source: 'test' };
+    assert.equal(await classifier.classifyByAI(item, { enabled: true, maxPerHour: 10 }), null);
+    assert.equal(warnings.length, 1);
+    const expected = 'Rejected [REDACTED] and Bearer [REDACTED]';
+    assert.ok(warnings[0].message.endsWith(expected));
+    assert.equal(warnings[0].context.error, expected);
+  });
+
   for (const token of ['<think>', '{']) {
     it(`quickly rejects 1 MiB of unmatched ${token}`, async () => {
       const content = token.repeat(Math.ceil(1024 ** 2 / token.length)).slice(0, 1024 ** 2);

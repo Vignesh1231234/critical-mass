@@ -74,6 +74,12 @@ describe('RegimeDashboard progressive paint', () => {
     return gates
   }
 
+  it('hides the size optimizer panel when the engine reports it disabled', async () => {
+    fixture.status.sizeOptimizer.enabled = false
+    await renderDashboard()
+    expect(screen.queryByRole('heading', { name: 'Size Auto-Management' })).toBeNull()
+  })
+
   it('paints status and config before fills, chart history and presets resolve', async () => {
     const gates = deferredFetch(['fills/cycles', 'chart-data', 'presets'])
     render(<RegimeDashboard exchange="coinbase" pair="BTC-USDC" />)
