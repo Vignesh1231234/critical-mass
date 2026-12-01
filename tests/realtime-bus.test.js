@@ -164,6 +164,7 @@ describe('compact regime state notifications', () => {
     const client = await connect(t, host, { scoped: true });
     const fund = { exchange: 'gemini', pair: 'BTCUSD' };
     const uncachedFund = { exchange: 'gemini', pair: 'ETHUSD' };
+    const dryRunFund = { exchange: 'gemini', pair: 'SOLUSD' };
     bus.emit('regime:status', {
       ...fund, status: { isRunning: true, isDryRun: true, lifecycle: { lifecycle: 'draining' } },
     });
@@ -173,6 +174,7 @@ describe('compact regime state notifications', () => {
     bus.emit('regime:closed', fund);
     bus.emit('regime:reopened', fund);
     bus.emit('regime:reopened', uncachedFund);
+    bus.emit('regime:reopened', { ...dryRunFund, isDryRun: true });
     bus.emit('regime:closed', { exchange: fund.exchange });
     bus.emit('regime:status', { ...fund, status: { isRunning: false, isDryRun: true } });
     await roundTrip(client);
@@ -182,8 +184,9 @@ describe('compact regime state notifications', () => {
       { ...fund, isRunning: false, isDryRun: true, lifecycle: 'closed' },
       { ...fund, isRunning: false, isDryRun: true, lifecycle: 'active' },
       { ...uncachedFund, isRunning: false, isDryRun: false, lifecycle: 'active' },
+      { ...dryRunFund, isRunning: false, isDryRun: true, lifecycle: 'active' },
     ]);
-    assert.deepEqual(events(client, 'regime:changed'), [fund, fund, uncachedFund]);
+    assert.deepEqual(events(client, 'regime:changed'), [fund, fund, uncachedFund, dryRunFund]);
     assert.deepEqual(events(client, 'regime:status'), []);
   });
 

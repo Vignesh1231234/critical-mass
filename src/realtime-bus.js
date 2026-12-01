@@ -407,14 +407,15 @@ const createRealtimeBus = ({
         announceRegimeState(payload);
         announceRegimeData(payload);
       } else if (event === 'regime:closed' || event === 'regime:reopened') {
-        const data = /** @type {{exchange?: unknown, pair?: unknown} | null} */ (payload);
+        const data = /** @type {{exchange?: unknown, pair?: unknown, isDryRun?: unknown} | null} */ (payload);
         if (typeof data?.exchange === 'string' && typeof data?.pair === 'string') {
           const { exchange, pair } = data;
+          const cached = lastRegimeState.get(`${exchange}::${pair}`);
           announceState({
             exchange,
             pair,
             isRunning: false,
-            isDryRun: lastRegimeState.get(`${exchange}::${pair}`)?.isDryRun ?? false,
+            isDryRun: typeof data.isDryRun === 'boolean' ? data.isDryRun : (cached?.isDryRun ?? false),
             lifecycle: event === 'regime:closed' ? 'closed' : 'active',
           }, true);
           announceRegimeChanged(exchange, pair);

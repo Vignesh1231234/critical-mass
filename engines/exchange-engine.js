@@ -199,7 +199,7 @@ const createEngineCallbacks = (exchange, pair) => ({
     removeChartDataBuffer(exchange, pair);
     stopMarketDataService(exchange, pair);
     saveRegimeRunningFlag(exchange, pair, false);
-    ioProxy.emit('regime:closed', { exchange, pair });
+    ioProxy.emit('regime:closed', { exchange, pair, isDryRun: engine.isDryRun });
   },
 });
 
