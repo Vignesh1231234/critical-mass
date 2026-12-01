@@ -470,13 +470,15 @@ const createBuyBooking = ({
 
     // Find merge target among existing celestial bodies. A body a gated
     // orphan may be selling is never one: the merge cancels its TP and the
-    // gate forbids the re-place.
-    const bodies = (positionState.celestialBodies || []).filter(b => !orphanGate.blocks(b.id));
+    // gate forbids the re-place. Gated bodies still count against the cap.
+    const allBodies = positionState.celestialBodies || [];
+    const bodies = allBodies.filter(b => !orphanGate.blocks(b.id));
     const mergeTarget = celestialHierarchy.findMergeTarget(
       bodies, newBuy, {
         maxUsdcDeployed: config.maxUsdcDeployed,
         candidateTpPrice,
         maxBodies: config.maxCelestialBodies || 10,
+        bodyCount: allBodies.length,
         pendingOrderCount: getOrderExecutor().getPendingCounts().total,
         maxOpenOrders: config.maxOpenOrders,
         proximityScale: config.mergeProximityScale ?? 1.0
