@@ -126,10 +126,10 @@ const migrateState = (state) => {
  */
 const loadState = (config = null, exchange = 'coinbase', pair) => {
   if (!config) {
-    config = loadRawConfig();
-    if (config.exchanges && config.exchanges[exchange]) {
-      config = { ...config.global, ...config.exchanges[exchange] };
-    }
+    const raw = loadRawConfig();
+    config = /** @type {ExchangeConfig} */ (raw.exchanges?.[exchange]
+      ? { ...raw.global, ...raw.exchanges[exchange] }
+      : raw);
   }
 
   const state = fundStateStorage.loadState(config, exchange, pair, { createInitialState, migrateState });

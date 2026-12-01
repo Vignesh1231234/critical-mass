@@ -16,6 +16,8 @@ const path = require('node:path');
 
 const fundPaths = require('../src/fund-paths');
 const migration = require('../src/migration');
+const paths = require('../src/paths');
+const { getDefaultPair, invalidateConfigCache } = require('../src/config-utils');
 
 const PATH_HELPERS = [
   'getExchangeDataDir',
@@ -81,6 +83,37 @@ describe('fund-paths getExchangeDataDir seam (issue #1973)', () => {
     ));
     assert.equal(inside, staging);
     assert.equal(fundPaths.resolveFundDataDir('coinbase', 'BTC-USDC'), path.join(root, 'coinbase', 'BTC-USDC'));
+  });
+
+  it('shares the configured default and last-good cache between path and config readers', (t) => {
+    const root = makeRoot(t);
+    const previousDataDir = paths.DATA_DIR;
+    paths.DATA_DIR = root;
+    t.after(() => {
+      paths.DATA_DIR = previousDataDir;
+      invalidateConfigCache();
+    });
+    t.mock.method(fundPaths, 'getExchangeDataDir', (exchange) => path.join(root, exchange));
+
+    const configFile = path.join(root, 'config.json');
+    fs.writeFileSync(configFile, JSON.stringify({
+      exchanges: {
+        coinbase: {
+          pairs: { 'SOL-USDC': {}, 'ETH-USDC': {} },
+          deletedPairs: ['SOL-USDC'],
+        },
+      },
+    }));
+    const expected = path.join(root, 'coinbase', 'ETH-USDC');
+    invalidateConfigCache();
+    assert.equal(getDefaultPair('coinbase'), 'ETH-USDC');
+    assert.equal(fundPaths.resolveFundDataDir('coinbase'), expected);
+    assert.equal(fs.existsSync(expected), false);
+
+    fs.writeFileSync(configFile, '{');
+    fs.utimesSync(configFile, new Date(), new Date(Date.now() + 2000));
+    assert.equal(fundPaths.getFundDataDir('coinbase'), expected);
+    assert.equal(fs.existsSync(expected), true);
   });
 
   it('getExchangeKeysPath is the exchange keys file under the data root', () => {

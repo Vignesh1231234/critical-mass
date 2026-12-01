@@ -2,12 +2,6 @@
 /**
  * Configuration archive snapshot (issue #430)
  *
- * Split out of config-utils.js (issue #727) so that file stops mixing file
- * IO/mtime cache, fund topology, per-domain getters/setters, and regime
- * value rules with this archive-only concern. config-utils.js re-exports
- * every name below for backward compatibility with existing callers
- * (backup-service.js, tests/backup-config-portability.test.js).
- *
  * data/config.json holds only the DIFF against the machine-local base
  * config.json (or, on a fresh clone, the shipped config.example.json). An
  * archive of the data directory alone therefore carries no fund identity at
@@ -36,7 +30,7 @@ const {
   deepMerge,
   DELETED_PAIRS_KEY,
   PAIR_RE,
-} = require('./config-utils');
+} = require('./config-schema');
 
 /**
  * Snapshot SHAPE version. Bump only for a breaking shape change — a field

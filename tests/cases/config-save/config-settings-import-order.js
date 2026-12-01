@@ -6,7 +6,7 @@ const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 
 // Fresh processes catch partial CommonJS initialization that a warm require cache
-// hides. Exercise both existing back-edges and direct domain-module imports.
+// hides. Check that the pure consumers never pull in the disk-backed facade.
 it('keeps facade, validator and snapshot contracts intact in either import order (#1719)', () => {
   const orders = [
     ['config-utils', 'config-validator', 'config-snapshot'],
@@ -19,7 +19,15 @@ it('keeps facade, validator and snapshot contracts intact in either import order
       const assert = require('node:assert/strict');
       const warnings = [];
       process.on('warning', warning => warnings.push(warning.message));
-      for (const name of JSON.parse(process.argv[1])) require('./src/' + name);
+      const order = JSON.parse(process.argv[1]);
+      for (const [index, name] of order.entries()) {
+        require('./src/' + name);
+        if (!order.slice(0, index + 1).includes('config-utils')) {
+          for (const diskModule of ['config-utils', 'config-reader', 'logger', 'fund-paths']) {
+            assert.equal(require.cache[require.resolve('./src/' + diskModule)], undefined, diskModule);
+          }
+        }
+      }
       const facade = require('./src/config-utils');
       const validator = require('./src/config-validator');
       const snapshot = require('./src/config-snapshot');
@@ -31,10 +39,11 @@ it('keeps facade, validator and snapshot contracts intact in either import order
       for (const name of ['getNotificationConfig', 'updateNotificationConfig', 'getAggressivenessPresets', 'updateAggressivenessPresets', 'getBackupConfig', 'updateBackupConfig', 'getSentinelConfig', 'updateSentinelConfig']) {
         assert.equal(typeof facade[name], 'function', name);
       }
-      assert.deepEqual(facade.validateRegimeConfig(facade.DEFAULT_AGGRESSIVENESS_PRESETS.moderate), validator.validateRegimeConfig(facade.DEFAULT_AGGRESSIVENESS_PRESETS.moderate));
-      const config = { exchanges: {}, global: {} };
-      assert.deepEqual(facade.buildConfigSnapshot(config), snapshot.buildConfigSnapshot(config));
-      assert.equal(facade.CONFIG_SNAPSHOT_VERSION, snapshot.CONFIG_SNAPSHOT_VERSION);
+      const schema = require('./src/config-schema');
+      assert.equal(facade.REGIME_DEFAULTS, schema.REGIME_DEFAULTS);
+      assert.equal(facade.normalizeExchangeBlock, schema.normalizeExchangeBlock);
+      assert.equal(validator.validateRegimeConfig(facade.DEFAULT_AGGRESSIVENESS_PRESETS.moderate).valid, true);
+      assert.equal(snapshot.buildConfigSnapshot({ exchanges: {}, global: {} }).version, snapshot.CONFIG_SNAPSHOT_VERSION);
       setImmediate(() => assert.deepEqual(warnings, []));
     `, JSON.stringify(order)], { cwd: path.join(TEST_DIR, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     assert.equal(output, '', order.join(' -> '));

@@ -4,7 +4,7 @@
  * config-utils re-exports the existing public constants for compatibility.
  */
 
-const MERGE_PROXIMITY_BOUNDS = { min: 0.25, max: 3.0, default: 1.0 };
+const { MERGE_PROXIMITY_BOUNDS } = require('./config-schema');
 
 /**
  * Default aggressiveness preset definitions
