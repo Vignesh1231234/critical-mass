@@ -1,0 +1,1 @@
+- Failed manual take-profit replacements restore the prior override and persist the cleared order state.
