@@ -120,4 +120,20 @@ describe('planUntrackedSellRectification', () => {
     assert.deepEqual(result.adopt, []);
     assert.deepEqual(result.cancel, []);
   });
+
+  it('P1#4: ownership is decided across all candidate bodies first — when the price-matched owner is reserved, nothing is adopted onto another body', () => {
+    const result = plan([sell('o1', { price: 101 })], [body('reserved-x'), body('free-y')], {
+      plannedTpPrice: (b) => (b.id === 'reserved-x' ? 101 : 105),
+      isAdoptionBlocked: (b) => b.id === 'reserved-x',
+    });
+    assert.deepEqual(result.adopt, [], 'never adopted onto free-y');
+    assert.deepEqual(result.cancel.map(c => [c.order.orderId, c.matchedBodies.map(b => b.id)]), [['o1', ['reserved-x', 'free-y']]]);
+  });
+
+  it('P1#4: a sole size match that is ineligible is cancelled, not re-routed', () => {
+    const result = plan([sell('o1')], [body('held-x')], { isAdoptionBlocked: () => true });
+    assert.deepEqual(result.adopt, []);
+    assert.deepEqual(ids(result.cancel), ['o1']);
+  });
 });
+

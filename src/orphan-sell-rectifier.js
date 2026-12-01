@@ -16,7 +16,7 @@
  *   2. Engine tag, no adopting body → CANCEL. Startup then places the right
  *      TP for any body still without one. Each cancel carries the bodies the
  *      order's size matched (ambiguity, or a second orphan for one body), so
- *      the caller can hold their TPs if the cancel cannot be confirmed.
+ *      the caller can name them if the cancel leaves the orphan gate closed.
  *   3. Engine tag but already partially filled: matched by its ORIGINAL size
  *      exactly like case 1 → ADOPT. The normal partial-sell path then books
  *      the tranche that executed before adoption (it freezes the order, books
@@ -74,7 +74,7 @@ const sameQuantity = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), M
  * @param {(body: Object, price: number) => number|null} args.sellQtyAt - Quantity the engine would submit for the body's TP at `price` (after the executor's and adapter's rounding), or null when the body would not be given a TP there
  * @param {(body: Object) => number|null} args.plannedTpPrice - Price the body's TP would be placed at now, or null
  * @param {(order: OpenOrder) => boolean} [args.isPendingPlacement] - Whether the order belongs to an unresolved placement intent
- * @param {(body: Object) => boolean} [args.isAdoptionBlocked] - A body nothing may be adopted onto: reserved by an unresolved placement intent, or TP-held
+ * @param {(body: Object, order: OpenOrder) => boolean} [args.isAdoptionBlocked] - Whether `order` may not be adopted onto `body` (reserved by an unresolved placement intent, or a candidate of another gated orphan)
  * @returns {OrphanSellPlan}
  */
 const planUntrackedSellRectification = ({
@@ -120,18 +120,19 @@ const planUntrackedSellRectification = ({
     }
     const matchedBodies = sized.map(m => m.body);
     const partial = order.filledSize > 0;
-    // A blocked body still counts as a match (an unconfirmed cancel holds
-    // it), but nothing is adopted onto it.
-    let matches = sized.filter(m => !isAdoptionBlocked(m.body));
-    if (matches.length > 1) {
-      const priced = matches.filter(m => priceDiff(m.body, order) <= priceTolerance);
-      matches = priced.length === 1 ? priced : [];
+    // Decide the owner across ALL size matches first (price breaks ties);
+    // only then ask whether that owner may take it. An ineligible owner never
+    // re-routes the order to another body: it is cancelled.
+    let owner = sized.length === 1 ? sized[0] : null;
+    if (sized.length > 1) {
+      const priced = sized.filter(m => priceDiff(m.body, order) <= priceTolerance);
+      owner = priced.length === 1 ? priced[0] : null;
     }
-    if (matches.length !== 1) {
+    if (!owner || isAdoptionBlocked(owner.body, order)) {
       plan.cancel.push({ order, matchedBodies, partial });
       continue;
     }
-    const [{ body, sizeDiff }] = matches;
+    const { body, sizeDiff } = owner;
     if (!claims.has(body)) claims.set(body, []);
     claims.get(body).push({ order, sizeDiff });
   }
