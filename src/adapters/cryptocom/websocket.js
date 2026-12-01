@@ -93,8 +93,9 @@ const createCryptocomWebSocketFeed = (exchange, config) => {
     if (message.method === 'subscribe' && message.code !== 0) {
       const errorMsg = message.message || `Subscription error code ${message.code}`;
       logger.error(`❌ [${exchange}] Crypto.com subscription error: ${errorMsg}`, { error: errorMsg, channel: 'subscription' });
-      config.onError?.(new Error(errorMsg));
-      return;
+      const error = new Error(errorMsg);
+      config.onError?.(error);
+      throw tagFrameError(error, 'subscription', true);
     }
 
     const result = message.result;
