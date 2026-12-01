@@ -1,0 +1,1 @@
+- Regime requests return a retryable HTTP 503 during engine startup, shutdown, and backup or restore maintenance. The dashboard uses saved status only when the engine connection fails.

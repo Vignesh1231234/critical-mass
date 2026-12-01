@@ -15,7 +15,7 @@ const { parseFillsQuery, parseAggregateQuery } = require('../transactions-regime
 const {
   createIPCResolver, withConfiguredPair, asyncRoute, engineError, ipcFailureKind, sendIpcFailure, parsePaging,
 } = require('./route-utils');
-const { IPC_CHANNELS } = require('../ipc/ipc-protocol');
+const { IPC_CHANNELS, IPC_ERROR_CODE } = require('../ipc/ipc-protocol');
 const { LADDER_WAIT_MS, FILL_DRAIN_MS } = require('../engine-locks');
 const { runFundWrite } = require('../dca-engine');
 
@@ -210,18 +210,11 @@ module.exports = (app, deps) => {
     const pair = getFundPair(req);
     const result = await getIPC(exchange).request(IPC_CHANNELS.REGIME_STATUS, {}, exchange, pair).catch(engineError);
     if (!result.success) {
-      // Engine unreachable: serve a read-only status from disk so the dashboard
-      // keeps showing persisted body TPs (and doesn't flag those bodies' buys
-      // as orphans just because pendingOrders is empty).
-      // Skip the fallback for request timeouts — the engine process is likely
-      // still alive but slow, and reporting it as "stopped" would mislead the
-      // operator. Only fall back when the IPC connection is actually broken.
-      const isTimeout = ipcFailureKind(result) === 'timeout' || (result.error || '').toLowerCase().includes('request timeout');
-      // A handler that threw inside a connected engine is not an outage either.
-      const engineHandlerFailed = ipcFailureKind(result) === 'handler';
-      // Admission refusal means a connected engine is busy, not stopped.
-      const engineBusy = result.code === 'engine-busy';
-      if (!isTimeout && !engineHandlerFailed && !engineBusy) {
+      // Only a broken IPC connection warrants a disk snapshot. An untagged
+      // timeout is classified as transport, so retain the legacy message check.
+      const isTransportOutage = ipcFailureKind(result) === IPC_ERROR_CODE.TRANSPORT
+        && !(result.error || '').toLowerCase().includes('request timeout');
+      if (isTransportOutage) {
         const offlineStatus = buildOfflineStatus(exchange, pair);
         if (offlineStatus) {
           return res.json({ success: true, status: offlineStatus, engineDown: true, engineError: result.error });

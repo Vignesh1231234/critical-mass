@@ -163,17 +163,34 @@ describe('GET /api/:exchange/regime/status', () => {
     assert.match(res.body.error, /ECONNREFUSED/);
   });
 
-  it('returns 503 on a request timeout WITHOUT masking it as an offline/stopped engine', async () => {
+  for (const [name, error] of [
+    ['typed', Object.assign(new Error('deadline exceeded'), { code: 'timeout' })],
+    ['legacy', new Error('request timeout')],
+  ]) {
+    it(`returns 503 without synthesizing offline status on a ${name} timeout`, async () => {
+      const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
+      const app = setupApp(() => Promise.reject(error));
+
+      const res = await invoke(app, 'GET /api/:exchange/regime/status', reqFor({}));
+
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.body.success, false);
+      assert.equal(res.body.error, `Engine unavailable: ${error.message}`);
+      assert.equal(res.body.engineDown, undefined);
+      assert.equal(statusMock.mock.calls.length, 0);
+    });
+  }
+
+  it('preserves a connected engine state error without reading offline state', async () => {
     const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
-    const app = setupApp(() => Promise.reject(new Error('request timeout')));
+    const reply = { success: false, status: null, error: 'Failed to load regime state' };
+    const app = setupApp(() => Promise.resolve(reply));
 
     const res = await invoke(app, 'GET /api/:exchange/regime/status', reqFor({}));
 
-    assert.equal(res.statusCode, 503);
-    assert.equal(res.body.success, false);
-    assert.match(res.body.error, /request timeout/i);
-    assert.equal(res.body.engineDown, undefined, 'a slow-but-alive engine must not be reported as engineDown');
-    assert.equal(statusMock.mock.calls.length, 0, 'the offline synthesizer must be skipped on timeout — the engine may still be running');
+    assert.equal(res.statusCode, 400);
+    assert.deepEqual(res.body, reply);
+    assert.equal(statusMock.mock.calls.length, 0);
   });
 });
 
@@ -924,7 +941,7 @@ describe('engine IPC failure contract (architecture #10)', () => {
   });
 
   it('preserves busy preview, stop and status replies as 503 without an offline fallback', async () => {
-    mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
+    const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
     const reply = require('../src/ipc/ipc-protocol').engineBusy();
     const app = setupApp(() => Promise.resolve(reply));
     for (const endpoint of ['GET /api/:exchange/regime/preview-ladder', 'POST /api/:exchange/regime/stop', 'GET /api/:exchange/regime/status']) {
@@ -933,7 +950,23 @@ describe('engine IPC failure contract (architecture #10)', () => {
       assert.deepEqual(res.body, reply);
       assert.equal(res.body.engineDown, undefined);
     }
+    assert.equal(statusMock.mock.calls.length, 0);
   });
+
+  for (const code of ['maintenance-in-progress', 'restore-incomplete-recovery', 'engine-initializing', 'engine-shutting-down']) {
+    it(`preserves ${code} as 503 on status and resume without reading offline state`, async () => {
+      const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
+      const reply = { success: false, code, statusCode: 503, error: 'Engine request refused' };
+      const app = setupApp(() => Promise.resolve(reply));
+
+      for (const endpoint of ['GET /api/:exchange/regime/status', route]) {
+        const res = await invoke(app, endpoint, reqFor({}));
+        assert.equal(res.statusCode, 503, endpoint);
+        assert.deepEqual(res.body, reply);
+      }
+      assert.equal(statusMock.mock.calls.length, 0);
+    });
+  }
 
   it('maps a handler throw inside a healthy engine to 500 without leaking its message', async () => {
     const app = setupApp(() => Promise.reject(withCode('TypeError: cannot read /secret/path', 'handler')));
@@ -944,13 +977,12 @@ describe('engine IPC failure contract (architecture #10)', () => {
   });
 
   it('does not serve an offline status or claim engineDown when the engine handler threw', async () => {
-    // An offline status IS available here, so only the engineHandlerFailed
-    // guard keeps the route from serving it.
-    mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
+    const statusMock = mock.method(regimeStatusModule, 'buildStoppedRegimeStatus', () => ({ isRunning: false }));
     const app = setupApp(() => Promise.reject(withCode('boom', 'handler')));
     const res = await invoke(app, 'GET /api/:exchange/regime/status', reqFor({}));
     assert.equal(res.statusCode, 500);
     assert.equal(res.body.engineDown, undefined);
+    assert.equal(statusMock.mock.calls.length, 0);
   });
 
   it('derives a domain reply status from its statusCode, never from the word "unavailable"', async () => {

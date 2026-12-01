@@ -30,6 +30,20 @@ const busy = (result) => {
 };
 
 describe('bounded IPC admission', () => {
+  it('maps lifecycle refusals for requests and config updates to 503', async () => {
+    const { client, server } = await engine();
+    for (const [initializing, code] of [[true, 'engine-initializing'], [false, 'engine-shutting-down']]) {
+      server.setInitializing(initializing);
+      server.setShuttingDown(!initializing);
+      for (const result of [await client.request(C.REGIME_STATUS, {}), await client.sendConfigUpdate({})]) {
+        assert.equal(result.success, false);
+        assert.equal(result.code, code);
+        assert.equal(result.statusCode, 503);
+        assert.equal(ipcFailureResponse(result).status, 503);
+      }
+    }
+  });
+
   it('caps a 400-preview deferred-exchange burst and reserves control capacity', async () => {
     const config = require('../src/config-utils');
     mock.method(config, 'updateRegimeConfig', () => {});

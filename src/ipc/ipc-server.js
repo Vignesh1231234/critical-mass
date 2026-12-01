@@ -215,6 +215,7 @@ const createIPCServer = (port, name, options = {}) => {
       const refusal = {
         success: false,
         code: 'engine-initializing',
+        statusCode: 503,
         error: 'Engine is initializing; retry after startup recovery completes.',
       };
       sendFrame(ws, serialize(createMessage(MSG_TYPE.RESPONSE, msg.channel, refusal, { id: msg.id })));
@@ -226,6 +227,7 @@ const createIPCServer = (port, name, options = {}) => {
         const refusal = {
           success: false,
           code: 'engine-shutting-down',
+          statusCode: 503,
           error: 'Engine is shutting down; request rejected.',
         };
         try {

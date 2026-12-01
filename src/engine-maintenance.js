@@ -9,8 +9,8 @@
  *
  * The gateway opens a window here (over the built-in `engine:maintenance` IPC
  * channel) once it has taken the maintenance lock, and closes it when the
- * restore finishes. While the window is open the engine answers reads normally
- * and refuses everything that mutates (issue #429).
+ * restore finishes. Backup and restore windows also block reads while writers
+ * are paused. Generic maintenance still permits the safe channels below.
  *
  * The window ALWAYS expires on its own. A gateway that crashes mid-restore must
  * not leave an engine permanently unable to trade, and an in-memory flag cannot
@@ -132,21 +132,21 @@ const setEngineMaintenance = (payload = {}) => {
  * Decide whether a request may run right now.
  *
  * @param {string} channel - IPC request channel
- * @returns {{success: false, code: string, error: string, heldBy: string, expiresAt: number} | null} Refusal, or null to allow
+ * @returns {{success: false, code: string, statusCode: number, error: string, heldBy: string, expiresAt: number} | null} Refusal, or null to allow
  */
 const refuseDuringMaintenance = (channel) => {
   if (restoreQuiescing && ![IPC_CHANNELS.ENGINE_MAINTENANCE, IPC_CHANNELS.REGIME_STOP_ALL].includes(channel)) {
-    return { success: false, code: 'maintenance-in-progress', error: 'Engine restore writers are still quiescing', heldBy: 'restore writer drain', expiresAt: 0 };
+    return { success: false, code: 'maintenance-in-progress', statusCode: 503, error: 'Engine restore writers are still quiescing', heldBy: 'restore writer drain', expiresAt: 0 };
   }
   if (backupPaused && ![IPC_CHANNELS.ENGINE_MAINTENANCE, IPC_CHANNELS.ENGINE_BACKUP_PAUSE, IPC_CHANNELS.ENGINE_BACKUP_RESUME].includes(channel)) {
-    return { success: false, code: 'maintenance-in-progress', error: 'Engine backup writers are paused', heldBy: 'backup writer pause', expiresAt: 0 };
+    return { success: false, code: 'maintenance-in-progress', statusCode: 503, error: 'Engine backup writers are paused', heldBy: 'backup writer pause', expiresAt: 0 };
   }
   const backupWindow = getEngineMaintenance();
   if (backupWindow?.kind === 'restore' && ![IPC_CHANNELS.ENGINE_MAINTENANCE, IPC_CHANNELS.REGIME_STOP_ALL].includes(channel)) {
-    return { success: false, code: 'maintenance-in-progress', error: `Engine is paused for ${backupWindow.reason}`, heldBy: backupWindow.reason, expiresAt: backupWindow.expiresAt };
+    return { success: false, code: 'maintenance-in-progress', statusCode: 503, error: `Engine is paused for ${backupWindow.reason}`, heldBy: backupWindow.reason, expiresAt: backupWindow.expiresAt };
   }
   if (backupWindow?.kind === 'backup' && ![IPC_CHANNELS.ENGINE_MAINTENANCE, IPC_CHANNELS.ENGINE_BACKUP_PAUSE, IPC_CHANNELS.ENGINE_BACKUP_RESUME].includes(channel)) {
-    return { success: false, code: 'maintenance-in-progress', error: 'Engine is paused for a backup', heldBy: backupWindow.reason, expiresAt: backupWindow.expiresAt };
+    return { success: false, code: 'maintenance-in-progress', statusCode: 503, error: 'Engine is paused for a backup', heldBy: backupWindow.reason, expiresAt: backupWindow.expiresAt };
   }
   if (MAINTENANCE_SAFE_CHANNELS.has(channel)) return null;
   // The in-memory window expires; an unfinished restore must not. Only startup
@@ -155,6 +155,7 @@ const refuseDuringMaintenance = (channel) => {
     return {
       success: false,
       code: 'restore-incomplete-recovery',
+      statusCode: 503,
       error: 'Restore recovery is pending; restart after resolving the retained restore journal.',
       heldBy: 'restore recovery',
       expiresAt: 0,
@@ -165,6 +166,7 @@ const refuseDuringMaintenance = (channel) => {
   return {
     success: false,
     code: 'maintenance-in-progress',
+    statusCode: 503,
     error: `Engine is in maintenance (${active.reason}); "${channel}" is blocked until it completes`,
     heldBy: active.reason,
     expiresAt: active.expiresAt,
