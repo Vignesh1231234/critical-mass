@@ -159,6 +159,34 @@ describe('scoped regime statuses', () => {
 });
 
 describe('compact regime state notifications', () => {
+  it('broadcasts auto-close and reopen to sockets without a full status subscription', async (t) => {
+    const { bus, hosts: [host] } = await startBus(t);
+    const client = await connect(t, host, { scoped: true });
+    const fund = { exchange: 'gemini', pair: 'BTCUSD' };
+    const uncachedFund = { exchange: 'gemini', pair: 'ETHUSD' };
+    bus.emit('regime:status', {
+      ...fund, status: { isRunning: true, isDryRun: true, lifecycle: { lifecycle: 'draining' } },
+    });
+    bus.emit('regime:status', {
+      ...fund, status: { isRunning: false, isDryRun: true, lifecycle: { lifecycle: 'closed' } },
+    });
+    bus.emit('regime:closed', fund);
+    bus.emit('regime:reopened', fund);
+    bus.emit('regime:reopened', uncachedFund);
+    bus.emit('regime:closed', { exchange: fund.exchange });
+    bus.emit('regime:status', { ...fund, status: { isRunning: false, isDryRun: true } });
+    await roundTrip(client);
+    assert.deepEqual(events(client, 'regime:state'), [
+      { ...fund, isRunning: true, isDryRun: true, lifecycle: 'draining' },
+      { ...fund, isRunning: false, isDryRun: true, lifecycle: 'closed' },
+      { ...fund, isRunning: false, isDryRun: true, lifecycle: 'closed' },
+      { ...fund, isRunning: false, isDryRun: true, lifecycle: 'active' },
+      { ...uncachedFund, isRunning: false, isDryRun: false, lifecycle: 'active' },
+    ]);
+    assert.deepEqual(events(client, 'regime:changed'), [fund, fund, uncachedFund]);
+    assert.deepEqual(events(client, 'regime:status'), []);
+  });
+
   it('announces header state to every socket only when it changes', async (t) => {
     const { bus, hosts: [host] } = await startBus(t);
     const legacy = await connect(t, host);

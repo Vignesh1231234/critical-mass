@@ -66,7 +66,7 @@ function instrument(browser, baseUrl) {
       try {
         const parsed = JSON.parse(payload);
         if (parsed?.t === 'event') {
-          event = ['regime:status', 'regime:change', 'regime:health', 'regime:position', 'trade:event'].includes(parsed.e) ? parsed.e : 'other';
+          event = ['regime:status', 'regime:change', 'regime:health', 'trade:event'].includes(parsed.e) ? parsed.e : 'other';
         }
       } catch { event = 'unparsed'; }
     }

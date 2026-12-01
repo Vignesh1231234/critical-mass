@@ -171,8 +171,6 @@ const createEngineCallbacks = (exchange, pair) => ({
     ioProxy.emit('regime:change', { exchange, pair, prevMode, newMode, reason, message: `${prevMode} -> ${newMode}` }),
   onHealthChange: (mode, reason) =>
     ioProxy.emit('regime:health', { exchange, pair, mode, reason, message: reason || `Health: ${mode}` }),
-  onPositionUpdate: (data) =>
-    ioProxy.emit('regime:position', { exchange, pair, ...data }),
   onStatusUpdate: (status) => {
     getChartDataBuffer(exchange, pair).processStatus(status);
     ioProxy.emit('regime:status', { exchange, pair, status });

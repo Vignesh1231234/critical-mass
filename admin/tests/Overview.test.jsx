@@ -4,7 +4,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import Overview from '../src/components/Overview'
 import { nextRegimeStatusSeq, STATUS_STALE_MS } from '../src/utils/regimeStatusSnapshot.mjs'
 
-const fixture = vi.hoisted(() => ({ statuses: {}, snapshots: {} }))
+const fixture = vi.hoisted(() => ({ statuses: {}, snapshots: {}, handlers: new Map() }))
+vi.mock('../src/lib/realtime', () => ({
+  getRealtimeClient: () => ({
+    on: (event, handler) => fixture.handlers.set(event, handler),
+    off: (event) => fixture.handlers.delete(event),
+  }),
+}))
 vi.mock('../src/lib/router', () => ({
   Link: ({ to, children, ...props }) => <a href={to} {...props}>{children}</a>,
 }))
@@ -45,6 +51,53 @@ afterEach(() => {
   vi.clearAllMocks()
   fixture.statuses = {}
   fixture.snapshots = {}
+})
+
+it('refreshes only the affected fund on pushed close and reopen, without waiting for silence', async () => {
+  let lifecycle = 'draining'
+  const affected = { name: 'coinbase', pair: 'BTC-USDC' }
+  const sibling = { name: 'coinbase', pair: 'ETH-USDC' }
+  const funds = [affected, sibling]
+  fetch.mockImplementation(async url => ({
+    ok: true,
+    json: async () => ({
+      status: url.endsWith('BTC-USDC')
+        ? { ...status(100, 7), isRunning: lifecycle === 'draining', lifecycle: { lifecycle } }
+        : status(900, 90),
+    }),
+  }))
+  const { rerender } = render(<Overview funds={funds} fundsLoaded />)
+  await screen.findByText('Draining')
+  await screen.findByText('Running')
+  const emitState = (pair, lifecycle) => fixture.handlers.get('regime:state')({
+    exchange: 'coinbase', pair, isRunning: false, isDryRun: false, lifecycle,
+  })
+
+  lifecycle = 'closed'
+  act(() => {
+    fixture.snapshots = {
+      'coinbase::BTC-USDC': {
+        status: { ...status(100, 7), lifecycle: { lifecycle: 'draining' } },
+        seq: nextRegimeStatusSeq(),
+      },
+    }
+    rerender(<Overview funds={funds} fundsLoaded />)
+    emitState(affected.pair, lifecycle)
+  })
+  await screen.findByRole('heading', { name: 'Closed Funds' })
+  expect(screen.queryByText('Draining')).toBeNull()
+
+  lifecycle = 'active'
+  act(() => emitState(affected.pair, lifecycle))
+  await screen.findByText('Stopped')
+  expect(screen.queryByRole('heading', { name: 'Closed Funds' })).toBeNull()
+  expect(screen.getByText('Running')).toBeTruthy()
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    '/api/coinbase/regime/status?pair=BTC-USDC',
+    '/api/coinbase/regime/status?pair=ETH-USDC',
+    '/api/coinbase/regime/status?pair=BTC-USDC',
+    '/api/coinbase/regime/status?pair=BTC-USDC',
+  ])
 })
 
 it('weights total-return APY by deposits and separates the realized run rate from held exposure', async () => {

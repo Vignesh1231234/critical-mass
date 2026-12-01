@@ -120,11 +120,14 @@ const createRealtimeBus = ({
   /** @param {RealtimeSocket} socket @param {string} text */
   const sendRaw = (socket, text) => senders.get(socket)?.(text);
 
-  /** @param {{exchange: string, pair: string, isRunning: boolean, isDryRun: boolean, lifecycle: string, engineDown?: boolean}} state */
-  const announceState = (state) => {
+  /**
+   * @param {{exchange: string, pair: string, isRunning: boolean, isDryRun: boolean, lifecycle: string, engineDown?: boolean}} state
+   * @param {boolean} [force] Broadcast an explicit lifecycle event even if a status tick already showed the state.
+   */
+  const announceState = (state, force = false) => {
     const key = `${state.exchange}::${state.pair}`;
     const prev = lastRegimeState.get(key);
-    if (prev && prev.isRunning === state.isRunning && prev.isDryRun === state.isDryRun && prev.lifecycle === state.lifecycle && Boolean(prev.engineDown) === Boolean(state.engineDown)) return;
+    if (!force && prev && prev.isRunning === state.isRunning && prev.isDryRun === state.isDryRun && prev.lifecycle === state.lifecycle && Boolean(prev.engineDown) === Boolean(state.engineDown)) return;
     lastRegimeState.set(key, state);
     const text = eventFrame('regime:state', state);
     for (const socket of sockets.values()) sendRaw(socket, text);
@@ -149,6 +152,12 @@ const createRealtimeBus = ({
       lifecycle: status.lifecycle?.lifecycle || 'active',
       ...(status.engineDown === true ? { engineDown: true } : {}),
     });
+  };
+
+  /** @param {string} exchange @param {string} pair */
+  const announceRegimeChanged = (exchange, pair) => {
+    const text = eventFrame('regime:changed', { exchange, pair });
+    for (const socket of sockets.values()) sendRaw(socket, text);
   };
 
   /**
@@ -180,8 +189,7 @@ const createRealtimeBus = ({
     if (prev === signature) return;
     lastRegimeData.set(key, signature);
     if (prev === undefined) return;
-    const text = eventFrame('regime:changed', { exchange: data.exchange, pair: data.pair });
-    for (const socket of sockets.values()) sendRaw(socket, text);
+    announceRegimeChanged(data.exchange, data.pair);
   };
 
   const settleClose = () => {
@@ -398,6 +406,19 @@ const createRealtimeBus = ({
       if (event === 'regime:status') {
         announceRegimeState(payload);
         announceRegimeData(payload);
+      } else if (event === 'regime:closed' || event === 'regime:reopened') {
+        const data = /** @type {{exchange?: unknown, pair?: unknown} | null} */ (payload);
+        if (typeof data?.exchange === 'string' && typeof data?.pair === 'string') {
+          const { exchange, pair } = data;
+          announceState({
+            exchange,
+            pair,
+            isRunning: false,
+            isDryRun: lastRegimeState.get(`${exchange}::${pair}`)?.isDryRun ?? false,
+            lifecycle: event === 'regime:closed' ? 'closed' : 'active',
+          }, true);
+          announceRegimeChanged(exchange, pair);
+        }
       }
       for (const socket of sockets.values()) {
         if (event === 'regime:status' && scopedStatusSockets.has(socket)) {
