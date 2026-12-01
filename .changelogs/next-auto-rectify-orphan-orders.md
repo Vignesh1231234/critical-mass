@@ -1,0 +1,3 @@
+- Fix a race where the take-profit safety net could place a sell for a body that a roll-up was merging away, leaving a stray sell order that belonged to no body. The safety net now waits while a merge, reconcile or fill is in progress.
+- Every order the trading engine places now carries a client order id that identifies the fund that placed it.
+- On startup, a fund now clears up its own stray sell orders: it adopts one as the take-profit of the body it was sized for, or cancels it when no body owns it. Sells the fund did not place, including orders placed before this release, are left alone and logged once at info level instead of warning on every restart. A stray sell that has already partly filled is left in place, with a warning.
