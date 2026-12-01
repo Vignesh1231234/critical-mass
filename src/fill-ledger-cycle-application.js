@@ -88,13 +88,15 @@ const createCycleApplication = (state) => {
   /**
    * Plan a recalculation against the ledger's fills and live cycle
    * (fill-ledger-recalc.js, issue #1335). Never mutates ledger state.
+   * @param {{liveCycleId?: string|null, liveCycleStartedAt?: number|null, includeBodyOwnedBuys?: boolean}} [options]
    * @returns {import('./fill-ledger-recalc').CycleRecalculationPlan}
    */
-  const planRecalculation = () => planCycleRecalculation({
+  const planRecalculation = (options = {}) => planCycleRecalculation({
     fills: fills.values(),
     liveCycleId: state.currentCycleId,
     liveCycleStartedAt: state.currentCycleStartedAt,
     cycleCompletionRatio,
+    ...options,
   });
 
   /**

@@ -1120,16 +1120,24 @@ const createFillLedger = (exchange, productId, pair, opts = {}) => {
    * avgCost-prorated totals are diagnostic. Here we surface cycleDetails and
    * the orphan-fix count so the UI can render them.
    *
-   * @returns {{cyclesCompleted: number, cycleDetails: Array, orphansFixed: number, orphansAttributed: number, liveCycleOrphansAttributed: number, activeCycleId: string|null, idMap: Object<string, string>}}
+   * @param {{activeCycleId?: string|null, activeCycleStartedAt?: number|null, includeBodyOwnedBuys?: boolean}} [options]
+   * @returns {{cyclesCompleted: number, cycleDetails: Array, orphansFixed: number, orphansAttributed: number, liveCycleOrphansAttributed: number, projectedCycleBuys: number|null, activeCycleId: string|null, idMap: Object<string, string>}}
    */
-  const previewRecalculateCycles = () => {
-    const plan = planRecalculation();
+  const previewRecalculateCycles = ({ activeCycleId, activeCycleStartedAt, includeBodyOwnedBuys } = {}) => {
+    const plan = typeof activeCycleId === 'string' && /^cycle-\d+$/.test(activeCycleId)
+      ? planRecalculation({
+        liveCycleId: activeCycleId,
+        liveCycleStartedAt: Number.isFinite(activeCycleStartedAt) && activeCycleStartedAt > 0 ? activeCycleStartedAt : null,
+        includeBodyOwnedBuys,
+      })
+      : planRecalculation({ includeBodyOwnedBuys });
     return {
       cyclesCompleted: plan.cycleDetails.length,
       cycleDetails: plan.cycleDetails,
       orphansFixed: plan.orphansFixed,
       orphansAttributed: plan.attributed.length,
       liveCycleOrphansAttributed: plan.liveCycleOrphansAttributed,
+      projectedCycleBuys: plan.projectedCycleBuys,
       activeCycleId: plan.activeCycleId,
       idMap: plan.idMap,
     };

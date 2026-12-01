@@ -120,11 +120,10 @@ const createOperatorActions = ({
    * file (lost-update race), (b) write FIFO/closed-trades totals as
    * realizedPnL, or (c) blind-merge a rebuilt position into the live engine
    * (which would null activeTpOrderId and resurrect stale bodies). It mutates
-   * only realizedPnL / realizedAssetPnL / heldAssetCostBasis / cyclesCompleted
-   * — never order tracking, lifecycle, or ladder state (issue #96) — except
-   * that a body owning recovered rows of its own buy order is then grown
-   * through extendBody, which re-places that body's TP (#752).
-   * @returns {{cyclesCompleted:number, realizedPnL:number, realizedAssetPnL:number, cycleDetails:any[], orphansFixed:number, activeCycleId:string|null}}
+   * derived accounting fields, including live-cycle counters when orphan
+   * fills are recovered. A body owning recovered rows of its own buy order is
+   * then grown through extendBody, which re-places that body's TP (#752).
+   * @returns {{cyclesCompleted:number, realizedPnL:number, realizedAssetPnL:number, cycleBuys:number, cycleDetails:any[], orphansFixed:number, activeCycleId:string|null}}
    */
   const recalculateAndRefresh = () => {
     // Anchor the ledger on the durable boundary first so renumbering keeps
@@ -143,6 +142,7 @@ const createOperatorActions = ({
       cyclesCompleted: recalc.cyclesCompleted,
       realizedPnL: positionState.realizedPnL,
       realizedAssetPnL: positionState.realizedAssetPnL,
+      cycleBuys: positionState.cycleBuys,
       cycleDetails: recalc.cycleDetails,
       orphansFixed: recalc.orphansFixed,
       activeCycleId: recalc.activeCycleId,

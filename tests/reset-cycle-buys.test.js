@@ -396,12 +396,13 @@ describe('#705 live-cycle start boundary and counter resync', () => {
     pos.cycleBuys = 1;
     pos.lastEntryTime = T0 + 21 * 3600_000;
 
-    eng.recalculateAndRefresh();
+    const summary = eng.recalculateAndRefresh();
 
     assert.equal(pos.lastEntryTime, T0 + 21.5 * 3600_000, 'entry clock follows the recovered partial row');
 
     assert.equal(ledger.getCurrentCycleAllBuysCount(), 2, 'the missed buy now counts toward the live cycle');
     assert.equal(pos.cycleBuys, 2, 'cycleBuys is resynced so the per-cycle entry limit sees it');
+    assert.equal(summary.cycleBuys, pos.cycleBuys);
     // …but with no bodies the core totals come from rebuildPositionFromFills,
     // and an unlinked timestamp-folded buy must not enter the position a core
     // TP would be sized from (no automatic sell for it — R2).

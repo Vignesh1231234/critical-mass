@@ -124,11 +124,13 @@ describe('fill-ledger-recalc (issue #1335)', () => {
 
   it('previewRecalculateCycles returns the plan without applying it', () => {
     const ledger = loadLedger(fixture());
-    ledger.setCurrentCycleId('cycle-2', 4900);
+    ledger.setCurrentCycleId('cycle-1'); // Simulate a reload guessing the wrong cycle
     const before = JSON.stringify(ledger.getAllFills());
     const version = ledger._test.getLedgerVersion();
+    const boundary = { activeCycleId: 'cycle-2', activeCycleStartedAt: 4900 };
 
-    const preview = ledger.previewRecalculateCycles();
+    const preview = ledger.previewRecalculateCycles(boundary);
+    const legacyPreview = ledger.previewRecalculateCycles({ ...boundary, includeBodyOwnedBuys: false });
 
     assert.deepStrictEqual(preview, {
       cyclesCompleted: 2,
@@ -136,13 +138,22 @@ describe('fill-ledger-recalc (issue #1335)', () => {
       orphansFixed: 6,
       orphansAttributed: 4,
       liveCycleOrphansAttributed: 3,
+      projectedCycleBuys: 2,
       activeCycleId: 'cycle-3',
       idMap: EXPECTED_ID_MAP,
     });
     assert.equal(JSON.stringify(ledger.getAllFills()), before, 'no fill is stamped or patched');
     assert.equal(ledger._test.getLedgerVersion(), version, 'ledger version unchanged');
-    assert.equal(ledger.getCurrentCycleId(), 'cycle-2');
+    assert.equal(ledger.getCurrentCycleId(), 'cycle-1');
+    assert.equal(ledger.getCurrentCycleStartedAt(), null);
     assert.equal(ledger._test.getWriteCount(), 0, 'nothing persisted');
+
+    ledger.setCurrentCycleId(boundary.activeCycleId, boundary.activeCycleStartedAt);
+    ledger.recalculateCycles();
+    assert.equal(preview.projectedCycleBuys, ledger.getCurrentCycleAllBuysCount());
+    assert.equal(legacyPreview.projectedCycleBuys, 1, 'excludes the body buy and its recovered partial row');
+    assert.equal(legacyPreview.projectedCycleBuys, ledger.rebuildPositionFromFills().cycleBuys);
+    assert.equal(ledger.previewRecalculateCycles().projectedCycleBuys, null);
   });
 
   it('planCycleRecalculation never mutates its input fills', () => {
