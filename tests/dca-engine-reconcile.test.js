@@ -622,6 +622,41 @@ describe('retryFailedSell (issue #1035)', () => {
       for (const crash of crashes) await assertOwnedAfterRestart(crash, row.buyOrderId, 'sell-1');
     });
 
+    it('adopts a market buy by its saved client id after a crash before the response', async () => {
+      ex.sellMode = 'accept';
+      const place = ex.adapter.placeMarketBuy;
+      let crash;
+      let sentId;
+      ex.adapter.placeMarketBuy = async (productId, amount, options) => {
+        sentId = options?.clientOrderId;
+        crash = { stateRaw: fs.readFileSync(stateFile(), 'utf8'), intents: readIntents() };
+        return { ...await place(productId, amount), clientOrderId: sentId };
+      };
+      assert.equal((await engine.runIntervalCycle(EXCHANGE, PAIR)).status, 'success');
+      ex.adapter.placeMarketBuy = place;
+      restoreCrashPoint(crash);
+
+      const [intent] = placementIntents.getBlockingPlacementIntents(EXCHANGE, PAIR);
+      assert.match(sentId, /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
+      assert.equal(intent.action, 'dca_buy');
+      assert.equal(intent.status, 'dispatching');
+      assert.equal(intent.sizeUsdc, 100);
+      assert.equal(intent.clientOrderId, sentId);
+      assert.equal(intent.orderId, undefined);
+
+      const lookups = [];
+      ex.adapter.findOrderByClientOrderId = async (clientOrderId, productId) => {
+        lookups.push([clientOrderId, productId]);
+        return { orderId: 'buy-1', status: 'FILLED' };
+      };
+      const adopted = await engine.reconcilePlacementIntent(EXCHANGE, PAIR, intent.id, 'adopt');
+      assert.equal(adopted.success, true, JSON.stringify(adopted));
+      assert.equal(adopted.orderId, 'buy-1');
+      assert.deepEqual(lookups, [[sentId, PAIR]]);
+      assert.deepEqual(readIntents(), []);
+      assert.equal(ex.placedBuys, 1);
+    });
+
     it('fixed cover: adopts a sell after a crash before its response was recorded', async () => {
       ex.sellMode = 'accept';
       const place = ex.adapter.placeLimitSell;

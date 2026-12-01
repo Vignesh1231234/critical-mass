@@ -79,6 +79,7 @@ const cases = [
       JSON.parse(Buffer.from(options.headers['X-GEMINI-PAYLOAD'], 'base64').toString()).client_order_id,
     lookupClientOrderId: (options) =>
       JSON.parse(Buffer.from(options.headers['X-GEMINI-PAYLOAD'], 'base64').toString()).client_order_id,
+    acceptedBuy: () => textResponse(JSON.stringify({ order_id: '55501' })),
     liveOrder: (clientOrderId) => textResponse(JSON.stringify({
       order_id: '55501', client_order_id: clientOrderId, symbol: 'btcusd', side: 'buy',
       is_live: true, is_cancelled: false, executed_amount: '0', original_amount: '0.019',
@@ -98,6 +99,7 @@ const cases = [
     isLookup: (url, options) => JSON.parse(options.body).method === 'private/get-order-detail',
     sentClientOrderId: (options) => JSON.parse(options.body).params.client_oid,
     lookupClientOrderId: (options) => JSON.parse(options.body).params.client_oid,
+    acceptedBuy: () => textResponse(JSON.stringify({ code: 0, result: { order_id: '55501' } })),
     liveOrder: (clientOrderId) => textResponse(JSON.stringify({
       code: 0,
       result: { order_info: {
@@ -133,6 +135,22 @@ for (const c of cases) {
       };
       return { placements, lookups };
     };
+
+    it('sends the supplied market-buy client order id and generates one when omitted', async () => {
+      const adapter = c.create(keysPath);
+      stubProduct(adapter);
+      const { placements } = install(c.acceptedBuy);
+
+      const suppliedId = 'Caller-Market-Buy-2225';
+      const supplied = await adapter.placeMarketBuy(c.pair, 100, { clientOrderId: suppliedId });
+      const generated = await adapter.placeMarketBuy(c.pair, 100);
+
+      assert.equal(supplied.success, true);
+      assert.equal(generated.success, true);
+      assert.equal(supplied.clientOrderId, suppliedId);
+      assert.match(generated.clientOrderId, /^[\da-f]{32}$/);
+      assert.deepEqual(placements, [suppliedId, generated.clientOrderId]);
+    });
 
     it('surfaces a lost market-buy response as an unknown outcome carrying the client order id', async () => {
       const adapter = c.create(keysPath);

@@ -420,10 +420,11 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
    * Place a market buy order using quote currency (USDC)
    * @param {string} productId - Product ID (e.g., 'BTC-USDC')
    * @param {number} quoteAmount - Amount in quote currency to spend
+   * @param {{clientOrderId?: string}} [options] - Client order id to send (random when omitted)
    * @returns {Promise<MarketBuyResult>} Order result
    */
-  adapter.placeMarketBuy = async (productId, quoteAmount) => {
-    const clientOrderId = crypto.randomUUID();
+  adapter.placeMarketBuy = async (productId, quoteAmount, options = {}) => {
+    const clientOrderId = options.clientOrderId || crypto.randomUUID();
 
     const orderData = {
       client_order_id: clientOrderId,
