@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run this with a Linux container engine and the two images already available
-# locally. Every container below has networking disabled; the Node image is
-# used only to run the real entrypoint with a harmless PM2 stub.
+# Run this with a Linux container engine and the test image already available
+# locally. Every container has networking disabled. Helper containers use the
+# image shell, and the real entrypoint runs with a harmless PM2 stub.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PREPARE_SCRIPT="$SCRIPT_DIR/prepare-docker-storage.sh"
 ENTRYPOINT="$REPO_ROOT/docker-entrypoint.sh"
-ALPINE_IMAGE="${ALPINE_IMAGE:-alpine:3.20}"
 NODE_IMAGE="${NODE_IMAGE:-node:26-alpine}"
+ALPINE_IMAGE="${ALPINE_IMAGE:-$NODE_IMAGE}"
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/critical-mass-docker-storage.XXXXXX")"
 VOLUME_PREFIX="critical-mass-storage-smoke-$$"
 STORAGE_VOLUME="${VOLUME_PREFIX}-prepared"
@@ -45,7 +45,7 @@ run_alpine() {
   docker run --rm --network none --user "$user" \
     --mount "type=volume,source=$volume,target=/workspace" \
     --mount "type=bind,source=$PREPARE_SCRIPT,target=/prepare,readonly" \
-    "$ALPINE_IMAGE" /bin/sh -eu -c "$*"
+    --entrypoint /bin/sh "$ALPINE_IMAGE" -eu -c "$*"
 }
 
 mkdir -p "$TMP_ROOT/bin"
@@ -83,7 +83,8 @@ printf '%s\n' \
   'services:' \
   '  missing-source:' \
   "    image: $ALPINE_IMAGE" \
-  '    command: ["sh", "-c", "exit 0"]' \
+  '    entrypoint: []' \
+  '    command: ["/bin/sh", "-c", "exit 0"]' \
   '    network_mode: none' \
   '    volumes:' \
   '      - type: bind' \

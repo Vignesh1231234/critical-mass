@@ -1,0 +1,1 @@
+- Reduce Docker pull request check time and cache usage by reusing the release build cache, narrowing admin triggers to packaging inputs, and running storage checks with the candidate image.
