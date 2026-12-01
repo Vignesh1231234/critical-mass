@@ -1,0 +1,1 @@
+- Regime charts now report when price history is unavailable and can accept valid cached history after a malformed response.
