@@ -1,5 +1,5 @@
 import React from 'react'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import LongTermBiasPanel from '../src/components/regime/LongTermBiasPanel'
 vi.mock('../src/components/regime/RegimeHelp', () => ({ ConfigTooltip: () => null }))
@@ -32,4 +32,28 @@ it('suppresses stale or unready advisories and safely transitions from missing b
   view.rerender(<LongTermBiasPanel {...props} bias={{ ...props.bias, ready: false }} addToast={addToast} />)
   view.rerender(<LongTermBiasPanel {...props} config={{ aggressiveness: 'maximum' }} addToast={addToast} />)
   expect(addToast).not.toHaveBeenCalled()
+})
+
+it('shows the live Auto evaluation and governor in place of the Advisory badge', () => {
+  const view = render(<LongTermBiasPanel {...props} />)
+  expect(screen.getByText('Advisory')).toBeTruthy()
+  view.rerender(<LongTermBiasPanel {...props} autoAggressiveness={{
+    enabled: true, active: true, multiplier: 1.22, raw: 1.44, governor: 0.5, deployedRatio: 0.65,
+  }} />)
+  expect(screen.queryByText('Advisory')).toBeNull()
+  expect(screen.getByText('Auto ×1.22')).toBeTruthy()
+  expect(screen.getByText('Raw ×1.44 · 65.0% of capital limit deployed')).toBeTruthy()
+  expect(screen.getByText('Capital governor retains 50% of the boost.')).toBeTruthy()
+  view.rerender(<LongTermBiasPanel {...props} bias={null} autoAggressiveness={{
+    enabled: true, active: false, multiplier: 1, raw: 1, governor: 1, deployedRatio: 0.65,
+  }} />)
+  expect(screen.getByText('Auto ×1.00')).toBeTruthy()
+  expect(screen.getByText(/Sizing stays neutral/)).toBeTruthy()
+  expect(screen.queryByText(/Capital governor retains/)).toBeNull()
+})
+
+it('labels configured Auto mode when connected to a backend without live sizing status', () => {
+  render(<LongTermBiasPanel {...props} config={{ ...props.config, autoAggressivenessEnabled: true }} />)
+  expect(screen.getByText('Auto')).toBeTruthy()
+  expect(screen.getByText('Live Auto sizing status is unavailable.')).toBeTruthy()
 })

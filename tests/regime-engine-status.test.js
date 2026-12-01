@@ -114,4 +114,45 @@ describe('engine status projection', () => {
     assert.equal(status.pendingEntryStaleMs, 987);
     assert.equal(status.effectiveStaleMs, 654);
   });
+
+  it('reports the live Auto multiplier at current capital deployment', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const engine = makeEngine();
+    const dayMs = 86_400_000;
+    const midnight = Math.floor(Date.now() / dayMs) * dayMs;
+    const daily = Array.from({ length: 60 }, (_, i) => ({
+      timestamp: midnight - (59 - i) * dayMs, close: 500 + i,
+    }));
+    engine._test.setAdapter({
+      getCandles: async (_pair, start, end, granularity) => granularity === 'ONE_HOUR'
+        ? Array.from({ length: 50 }, (_, i) => ({ timestamp: start * 1000 + i * 3_600_000, close: 450 }))
+        : daily.filter(candle => candle.timestamp / 1000 >= start && candle.timestamp / 1000 <= end),
+    });
+    engine._test.setRunning(true);
+    t.after(() => engine.updateConfig({ macroEnabled: false }));
+    engine.updateConfig({
+      macroEnabled: true, longTermBiasEnabled: true, longTermLookbackDays: 60,
+      autoAggressivenessEnabled: true, autoAggressivenessMinMult: 1.5, autoAggressivenessMaxMult: 1.5,
+    });
+    engine._getPositionState().totalCostBasis = engine._getConfig().maxUsdcDeployed * 0.65;
+    const getAuto = () => engine.getStatus().macro.autoAggressiveness;
+    assert.deepEqual(getAuto(), {
+      enabled: true, active: false, multiplier: 1, raw: 1, governor: 1, deployedRatio: 0.65, score: 0,
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    const active = getAuto();
+    assert.equal(active.active, true);
+    assert.equal(active.raw, 1.5);
+    assert.equal(active.multiplier, 1.25);
+    assert.equal(active.governor, 0.5);
+    engine._getPositionState().totalCostBasis = engine._getConfig().maxUsdcDeployed;
+    assert.equal(getAuto().multiplier, 1);
+    assert.equal(getAuto().governor, 0);
+    t.mock.timers.tick(7 * 3_600_000);
+    assert.equal(getAuto().active, false, 'stale macro data returns neutral sizing');
+    assert.equal(getAuto().raw, 1);
+    engine.updateConfig({ autoAggressivenessEnabled: false });
+    assert.equal(getAuto().enabled, false);
+    assert.equal(getAuto().active, false);
+  });
 });
