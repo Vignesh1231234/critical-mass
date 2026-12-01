@@ -16,7 +16,7 @@
  *   2. Engine tag, no adopting body → CANCEL. Startup then places the right
  *      TP for any body still without one. Each cancel carries the bodies the
  *      order's size matched (ambiguity, or a second orphan for one body), so
- *      the caller can name them if the cancel leaves the orphan gate closed.
+ *      the caller can gate them if the cancel is not confirmed.
  *   3. Engine tag but already partially filled: matched by its ORIGINAL size
  *      exactly like case 1, AND its price must equal the owner's planned TP
  *      price (within half a price tick, i.e. the same after rounding) → ADOPT.

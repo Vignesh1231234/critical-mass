@@ -1085,11 +1085,12 @@ const createStartupRecovery = ({
   /**
    * Cancel an orphaned engine order no body owns, confirmed to a terminal
    * status through the executor's bounded safeCancelOrder. An unconfirmed
-   * cancel closes the orphan gate (the order may still be live). A sale found
-   * in the cancel window is reported with its quantity, never booked. It
-   * gates the fund only when it may have sold a body's asset ambiguously:
-   * more than one candidate body, or an order already gated with candidates
-   * (such an entry never auto-releases). A sale by an order sized for no body
+   * cancel gates the order (it may still be live), holding its candidate
+   * bodies while the reconcile tick retries the cancel. A sale found in the
+   * cancel window is reported with its quantity, never booked. It gates its
+   * candidates only when it may have sold a body's asset ambiguously: more
+   * than one candidate body, or an order already gated with candidates (such
+   * an entry never auto-releases). A sale by an order sized for no body
    * reduces no body's quantity, so a confirmed cancel of it gates nothing.
    * An executed orphan refused adoption for its price (`priceMismatch`) gates
    * every size candidate. The executed quantity includes the gate entry's
@@ -1108,7 +1109,7 @@ const createStartupRecovery = ({
     if (outcome === 'unresolved') {
       orphanGate.add(order.orderId, { matchedBodyIds, executed: order.filledSize, reason: 'cancel not confirmed' });
       logger.warn(
-        `⚠️ [${exchange}] Failed to cancel orphaned engine order ${id8} on ${productId}: cancel not confirmed — leaving it for the next startup; the orphan gate stays closed until it is resolved`,
+        `⚠️ [${exchange}] Failed to cancel orphaned engine order ${id8} on ${productId}: cancel not confirmed — gated: ${matchedBodyIds.length > 0 ? `bodies ${bodyIds(matchedBodies)} are held` : 'it holds no body'} while the reconcile tick retries the cancel`,
         { ...context, error: 'cancel not confirmed', matchedBodyIds }
       );
       return;

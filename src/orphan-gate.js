@@ -154,7 +154,7 @@ const createOrphanGate = ({ positionState, logger, exchange, productId, baseCurr
   };
 
   const remedy = (orderId) => 'Manual remedy: drain the gateway, stop the engine, correct each candidate body\'s assetQty/costBasis for the executed quantity, '
-    + `remove orders["${orderId}"] from position.orphanGate (positionState.orphanGate) in regime-state.json, then restart (see UPGRADE.md, "Orphan gate").`;
+    + `remove orders["${orderId}"] from position.orphanGate (positionState.orphanGate) in regime-state.json, then restart (see UPGRADE.md, "Orphan Gate: Releasing an Entry by Hand").`;
 
   /**
    * Re-check every gated order. Never throws per entry.

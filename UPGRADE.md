@@ -9,6 +9,44 @@ Critical Mass. The production image and CI use Node.js 26.
 
 ---
 
+## Orphan Gate: Releasing an Entry by Hand
+
+A fund records its own stray (orphaned) sell orders in an orphan gate, saved in
+`regime-state.json` under `position.orphanGate.orders` (`positionState.orphanGate`
+in the code). Each entry names its candidate bodies: the bodies the order was
+sized for. The entry blocks only those bodies (no new take-profit, no take-profit
+replacement or re-pricing, no merge). Every other body keeps trading. Entries
+release themselves once the order is confirmed closed with nothing sold; the
+reconcile loop retries the cancel of a stray order that is still open.
+
+One case needs an operator. A stray order **sold** part or all of its size while
+no body owned it, and its size matched a body. That sale was never booked, so
+the engine cannot tell how much of the body is left, and the entry stays. Its
+hourly warning (`🚨 … Gated orphan … has N … executed`) names the order, the
+quantity and the candidate bodies. To release it:
+
+1. Drain the gateway, then stop the fund's engine, in the order given in
+   [Multi-Pair Funds](#multi-pair-funds-v2193) (`pm2 stop critical-mass`, wait
+   until it is stopped, then stop the engine). A running engine saves state
+   periodically and would overwrite your edit.
+2. On the exchange, confirm the stray order is closed and how much it sold.
+3. In `data/<exchange>/<pair>/regime-state.json`, correct the affected body in
+   `position.celestialBodies`: reduce `assetQty` by the quantity the stray order
+   sold, and reduce `costBasis` in proportion
+   (`costBasis × sold / assetQty`, using the values before the edit). If the
+   sale emptied the body, remove it. With several candidate bodies, apply the
+   sale to the body that actually held that asset.
+4. In the same file, delete the entry `position.orphanGate.orders["<orderId>"]`.
+   Delete `position.orphanGate` when no entries remain.
+5. Check that the file is valid JSON, then start the engine, then the gateway.
+   On start, the fund places the missing take-profits for the bodies it no
+   longer holds.
+
+Do not delete an entry whose order is still open on the exchange: the order can
+still sell. Leave it, and the engine retries its cancel.
+
+---
+
 ## UpDown Price Source (Coinbase or Crypto.com)
 
 UpDown can now run on the Crypto.com index instead of Coinbase. The default stays
