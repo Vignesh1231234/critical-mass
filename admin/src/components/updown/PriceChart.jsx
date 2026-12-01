@@ -238,7 +238,7 @@ export default function PriceChart({ subscribeTicks, priceSource = 'coinbase', i
       </div>
       {/* 1-minute chart — full width */}
       {renderChart({ interval: '1m', range: '1h' })}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <div className="space-y-2">
           {LEFT_TFS.map(renderChart)}
         </div>

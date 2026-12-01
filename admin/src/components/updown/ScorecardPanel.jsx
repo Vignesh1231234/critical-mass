@@ -193,7 +193,7 @@ export default function ScorecardPanel({ scorecard, perp: perpOverride }) {
       {totalEvaluated > 0 && (
         <div className="mb-4">
           <div className="text-xs text-gray-400 mb-1.5 font-medium">By Timeframe</div>
-          <div className="grid grid-cols-6 gap-1">
+          <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6 gap-1">
             {TF_ORDER.map(tf => {
               const data = byTimeframe?.[tf]
               return (

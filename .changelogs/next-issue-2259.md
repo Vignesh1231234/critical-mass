@@ -1,0 +1,1 @@
+- Fix horizontal page overflow and improve the fit of trade inputs, scorecard tiles, signal indicators, and price charts on narrow UpDown screens.

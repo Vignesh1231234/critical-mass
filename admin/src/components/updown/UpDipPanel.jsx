@@ -160,20 +160,20 @@ function ShadowBook({ book }) {
       )}
 
       {s && (
-        <div className="grid grid-cols-4 gap-1.5 mb-2 text-xs">
-          <div className="bg-gray-900 rounded-sm px-2 py-1">
+        <div className="grid grid-cols-2 gap-1.5 mb-2 text-xs">
+          <div className="min-w-0 wrap-anywhere bg-gray-900 rounded-sm px-2 py-1">
             <div className="text-gray-400 text-2xs">Trades</div>
             <div className="font-mono">{s.cycles}</div>
           </div>
-          <div className="bg-gray-900 rounded-sm px-2 py-1">
+          <div className="min-w-0 wrap-anywhere bg-gray-900 rounded-sm px-2 py-1">
             <div className="text-gray-400 text-2xs">Wins</div>
             <div className="font-mono">{s.wins}</div>
           </div>
-          <div className="bg-gray-900 rounded-sm px-2 py-1">
+          <div className="min-w-0 wrap-anywhere bg-gray-900 rounded-sm px-2 py-1">
             <div className="text-gray-400 text-2xs">Losses</div>
             <div className="font-mono">{s.losses}</div>
           </div>
-          <div className="bg-gray-900 rounded-sm px-2 py-1">
+          <div className="min-w-0 wrap-anywhere bg-gray-900 rounded-sm px-2 py-1">
             <div className="text-gray-400 text-2xs">P&L</div>
             <div className={`font-mono font-semibold ${pnlColor(s.pnl)}`}>{signedUsd(s.pnl)}</div>
           </div>
@@ -269,16 +269,16 @@ function UpDipPanel({ data, error, load }) {
       )}
 
       {s && (
-        <div className="grid grid-cols-3 gap-1.5 mb-2 text-xs">
-          <div className="bg-gray-900 rounded-sm px-2 py-1">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-1.5 mb-2 text-xs">
+          <div className="min-w-0 wrap-anywhere bg-gray-900 rounded-sm px-2 py-1">
             <div className="text-gray-400 text-2xs">Paper P&L</div>
             <div className={`font-mono font-semibold ${pnlColor(s.pnl)}`}>{signedUsd(s.pnl)}</div>
           </div>
-          <div className="bg-gray-900 rounded-sm px-2 py-1">
+          <div className="min-w-0 wrap-anywhere bg-gray-900 rounded-sm px-2 py-1">
             <div className="text-gray-400 text-2xs">W/L</div>
             <div className="font-mono">{s.wins}/{s.losses}</div>
           </div>
-          <div className="bg-gray-900 rounded-sm px-2 py-1">
+          <div className="min-w-0 wrap-anywhere bg-gray-900 rounded-sm px-2 py-1">
             <div className="text-gray-400 text-2xs">Worst</div>
             <div className={`font-mono ${pnlColor(s.worst)}`}>{signedUsd(s.worst)}</div>
           </div>
