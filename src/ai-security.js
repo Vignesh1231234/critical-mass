@@ -15,6 +15,43 @@ const MAX_REDIRECTS = 5;
 const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 
 /**
+ * Remove complete reasoning blocks, preserving any unmatched opening tag.
+ * @param {unknown} text
+ */
+const stripThinkBlocks = (text) => {
+  if (typeof text !== 'string') return '';
+
+  const open = '<think>';
+  const close = '</think>';
+  const parts = [];
+  let offset = 0;
+  for (;;) {
+    const start = text.indexOf(open, offset);
+    if (start === -1) break;
+    const end = text.indexOf(close, start + open.length);
+    // No later opening tag can have a closing tag either.
+    if (end === -1) break;
+    if (start > offset) parts.push(text.slice(offset, start));
+    offset = end + close.length;
+  }
+  if (offset === 0) return text;
+  parts.push(text.slice(offset));
+  return parts.join('');
+};
+
+/**
+ * Slice from the first opening brace to the last closing brace.
+ * @param {unknown} text
+ */
+const extractJsonObject = (text) => {
+  if (typeof text !== 'string') return null;
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  const end = text.lastIndexOf('}');
+  return end > start ? text.slice(start, end + 1) : null;
+};
+
+/**
  * Replace secret-looking values (and declared secretEnvVars) with REDACTED.
  * @param {any} value
  * @returns {any}
@@ -190,4 +227,15 @@ const createAllowlistedFetch = (allowedOrigins, fetchImpl = globalThis.fetch) =>
   }
 };
 
-module.exports = { AiEndpointError, MAX_RESPONSE_BYTES, REDACTED, createAllowlistedFetch, parseAllowedOrigins, redactSecrets, restoreRedactedValues, validateProvider };
+module.exports = {
+  AiEndpointError,
+  MAX_RESPONSE_BYTES,
+  REDACTED,
+  createAllowlistedFetch,
+  extractJsonObject,
+  parseAllowedOrigins,
+  redactSecrets,
+  restoreRedactedValues,
+  stripThinkBlocks,
+  validateProvider,
+};

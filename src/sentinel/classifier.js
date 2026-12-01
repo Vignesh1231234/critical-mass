@@ -11,7 +11,7 @@ const { readFile } = require('fs/promises');
 const path = require('path');
 const { createContextLogger } = require('../logger');
 const { SENTINEL_DEFAULTS } = require('../config-utils');
-const { createAllowlistedFetch, parseAllowedOrigins, validateProvider } = require('../ai-security');
+const { createAllowlistedFetch, extractJsonObject, parseAllowedOrigins, stripThinkBlocks, validateProvider } = require('../ai-security');
 const { DATA_DIR } = require('../paths');
 
 /** Classification is provider-scoped; the provider travels per call. */
@@ -197,11 +197,10 @@ Return:
 
     const result = await response.json();
     signal.throwIfAborted();
-    const content = result.choices?.[0]?.message?.content || '';
-    const jsonMatch = content.replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
+    const json = extractJsonObject(stripThinkBlocks(result?.choices?.[0]?.message?.content));
+    if (json === null) return null;
 
-    const parsed = JSON.parse(jsonMatch[0]);
+    const parsed = JSON.parse(json);
 
     // Validate against the enum rather than defaulting severity to 'info' — a missing/
     // invalid severity must fall back to the keyword classification via resolveSeverity()

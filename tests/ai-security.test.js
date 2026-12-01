@@ -2,7 +2,30 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 
-const { MAX_RESPONSE_BYTES, REDACTED, createAllowlistedFetch, redactSecrets, restoreRedactedValues, validateProvider } = require('../src/ai-security');
+const {
+  MAX_RESPONSE_BYTES, REDACTED, createAllowlistedFetch, extractJsonObject,
+  redactSecrets, restoreRedactedValues, stripThinkBlocks, validateProvider,
+} = require('../src/ai-security');
+
+describe('AI provider response text', () => {
+  it('removes complete blocks and retains intervening text and an unmatched tail', () => {
+    const text = 'Before<think>{"one":1}</think>between<think>line\nbreak</think>after<think>unfinished';
+    assert.equal(stripThinkBlocks(text), 'Beforebetweenafter<think>unfinished');
+  });
+
+  it('uses the first opening brace and last closing brace', () => {
+    assert.equal(extractJsonObject('Before {"outer":{"inner":1}} after'), '{"outer":{"inner":1}}');
+    assert.equal(extractJsonObject('{} {}'), '{} {}');
+    assert.equal(extractJsonObject('} before {'), null);
+  });
+
+  it('handles missing or non-string text without coercion', () => {
+    for (const value of [undefined, null, 42, ['{}'], { content: '{}' }]) {
+      assert.equal(stripThinkBlocks(value), '');
+      assert.equal(extractJsonObject(value), null);
+    }
+  });
+});
 
 const listen = async (handler) => {
   const server = http.createServer(handler);

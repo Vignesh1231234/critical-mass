@@ -1,6 +1,7 @@
 // @ts-check
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const { loadClassifier } = require('./helpers/sentinel-classifier-fixture');
 
 const {
   classifyByKeywords,
@@ -9,6 +10,44 @@ const {
   VALID_SEVERITIES,
   SEVERITY_RANK,
 } = require('../src/sentinel/classifier');
+
+describe('Sentinel AI reply parsing', () => {
+  const classifyReply = (content) => {
+    const { classifier } = loadClassifier({
+      fetch: async () => ({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content } }] }),
+      }),
+    });
+    const item = { title: 'Trading halt', description: 'Trading paused', source: 'test' };
+    return classifier.classifyByAI(item, { enabled: true, maxPerHour: 10 });
+  };
+
+  it('classifies a fenced reply surrounded by reasoning blocks and prose', async () => {
+    const content = '<think>{"severity":"info"}</think>Result:\n```json\n' +
+      '{"category":"market_event","severity":"warning","summary":"Trading paused"}\n' +
+      '```<think>{"severity":"critical"}</think>End of reply';
+    const result = await classifyReply(content);
+    assert.equal(result?.category, 'market_event');
+    assert.equal(result?.severity, 'warning');
+    assert.equal(result?.summary, 'Trading paused');
+  });
+
+  it('ignores non-string provider content', async () => {
+    assert.equal(await classifyReply({ text: '{"severity":"critical"}' }), null);
+  });
+
+  for (const token of ['<think>', '{']) {
+    it(`quickly rejects 1 MiB of unmatched ${token}`, async () => {
+      const content = token.repeat(Math.ceil(1024 ** 2 / token.length)).slice(0, 1024 ** 2);
+      const start = performance.now();
+      const result = await classifyReply(content);
+      const elapsed = performance.now() - start;
+      assert.equal(result, null);
+      assert.ok(elapsed < 100, `Parsing took ${elapsed.toFixed(1)} ms`);
+    });
+  }
+});
 
 // issue #212F — the AI classification is fed attacker-influenceable RSS content and
 // must never be allowed to downgrade the keyword-derived severity, nor propagate an

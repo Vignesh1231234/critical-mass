@@ -61,7 +61,9 @@ describe('parseFiniteNumber', () => {
 
 describe('parseExtractedResponse', () => {
   it('strips think tags, fences and preamble, then sanitizes', () => {
-    const reply = '<think>hmm {"x":1}</think>Here you go:\n```json\n{"screenType":"order","direction":"Up","contracts":"3","evil":"x"}\n```';
+    const reply = '<think>hmm {"x":1}</think>Here you go:\n```json\n' +
+      '{"screenType":"order","direction":"Up","contracts":"3","evil":"x"}\n' +
+      '```<think>{"x":2}</think>End of reply';
     assert.deepEqual(parseExtractedResponse(reply), { screenType: 'order', direction: 'Up', contracts: 3 });
   });
 
@@ -72,6 +74,16 @@ describe('parseExtractedResponse', () => {
   it('throws on malformed JSON', () => {
     assert.throws(() => parseExtractedResponse('{not json}'));
   });
+
+  for (const token of ['<think>', '{']) {
+    it(`quickly rejects 1 MiB of unmatched ${token}`, () => {
+      const content = token.repeat(Math.ceil(1024 ** 2 / token.length)).slice(0, 1024 ** 2);
+      const start = performance.now();
+      assert.throws(() => parseExtractedResponse(content), /No JSON object found/);
+      const elapsed = performance.now() - start;
+      assert.ok(elapsed < 100, `Parsing took ${elapsed.toFixed(1)} ms`);
+    });
+  }
 });
 
 describe('applyExpiry', () => {
@@ -182,6 +194,12 @@ describe('createVisionClient.analyzeScreenshot', () => {
     const result = await client.analyzeScreenshot(baseArgs(makeLogger()));
     assert.equal(result.status, 422);
     assert.equal(result.raw, '');
+  });
+
+  it('returns 422 with an empty raw reply for non-string message content', async () => {
+    const { client } = makeClient({ fetchImpl: () => okResponse({ text: '{"screenType":"select"}' }) });
+    const result = await client.analyzeScreenshot(baseArgs(makeLogger()));
+    assert.deepEqual(result, { ok: false, status: 422, error: 'AI returned unparseable response', raw: '' });
   });
 
   it('tolerates a non-ok response whose body cannot be read', async () => {

@@ -1,0 +1,1 @@
+- Keep Sentinel and UpDown screenshot analysis responsive when AI providers return large, malformed replies.

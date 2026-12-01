@@ -8,7 +8,7 @@
  * dependency: the route validates the HTTP request and shapes the response.
  */
 
-const { AiEndpointError, createAllowlistedFetch, validateProvider } = require('../ai-security');
+const { AiEndpointError, createAllowlistedFetch, extractJsonObject, stripThinkBlocks, validateProvider } = require('../ai-security');
 
 // Strictly parse a finite number, or NaN. Unlike parseFloat, this rejects
 // numeric-prefix junk, empty strings, arrays, and booleans.
@@ -123,22 +123,17 @@ For "position" screen:
 If you cannot read a value, use null. Return ONLY the JSON object.`;
 
 /**
- * Strip thinking tags / markdown fences / preamble and parse the first JSON
- * object in a model reply, then sanitize it.
- * @param {string} aiResponse
+ * Strip thinking blocks and markdown fences, then parse and sanitize the JSON
+ * object slice in a model reply.
+ * @param {unknown} aiResponse
  * @returns {Record<string, unknown>}
  * @throws {Error} when no JSON object is found or it fails to parse
  */
 const parseExtractedResponse = (aiResponse) => {
-  let cleaned = aiResponse;
-  // Strip <think>...</think> blocks (thinking/reasoning models)
-  cleaned = cleaned.replace(/<think>[\s\S]*?<\/think>/g, '');
-  // Strip markdown code fences
-  cleaned = cleaned.replace(/```json\s*/g, '').replace(/```\s*/g, '');
-  // Extract first JSON object from the response
-  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) throw new Error('No JSON object found');
-  const raw = JSON.parse(jsonMatch[0]);
+  const cleaned = stripThinkBlocks(aiResponse).replace(/```json\s*/g, '').replace(/```\s*/g, '');
+  const json = extractJsonObject(cleaned);
+  if (json === null) throw new Error('No JSON object found');
+  const raw = JSON.parse(json);
 
   // Sanitize key names and value types before the fields reach expiry
   // conversion or the operator-facing contract and position forms.
@@ -251,7 +246,8 @@ const createVisionClient = ({ fetchImpl, allowedOrigins }) => {
       }
 
       const result = await response.json();
-      aiResponse = result.choices?.[0]?.message?.content || '';
+      const content = result?.choices?.[0]?.message?.content;
+      aiResponse = typeof content === 'string' ? content : '';
     } catch (err) {
       const isSsrfBlock = err instanceof AiEndpointError;
       logger.error(`❌ 🤖 UpDown screenshot AI failed: ${err.message}`, {
