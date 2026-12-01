@@ -103,6 +103,7 @@ const TimeframePriceChart = memo(function TimeframePriceChart({
 }) {
   return (
     <BTCPriceChart
+      ariaLabel={`BTC ${label} price chart`}
       exchange="coinbase"
       historyUrl={HISTORY_URL}
       expectedSource={priceSource}

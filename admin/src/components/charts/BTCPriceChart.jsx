@@ -97,6 +97,7 @@ function IndicatorSubChart({ kind, data, timeframe }) {
  * Shared composable BTC price chart.
  *
  * @param {Object} props
+ * @param {string} [props.ariaLabel] - accessible name for the main price plot
  * @param {string} props.exchange - 'cryptocom' | 'coinbase'
  * @param {number} [props.tickPrice] - live price from socket
  * @param {number} [props.tickTimestamp] - live tick timestamp
@@ -161,6 +162,7 @@ function BTCPriceChart({
   height = 260,
   className,
   headerLabel,
+  ariaLabel,
 }) {
   const isHA = chartType === 'heikinAshi'
 
@@ -420,6 +422,7 @@ function BTCPriceChart({
         <div className="space-y-0">
           {/* Main Price Chart */}
           <CartesianChart
+            ariaLabel={ariaLabel ?? `BTC ${isIntervalMode ? interval : view} price chart`}
             data={displayData}
             height={height}
             margin={MAIN_MARGIN}

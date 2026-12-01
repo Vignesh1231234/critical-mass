@@ -147,6 +147,19 @@ describe('readouts', () => {
 })
 
 describe('chart', () => {
+  it('names the price chart by interval and hides the non-interactive volume chart', async () => {
+    const { container } = await show()
+    expect(screen.getByRole('application', {
+      name: 'BTC 1s price chart: use the left and right arrow keys to inspect samples',
+    }).getAttribute('tabindex')).toBe('0')
+    const volume = container.querySelector('.volume-buy').closest('svg')
+    expect(volume.getAttribute('aria-hidden')).toBe('true')
+    expect(volume.hasAttribute('tabindex')).toBe(false)
+
+    fireEvent.click(button('5s'))
+    expect(screen.getByRole('application', { name: /^BTC 5s price chart:/ })).toBeTruthy()
+  })
+
   it('draws a candle per traded slot and none in a gap', async () => {
     const { container } = await show()
     expect(container.querySelectorAll('.candle')).toHaveLength(70)

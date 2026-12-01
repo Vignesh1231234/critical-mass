@@ -7,6 +7,7 @@ import { CartesianChart } from '../src/components/charts/primitives/CartesianCha
 import BTCPriceChart from '../src/components/charts/BTCPriceChart'
 import Backtest from '../src/components/Backtest'
 import ScorecardAnalysis from '../src/components/updown/ScorecardAnalysis'
+import PriceChart from '../src/components/updown/PriceChart'
 
 const candles = vi.hoisted(() => ({ chartData: [] }))
 vi.mock('../src/hooks/useCandleData', () => ({
@@ -66,6 +67,18 @@ describe('TooltipContent', () => {
 })
 
 describe('CartesianChart', () => {
+  it('exposes only named static charts to assistive technology', () => {
+    stubBox(400, 200)
+    const data = [{ v: 1 }, { v: 2 }]
+    const { container, rerender } = render(<CartesianChart data={data} height={200} />)
+    expect(container.querySelector('svg.cartesian-chart').getAttribute('aria-hidden')).toBe('true')
+
+    rerender(<CartesianChart ariaLabel="Daily volume" data={data} height={200} />)
+    const image = screen.getByRole('img', { name: 'Daily volume' })
+    expect(image.hasAttribute('aria-hidden')).toBe(false)
+    expect(image.hasAttribute('tabindex')).toBe(false)
+  })
+
   it('breaks a line at empty samples unless connectNulls is set', () => {
     stubBox(400, 200)
     const data = [{ v: 1 }, { v: 2 }, { v: null }, { v: 3 }, { v: 4 }]
@@ -80,7 +93,7 @@ describe('CartesianChart', () => {
     stubBox(400, 200)
     const data = [{ t: 'a', v: 1 }, { t: 'b', v: 2 }, { t: 'c', v: 3 }]
     const { container } = render(<CartesianChart data={data} height={200} xAxis={{ dataKey: 't' }} tooltip={{}} series={[{ dataKey: 'v' }]} />)
-    const svg = container.querySelector('svg.cartesian-chart')
+    const svg = screen.getByRole('application', { name: 'Chart: use the left and right arrow keys to inspect samples' })
     expect(svg.getAttribute('tabindex')).toBe('0')
     const label = () => container.querySelector('.chart-tooltip p')?.textContent
     fireEvent.keyDown(svg, { key: 'ArrowRight' })
@@ -123,6 +136,20 @@ describe('BTCPriceChart', () => {
     candles.chartData = [50000, 50100, 50200, 50300, 50400].map((price, i) => ({
       label: '12:00', price, haOpen: price - 20, haClose: price + 20, haHigh: price + 40, haLow: price - 40,
     }))
+  })
+
+  it('names the price chart using its current view or interval', () => {
+    const { rerender } = render(<BTCPriceChart exchange="coinbase" />)
+    expect(screen.getByRole('application', { name: /^BTC 1h price chart:/ })).toBeTruthy()
+    rerender(<BTCPriceChart exchange="coinbase" defaultInterval="1m" />)
+    expect(screen.getByRole('application', { name: /^BTC 1m price chart:/ })).toBeTruthy()
+  })
+
+  it('exposes a distinct accessible name for each UpDown timeframe chart', () => {
+    render(<PriceChart />)
+    const names = screen.getAllByRole('application').map(chart => chart.getAttribute('aria-label'))
+    const timeframes = ['1m', '3m', '5m', '10m', '15m', '30m', '1h', '2h', '4h', '1d', '1W']
+    expect(names).toEqual(timeframes.map(tf => `BTC ${tf} price chart: use the left and right arrow keys to inspect samples`))
   })
 
   it('renders price ticks, a positioned reference line and a hovered-index tooltip', () => {
@@ -206,6 +233,29 @@ describe('Backtest portfolio chart', () => {
 })
 
 describe('ScorecardAnalysis charts', () => {
+  it('names the heatmap table and exposes its headers and sample counts', async () => {
+    const analysis = {
+      summary: { predictions: 10, outcomes: 4 },
+      catalog: { indicators: [{ key: 'rsi', label: 'RSI' }], timeframes: ['1m', '5m', '15m'] },
+      heatmap: { rsi: {
+        '1m': { correct: 2, total: 3, accuracy: 66.7 },
+        '5m': { correct: 0, total: 2, accuracy: 0 },
+        '15m': { correct: 0, total: 0, accuracy: null },
+      } },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => analysis })))
+    render(<BrowserRouter><ScorecardAnalysis /></BrowserRouter>)
+
+    const heatmap = within(await screen.findByRole('table', { name: 'Indicator × Timeframe Accuracy' }))
+    const headers = heatmap.getAllByRole('columnheader')
+    expect(headers.map(header => header.textContent)).toEqual(['Indicator', '1m', '5m', '15m'])
+    expect(headers.map(header => header.scope)).toEqual(['col', 'col', 'col', 'col'])
+    expect(heatmap.getByRole('rowheader', { name: 'RSI' }).scope).toBe('row')
+    expect(heatmap.getByRole('cell', { name: /^67%\s*\(2 of 3\)$/ }).className).toContain('bg-green-900/60')
+    expect(heatmap.getByRole('cell', { name: /^0%\s*\(0 of 2\)$/ }).className).toContain('bg-red-900/50')
+    expect(heatmap.getByRole('cell', { name: 'No data' }).className).toContain('bg-gray-700/50')
+  })
+
   it('draws accuracy ticks, the 50% coin-flip line and hovered tooltips', async () => {
     stubBox(600, 192)
     const analysis = {
@@ -231,7 +281,10 @@ describe('ScorecardAnalysis charts', () => {
     await screen.findByText('Accuracy Over Time')
     await waitFor(() => expect(container.querySelectorAll('svg.cartesian-chart')).toHaveLength(3))
 
-    const [accuracy, trends, weights] = [...container.querySelectorAll('svg.cartesian-chart')].map((svg) => svg.parentElement)
+    const names = ['Accuracy Over Time', 'Indicator Accuracy Trends', 'Weight Evolution']
+    const [accuracy, trends, weights] = names.map(name => screen.getByRole('application', {
+      name: `${name} chart: use the left and right arrow keys to inspect samples`,
+    }).parentElement)
     const [xAxis, yAxis] = axes(accuracy)
     expect(tickLabels(xAxis)).toEqual(['10-18 09:00', '10-18 10:00', '10-18 11:00'])
     expect(tickLabels(yAxis)).toEqual(['0', '20', '40', '60', '80', '100'])
