@@ -536,6 +536,7 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
       completionPercentage: parseFloat(order.completion_percentage || 0),
       totalFees: parseFloat(order.total_fees || 0),
       createdTime: order.created_time,
+      clientOrderId: order.client_order_id || null,
     };
   };
 
@@ -681,6 +682,7 @@ const createCoinbaseAdapter = (keysPath = null, { sleep = defaultSleep, random =
         price,
         filledSize,
         createdTime: order.created_time,
+        clientOrderId: order.client_order_id || null,
       };
     });
     if (truncated) Object.defineProperty(orders, 'incomplete', { value: true });

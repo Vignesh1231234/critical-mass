@@ -682,6 +682,7 @@ const createCryptocomAdapter = (keysPath = null) => {
       createdTime: order.create_time
         ? new Date(order.create_time).toISOString()
         : new Date().toISOString(),
+      clientOrderId: order.client_oid || null,
     };
   };
 
@@ -721,6 +722,7 @@ const createCryptocomAdapter = (keysPath = null) => {
         createdTime: order.create_time
           ? new Date(order.create_time).toISOString()
           : new Date().toISOString(),
+        clientOrderId: order.client_oid || null,
       };
     });
   };

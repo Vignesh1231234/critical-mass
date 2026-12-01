@@ -220,6 +220,8 @@
  * @property {number} completionPercentage - Percentage completed
  * @property {number} totalFees - Total fees for order
  * @property {string} createdTime - ISO timestamp when order was created
+ * @property {string|null} [clientOrderId] - Client order id the order was placed with
+ *   (Coinbase/Gemini `client_order_id`, Crypto.com `client_oid`); null when absent
  */
 
 /**
@@ -235,6 +237,9 @@
  * @property {number} price - Limit price the order was placed at
  * @property {number} filledSize - Amount filled
  * @property {string} createdTime - ISO timestamp
+ * @property {string|null} [clientOrderId] - Client order id the order was placed with
+ *   (Coinbase/Gemini `client_order_id`, Crypto.com `client_oid`); null when absent.
+ *   Regime-engine orders carry a fund-scoped id (src/engine-client-order-id.js).
  */
 
 /**

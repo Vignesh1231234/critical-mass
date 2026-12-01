@@ -336,3 +336,85 @@ describe('adapter getOpenOrders() shape parity (issue #684)', () => {
     }
   });
 });
+
+// Startup recovery tells this fund's own orphaned orders apart from everyone
+// else's by the client order id the engine sent, so every adapter must carry
+// the exchange's client id field through (null when the exchange omits it).
+describe('adapters report the order\'s clientOrderId', () => {
+  const TAG = 'cm1a2b3c-0123456789abcdef01234567';
+
+  const withCoinbase = async (response, run) => {
+    const { privateKey } = crypto.generateKeyPairSync('ec', {
+      namedCurve: 'prime256v1',
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+    const keysPath = path.join(os.tmpdir(), `coinbase-client-id-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    fs.writeFileSync(keysPath, JSON.stringify({ name: 'organizations/test/apiKeys/test-key', privateKey }));
+    try {
+      const adapter = createCoinbaseAdapter(keysPath);
+      global.fetch = async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => response });
+      await run(adapter);
+    } finally {
+      fs.rmSync(keysPath, { force: true });
+    }
+  };
+  const withKeyed = async (create, label, response, run) => {
+    const keysPath = path.join(os.tmpdir(), `${label}-client-id-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    fs.writeFileSync(keysPath, JSON.stringify({ apiKey: 'test-api-key-123', apiSecret: 'test-api-secret-456' }));
+    try {
+      const adapter = create(keysPath);
+      global.fetch = async () => ({ ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify(response) });
+      await run(adapter);
+    } finally {
+      fs.rmSync(keysPath, { force: true });
+    }
+  };
+
+  const coinbaseOrder = (extra = {}) => ({
+    order_id: 'CB-ID', product_id: 'BTC-USDC', side: 'SELL', status: 'OPEN', filled_size: '0',
+    created_time: '2026-01-01T00:00:00Z',
+    order_configuration: { limit_limit_gtc: { base_size: '1', limit_price: '100' } },
+    ...extra,
+  });
+  const geminiOrder = (extra = {}) => ({
+    order_id: 777, symbol: 'btcusd', side: 'sell', is_live: true, executed_amount: '0',
+    original_amount: '1', remaining_amount: '1', price: '100', timestampms: 1750000000000,
+    ...extra,
+  });
+  const cryptocomOrder = (extra = {}) => ({
+    order_id: 'CDC-ID', instrument_name: 'BTC_USD', side: 'SELL', status: 'ACTIVE', quantity: '1',
+    cumulative_quantity: '0', price: '100', create_time: 1750000000000,
+    ...extra,
+  });
+
+  it('Coinbase maps client_order_id on getOpenOrders and getOrder', async () => {
+    await withCoinbase({ orders: [coinbaseOrder({ client_order_id: TAG }), coinbaseOrder({ order_id: 'CB-2' })], has_next: false }, async (adapter) => {
+      const orders = await adapter.getOpenOrders('BTC-USDC');
+      assert.deepEqual(orders.map(o => o.clientOrderId), [TAG, null]);
+    });
+    await withCoinbase({ order: coinbaseOrder({ client_order_id: TAG }) }, async (adapter) => {
+      assert.equal((await adapter.getOrder('CB-ID')).clientOrderId, TAG);
+    });
+  });
+
+  it('Gemini maps client_order_id on getOpenOrders and getOrder', async () => {
+    await withKeyed(createGeminiAdapter, 'gemini', [geminiOrder({ client_order_id: TAG }), geminiOrder({ order_id: 778 })], async (adapter) => {
+      const orders = await adapter.getOpenOrders('BTC-USD');
+      assert.deepEqual(orders.map(o => o.clientOrderId), [TAG, null]);
+    });
+    await withKeyed(createGeminiAdapter, 'gemini', geminiOrder({ client_order_id: TAG }), async (adapter) => {
+      assert.equal((await adapter.getOrder('777')).clientOrderId, TAG);
+    });
+  });
+
+  it('Crypto.com maps client_oid on getOpenOrders and getOrder', async () => {
+    await withKeyed(createCryptocomAdapter, 'cryptocom', { code: 0, result: { data: [cryptocomOrder({ client_oid: TAG }), cryptocomOrder({ order_id: 'CDC-2' })] } }, async (adapter) => {
+      const orders = await adapter.getOpenOrders('BTC-USD');
+      assert.deepEqual(orders.map(o => o.clientOrderId), [TAG, null]);
+    });
+    await withKeyed(createCryptocomAdapter, 'cryptocom', { code: 0, result: cryptocomOrder({ client_oid: TAG }) }, async (adapter) => {
+      assert.equal((await adapter.getOrder('CDC-ID')).clientOrderId, TAG);
+    });
+  });
+});

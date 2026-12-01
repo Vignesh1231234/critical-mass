@@ -546,6 +546,7 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
       completionPercentage: originalAmount > 0 ? (executedAmount / originalAmount) * 100 : 0,
       totalFees: 0, // Gemini fees are deducted from proceeds, need to calculate separately
       createdTime: new Date(result.timestampms).toISOString(),
+      clientOrderId: result.client_order_id || null,
     };
   };
 
@@ -659,6 +660,7 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
           price: finiteFloat(order.price),
           filledSize,
           createdTime: new Date(order.timestampms).toISOString(),
+          clientOrderId: order.client_order_id || null,
         };
       });
   };

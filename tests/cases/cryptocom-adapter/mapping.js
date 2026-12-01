@@ -104,6 +104,7 @@ describe('Crypto.com getOpenOrders mapping', () => {
       orderId: '111', productId: 'BTC_USDT', side: 'BUY', status: 'OPEN',
       size: 0.5, originalSize: 0.5, filledSize: 0, price: 60000,
       createdTime: new Date(1700000000000).toISOString(),
+      clientOrderId: null,
     });
     assert.equal(orders[1].orderId, '222');
     assert.equal(orders[1].side, 'SELL');
