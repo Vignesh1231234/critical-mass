@@ -26,6 +26,8 @@ const {
   SNAPSHOT_FUND_KEYS,
   SNAPSHOT_REGIME_KEYS,
   SNAPSHOT_GLOBAL_KEYS,
+  GLOBAL_KEYS_EXCLUDED_FROM_FUND_CONFIG,
+  GLOBAL_SECRET_KEYS,
   REGIME_DEFAULTS,
 } = require('../src/config-utils');
 
@@ -409,6 +411,61 @@ describe('backup config portability — manifest round-trip (#430)', () => {
     });
     transferArchive(source, dest, created.filename);
     assert.equal(restoreBackup(created.filename, { paths: dest.paths, acceptFundRemoval: true }).success, true);
+    assert.deepEqual(fundIdentities(dest), ['coinbase/ETH-USDC']);
+  });
+});
+
+describe('backup config portability — global settings (#2181)', () => {
+  const settings = {
+    updown: { priceSource: 'cryptocom' },
+    arbitrage: {
+      enabled: true,
+      alertMinNetBps: 85,
+      minAlertNotionalUsd: 750,
+      quoteCurrencies: ['USD', 'USDC'],
+      venues: { coinbase: { takerFeeBps: 25 }, cryptocom: { takerFeeBps: 35 } },
+    },
+  };
+
+  it('classifies each fund-excluded global section as secret or portable', () => {
+    for (const key of GLOBAL_KEYS_EXCLUDED_FROM_FUND_CONFIG) {
+      assert.notEqual(GLOBAL_SECRET_KEYS.includes(key), SNAPSHOT_GLOBAL_KEYS.includes(key), key);
+    }
+  });
+
+  it('restores the UpDown price source with its state and preserves customized arbitrage settings', async () => {
+    const source = makeInstall('source', SOURCE_BASE, { global: settings });
+    const state = { priceSource: 'cryptocom' };
+    writeJson(path.join(source.dataDir, 'updown-state.json'), state);
+    const created = await createBackup({ paths: source.paths });
+    assert.equal(created.success, true, created.error);
+
+    const dest = makeInstall('dest', DEST_BASE);
+    transferArchive(source, dest, created.filename);
+    const restored = restoreBackup(created.filename, { paths: dest.paths, acceptFundRemoval: true });
+    assert.equal(restored.success, true, restored.error);
+
+    const { updown, arbitrage } = effectiveConfig(dest).global;
+    assert.deepEqual({ updown, arbitrage }, settings);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dest.dataDir, 'updown-state.json'), 'utf8')), state);
+  });
+
+  it('restores a version-1 revision-127 archive and preserves settings that it omitted', async () => {
+    const source = makeInstall('source', SOURCE_BASE, { global: settings });
+    const created = await createBackup({ paths: source.paths });
+    assert.equal(created.success, true, created.error);
+    const config = buildConfigSnapshot(effectiveConfig(source));
+    config.fieldRevision = 127;
+    delete config.global.updown;
+    delete config.global.arbitrage;
+    replaceManifest(source, created.filename, JSON.stringify({ manifestVersion: 1, config }));
+
+    const dest = makeInstall('dest', DEST_BASE, { global: settings });
+    transferArchive(source, dest, created.filename);
+    const restored = restoreBackup(created.filename, { paths: dest.paths, acceptFundRemoval: true });
+    assert.equal(restored.success, true, restored.error);
+    const { updown, arbitrage } = effectiveConfig(dest).global;
+    assert.deepEqual({ updown, arbitrage }, settings);
     assert.deepEqual(fundIdentities(dest), ['coinbase/ETH-USDC']);
   });
 });

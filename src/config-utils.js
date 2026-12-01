@@ -703,22 +703,16 @@ const clearDeletedPair = (exchangeBlock, pair) => {
   return { ...exchangeBlock, [DELETED_PAIRS_KEY]: list.filter((p) => p !== pair) };
 };
 
-/**
- * Global sub-objects that must NEVER be merged into per-fund configs.
- * They carry secrets (notifications.telegram.botToken) or unrelated global
- * settings (sentinel, backup, aggressivenessPresets), and fund configs are
- * returned verbatim by API routes (e.g. legacy GET /api/config on an
- * unauthenticated listener). Consumers that need these sub-objects read them
- * via the dedicated accessors: getNotificationConfig, getSentinelConfig,
- * getBackupConfig, getAggressivenessPresets, getUpDownConfig.
- */
+/** Credential-bearing global sections stay on the destination during restore. */
+const GLOBAL_SECRET_KEYS = Object.freeze(['notifications', 'sentinel']);
+
+/** Non-secret global-only sections travel with portable backups. */
+const GLOBAL_PORTABLE_SECTION_KEYS = Object.freeze(['backup', 'aggressivenessPresets', 'updown', 'arbitrage']);
+
+/** Global-only sections stay out of fund configs, which API routes can return verbatim. */
 const GLOBAL_KEYS_EXCLUDED_FROM_FUND_CONFIG = Object.freeze([
-  'notifications',
-  'sentinel',
-  'updown',
-  'arbitrage',
-  'backup',
-  'aggressivenessPresets',
+  ...GLOBAL_SECRET_KEYS,
+  ...GLOBAL_PORTABLE_SECTION_KEYS,
 ]);
 
 /**
@@ -1450,8 +1444,11 @@ module.exports = {
   deepMerge,
   writeUserConfigFile,
   resolveBaseConfigFile,
-  // Secret handling
+  // Global section classification
+  GLOBAL_SECRET_KEYS,
+  GLOBAL_PORTABLE_SECTION_KEYS,
   GLOBAL_KEYS_EXCLUDED_FROM_FUND_CONFIG,
+  // Secret handling
   maskSecret,
   isMaskedSecret,
   // Internal helpers exported ONLY so config-snapshot.js (issue #727) can

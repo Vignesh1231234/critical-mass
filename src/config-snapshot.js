@@ -26,6 +26,7 @@ const { isDeepStrictEqual } = require('util');
 const {
   DEFAULTS,
   GLOBAL_DEFAULTS,
+  GLOBAL_PORTABLE_SECTION_KEYS,
   REGIME_DEFAULTS,
   normalizeToMultiExchange,
   normalizeExchangeBlock,
@@ -97,10 +98,10 @@ const SNAPSHOT_REGIME_KEYS = Object.freeze([
  * bot token and the AI-classification credentials. Restore leaves the
  * destination's own copies of both untouched.
  */
-const SNAPSHOT_GLOBAL_KEYS = Object.freeze([
+const SNAPSHOT_GLOBAL_KEYS = Object.freeze([...new Set([
   ...Object.keys(GLOBAL_DEFAULTS),
-  'aggressivenessPresets',
-]);
+  ...GLOBAL_PORTABLE_SECTION_KEYS,
+])]);
 
 /**
  * Snapshot FIELD revision: how many fields the three allowlists above carry.
@@ -114,10 +115,10 @@ const SNAPSHOT_GLOBAL_KEYS = Object.freeze([
  *
  * Written as a literal, not computed from the lists, so the test that asserts
  * it equals `SNAPSHOT_FUND_KEYS.length + SNAPSHOT_REGIME_KEYS.length +
- * SNAPSHOT_GLOBAL_KEYS.length` fails CI the moment a field is added to
- * DEFAULTS / REGIME_DEFAULTS / GLOBAL_DEFAULTS without bumping it.
+ * SNAPSHOT_GLOBAL_KEYS.length` fails CI when a field is added to an
+ * allowlist without bumping it.
  */
-const CONFIG_SNAPSHOT_FIELD_REVISION = 127;
+const CONFIG_SNAPSHOT_FIELD_REVISION = 129;
 
 /**
  * Copy only the allowlisted, defined keys of `source`, in allowlist order (so
