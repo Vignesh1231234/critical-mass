@@ -40,11 +40,12 @@ describe('Sentinel AI reply parsing', () => {
   for (const token of ['<think>', '{']) {
     it(`quickly rejects 1 MiB of unmatched ${token}`, async () => {
       const content = token.repeat(Math.ceil(1024 ** 2 / token.length)).slice(0, 1024 ** 2);
-      const start = performance.now();
+      // Measure main-thread work without charging CI scheduler delays.
+      const start = process.threadCpuUsage();
       const result = await classifyReply(content);
-      const elapsed = performance.now() - start;
+      const { user, system } = process.threadCpuUsage(start);
       assert.equal(result, null);
-      assert.ok(elapsed < 100, `Parsing took ${elapsed.toFixed(1)} ms`);
+      assert.ok(user + system < 100_000, `Classification used ${(user + system) / 1_000} ms of CPU time`);
     });
   }
 });

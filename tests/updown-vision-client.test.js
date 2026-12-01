@@ -78,10 +78,10 @@ describe('parseExtractedResponse', () => {
   for (const token of ['<think>', '{']) {
     it(`quickly rejects 1 MiB of unmatched ${token}`, () => {
       const content = token.repeat(Math.ceil(1024 ** 2 / token.length)).slice(0, 1024 ** 2);
-      const start = performance.now();
+      const start = process.threadCpuUsage();
       assert.throws(() => parseExtractedResponse(content), /No JSON object found/);
-      const elapsed = performance.now() - start;
-      assert.ok(elapsed < 100, `Parsing took ${elapsed.toFixed(1)} ms`);
+      const { user, system } = process.threadCpuUsage(start);
+      assert.ok(user + system < 100_000, `Parsing used ${(user + system) / 1_000} ms of CPU time`);
     });
   }
 });
