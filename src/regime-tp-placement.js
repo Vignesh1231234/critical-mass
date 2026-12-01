@@ -384,8 +384,9 @@ const createTpPlacement = ({
   /**
    * Cancel a TP the exchange accepted for a body that left celestialBodies
    * while the placement was in flight. It belongs to no body, so nothing is
-   * booked; an unresolved cancel is left for the next startup's orphan
-   * rectification (the order carries this fund's client order id).
+   * booked. An unresolved cancel gates the order with no candidate body: it
+   * blocks nothing, and the reconcile tick retries the cancel and releases
+   * the entry once the order is confirmed closed.
    * @param {Object} body - The detached body
    * @param {string} orderId - The accepted order
    */
@@ -397,8 +398,12 @@ const createTpPlacement = ({
       logger.info(`🧹 [${exchange}] Body ${body.id.slice(-8)} left the position while its TP ${id8} was being placed — cancelled the orphaned order`, { bodyId: body.id, orderId });
       return;
     }
+    const unresolved = !result.cancelled && !result.filled;
+    if (unresolved && !isDryRun) {
+      orphanGate.add(orderId, { matchedBodyIds: [], executed: result.filledSize || 0, reason: `placed for body ${body.id.slice(-8)}, which left mid-placement; cancel unresolved` });
+    }
     logger.warn(
-      `⚠️ [${exchange}] Body ${body.id.slice(-8)} left the position while its TP ${id8} was being placed — orphan cancel ${result.cancelled || result.filled ? `found ${result.filledSize} ${baseCurrency} executed (owned by no body, not booked)` : 'unresolved; the next startup rectifies it'}`,
+      `⚠️ [${exchange}] Body ${body.id.slice(-8)} left the position while its TP ${id8} was being placed — orphan cancel ${unresolved ? 'unresolved; gated so the reconcile tick retries it' : `found ${result.filledSize} ${baseCurrency} executed (owned by no body, not booked)`}`,
       { bodyId: body.id, orderId, cancelled: !!result.cancelled, filled: !!result.filled, filledSize: result.filledSize || 0, error: result.error }
     );
   };

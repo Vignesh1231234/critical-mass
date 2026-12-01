@@ -341,4 +341,40 @@ describe('a body detached while its TP placement was in flight (review round 1)'
       assert.ok(logs.some(([l, m]) => l === level && m.includes('tp-late'.slice(0, 8))), JSON.stringify(logs));
     });
   }
+
+  it('round 5: an unresolved cancel adds a zero-candidate gate entry, so the cancel is retried and the order released automatically', async () => {
+    const { createOrphanGate } = require('../src/orphan-gate');
+    const gate = {};
+    const { api, positionState, live } = make({ orphanGate: gate });
+    Object.assign(gate, createOrphanGate({ positionState, logger: noopLogger, exchange: 'coinbase', productId: 'BTC-USDC', baseCurrency: 'BTC' }));
+    const b = body('buy-1', 0.4, 100);
+    const other = body('buy-2', 0.4, 100);
+    positionState.celestialBodies = [b, other];
+    live.orderExecutor = {
+      placeBodyTpOrder: async (sellQty, tpPrice, bodyId, avgPrice, opts) => {
+        positionState.celestialBodies = [other];
+        if (opts.onAccepted) await opts.onAccepted({ orderId: 'tp-late' });
+        return { success: true, orderId: 'tp-late' };
+      },
+      cancelBodyTpOrder: async () => ({ cancelled: false, filled: false, filledSize: 0 }),
+    };
+    assert.equal(await api.placeBodyTp(b), false);
+    assert.deepEqual(positionState.orphanGate.orders['tp-late'].matchedBodyIds, [], 'sized for no live body');
+    assert.equal(gate.blocks(other.id), false, 'it blocks nothing');
+  });
+
+  it('round 5: a clean cancel adds no gate entry', async () => {
+    const { createOrphanGate } = require('../src/orphan-gate');
+    const gate = {};
+    const { api, positionState, live } = make({ orphanGate: gate });
+    Object.assign(gate, createOrphanGate({ positionState, logger: noopLogger, exchange: 'coinbase', productId: 'BTC-USDC', baseCurrency: 'BTC' }));
+    const b = body('buy-1', 0.4, 100);
+    positionState.celestialBodies = [b];
+    live.orderExecutor = {
+      placeBodyTpOrder: async () => { positionState.celestialBodies = []; return { success: true, orderId: 'tp-late' }; },
+      cancelBodyTpOrder: async () => ({ cancelled: true, filled: false, filledSize: 0 }),
+    };
+    assert.equal(await api.placeBodyTp(b), false);
+    assert.equal(positionState.orphanGate, undefined);
+  });
 });
