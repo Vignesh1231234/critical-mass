@@ -1178,3 +1178,76 @@ describe('#718 merge-snapshot complete fill during a roll-up cancel', () => {
     assert.ok(Math.abs(derived.heldOpenBuyCostBasis - bodyCost) < 0.01, 'held cost matches the bodies');
   });
 });
+
+// ---------------------------------------------------------------------------
+// ensureTakeProfitPlaced — the TP safety net yields to in-flight mutations
+// ---------------------------------------------------------------------------
+
+// Incident 2026-11-21 (Coinbase BTC-USDC): a roll-up cancelled the source
+// body's TP and cleared its tpOrderId, and while the merge awaited the target
+// leg the metrics tick's safety net saw a body with no TP and placed one. The
+// merge then removed the source body, leaving that TP owned by no body.
+describe('ensureTakeProfitPlaced — yields while a merge, reconcile or fill is mutating the position', () => {
+  const placedFor = [];
+  const recordingExecutor = (over = {}) => ({
+    placeBodyTpOrder: async (_qty, _price, bodyId) => {
+      placedFor.push(bodyId);
+      return { success: true, orderId: `tp-race-${placedFor.length}` };
+    },
+    ...over,
+  });
+  beforeEach(() => { placedFor.length = 0; });
+
+  it('places no TP for the roll-up source while the merge holds its lock, and only the merged body gets one', async () => {
+    const targetCancel = deferred();
+    const targetCancelStarted = deferred();
+    const eng = makeEngine({
+      bodies: [makeBody('race-src', 50000, 0.01, 'tp-race-src'), makeBody('race-tgt', 51000, 0.02, 'tp-race-tgt')],
+      executor: recordingExecutor({
+        cancelBodyTpOrder: async (bodyId) => {
+          if (bodyId === 'race-tgt') {
+            targetCancelStarted.resolve();
+            await targetCancel.promise;
+          }
+          return { cancelled: true, filled: false, filledSize: 0 };
+        },
+      }),
+    });
+
+    const merge = eng.manualMergeBody('race-src', { targetId: 'race-tgt' });
+    await targetCancelStarted.promise;
+    const src = eng._getPositionState().celestialBodies.find(b => b.id === 'race-src');
+    assert.equal(src.tpOrderId, null, 'the source TP is already cancelled — the incident window');
+
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(placedFor, [], 'the safety net must not place a TP while the merge is in progress');
+
+    targetCancel.resolve();
+    const result = await merge;
+    assert.equal(result.success, true, result.message);
+    assert.deepEqual(placedFor, ['race-tgt'], 'the merge re-places the merged body\'s TP inside its lock');
+
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(placedFor, ['race-tgt'], 'nothing is left without a TP');
+  });
+
+  for (const [label, set] of [
+    ['merge', (eng, v) => eng._test.setMergeInProgress(v)],
+    ['reconcile', (eng, v) => eng._test.setReconcileInProgress(v)],
+    ['fill', (eng, v) => eng._test.setFillInProgress(v ? 1 : 0)],
+  ]) {
+    it(`skips while a ${label} is in progress and places the missing TP on the next tick after it ends`, async () => {
+      const eng = makeEngine({
+        bodies: [makeBody(`no-tp-${label}`, 50000, 0.01, null)],
+        executor: recordingExecutor(),
+      });
+      set(eng, true);
+      await eng._test.ensureTakeProfitPlaced();
+      assert.deepEqual(placedFor, [], `no TP placement while the ${label} is in progress`);
+
+      set(eng, false);
+      await eng._test.ensureTakeProfitPlaced();
+      assert.deepEqual(placedFor, [`no-tp-${label}`]);
+    });
+  }
+});

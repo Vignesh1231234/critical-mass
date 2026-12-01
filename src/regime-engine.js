@@ -1769,6 +1769,11 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
    */
   const ensureTakeProfitPlaced = async () => {
     if (isDryRun || positionState.totalAsset <= 0) return;
+    // A merge, reconcile or fill in flight can leave a body without a TP for
+    // an await — a roll-up clears the source's tpOrderId before removing the
+    // source — and re-places the right TP itself. Placing one here in that
+    // window orphans it (Coinbase BTC-USDC, 2026-11-21). Retry next tick.
+    if (engineLocks.isMutatingPosition()) return;
     // Recover stranded sub-min dust first so a merged body gets its TP below.
     await consolidateDustBodies();
     const bodies = positionState.celestialBodies || [];
