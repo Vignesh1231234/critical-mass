@@ -426,7 +426,7 @@ function Overview({ funds, fundsLoaded, fundsError, refreshFunds, onAddFund }) {
         <Button
           onClick={onAddFund}
           variant="primary" size="compact" className="font-medium"
-          title="Create a new trading fund on an existing exchange"
+          title="Create a new trading fund on a supported exchange"
         >
           + Add Fund
         </Button>

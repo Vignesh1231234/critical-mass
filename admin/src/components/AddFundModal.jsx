@@ -6,7 +6,7 @@ import { apiPost } from '../utils/apiClient'
 /**
  * AddFundModal — create a new (exchange, pair) fund.
  *
- * The modal lets the operator pick an exchange that has API keys configured,
+ * The modal lets the operator pick a supported exchange,
  * type a pair, set an initial allocation, and choose dry-run mode. The new
  * fund is created via POST /api/:exchange/funds and remains stopped until the
  * operator presses Start from the fund header.
@@ -68,10 +68,12 @@ const formatPairForExchange = (input, exchange) => {
 // Mounted only while open (ModalDialog's mount-once contract), so every open
 // starts from fresh initial state — no reset-on-open effect needed.
 function AddFundDialog({ onClose, onCreated, exchanges = [] }) {
-  // The exchanges prop contains one entry per (exchange, pair) fund — collapse
-  // to unique exchange names so the dropdown lists each exchange once.
-  const exchangeNames = Array.from(new Set((exchanges || []).map(e => e.name)))
-  const initialExchange = exchangeNames[0] || 'gemini'
+  // List exchanges that already have funds first, then include every supported exchange.
+  const exchangeNames = Array.from(new Set([
+    ...(exchanges || []).map(fund => fund.name),
+    ...Object.keys(EXCHANGE_FORMATS),
+  ]))
+  const initialExchange = exchangeNames[0]
   const [exchange, setExchange] = useState(initialExchange)
   const [pair, setPair] = useState(EXCHANGE_FORMATS[initialExchange]?.defaultPair || '')
   const [totalAllocation, setTotalAllocation] = useState('5000')
@@ -151,7 +153,7 @@ function AddFundDialog({ onClose, onCreated, exchanges = [] }) {
     <ModalDialog onClose={onClose} labelledBy="add-fund-title" describedBy="add-fund-description" dismissible={!submitting}>
       <h2 id="add-fund-title" className="text-lg font-bold text-white mb-4">Add Fund</h2>
       <p id="add-fund-description" className="text-sm text-gray-400 mb-4">
-        Create a new trading fund on an existing exchange. The fund is created stopped, and in <span className="text-purple-400">dry-run mode</span> unless you untick the box below. Nothing trades until you press Start in the fund header, so review its config first.
+        Create a new trading fund on a supported exchange. The fund is created stopped, and in <span className="text-purple-400">dry-run mode</span> unless you untick the box below. Nothing trades until you press Start in the fund header, so review its config first.
       </p>
 
       <form onSubmit={handleSubmit} className="space-y-4">

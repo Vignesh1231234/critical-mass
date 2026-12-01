@@ -1,0 +1,1 @@
+- Add Fund now lists all supported exchanges, so you can create your first fund on Coinbase, Gemini, or Crypto.com directly from the app.
