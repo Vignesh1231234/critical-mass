@@ -1,14 +1,19 @@
 import React from 'react'
-import { act, cleanup, fireEvent, screen } from '@testing-library/react'
+import { createRequire } from 'node:module'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { renderWithToasts as render } from './renderWithToasts'
 import ConfigEditor from '../src/components/ConfigEditor'
 
+const require = createRequire(import.meta.url)
+const { REGIME_DEFAULTS } = require('../../src/config-utils')
+const { validateAndSanitizeRegimeConfig } = require('../../src/config-validator')
+
 vi.mock('../src/utils/productId.mjs', () => ({ getBaseCurrency: () => 'BTC', getQuoteCurrency: () => 'USD' }))
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
-const setup = regime => {
+const setup = (regime, regimeDefaults) => {
   vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => ({ ok: true, json: async () => options.method ? {} : { presets: {} } })))
-  return render(<ConfigEditor config={{ productId: 'BTC-USD', regime }} strategy="regime" />)
+  return render(<ConfigEditor config={{ productId: 'BTC-USD', regime }} regimeDefaults={regimeDefaults} strategy="regime" />)
 }
 const save = async expected => {
   fireEvent.click(screen.getByRole('button', { name: /Save Configuration/ }))
@@ -66,6 +71,65 @@ it('keeps macro, celestial and TP auto-management conditional fields and save va
   expect(screen.getByLabelText('Evaluation Cycles')).toBeTruthy()
   expect(screen.getByText(/Higher tiers have wider TP targets/)).toBeTruthy()
   await save({ regime: { macroEnabled: true, celestialEnabled: true, tpAutoManaged: true } })
+})
+
+it('saves size auto-management changes as validated regime diffs', async () => {
+  setup({ baseSizeUsdc: 75 }, REGIME_DEFAULTS)
+  const heading = screen.getByRole('heading', { name: 'Size Auto-Management' })
+  expect(heading.parentElement.previousElementSibling).toBe(screen.getByRole('heading', { name: 'TP Auto-Management' }).parentElement)
+  const card = within(heading.parentElement)
+  const enable = card.getByRole('switch', { name: 'Enable Size Auto-Management' })
+  const cycleSwitch = { name: 'Auto-Adjust Max Cycle Buys' }
+  expect(enable.getAttribute('aria-checked')).toBe('false')
+  expect(card.queryByLabelText('Evaluation Cycles')).toBeNull()
+  expect(card.queryByRole('switch', cycleSwitch)).toBeNull()
+
+  fireEvent.click(enable)
+  expect(enable.getAttribute('aria-checked')).toBe('true')
+  expect(card.getByLabelText('Target Utilization').value).toBe(String(REGIME_DEFAULTS.sizeTargetUtilization))
+  expect(card.queryByLabelText('Min Auto Cycle Buys')).toBeNull()
+  const autoCycleBuys = card.getByRole('switch', cycleSwitch)
+  expect(autoCycleBuys.getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(autoCycleBuys)
+
+  const edits = [
+    ['Evaluation Cycles', 'sizeEvaluationCycles', 8],
+    ['Eval Max Hours', 'sizeEvaluationMaxHours', 36],
+    ['Min Sample Size', 'sizeMinSampleSize', 6],
+    ['Target Utilization', 'sizeTargetUtilization', 0.85],
+    ['Max Change %', 'sizeMaxChangePercent', 15],
+    ['Min Base Size (USD)', 'sizeAbsoluteMinBase', 20],
+    ['Max Base Size (USD)', 'sizeAbsoluteMaxBase', 250],
+    ['Min Auto Cycle Buys', 'sizeMinCycleBuys', 12],
+    ['Max Auto Cycle Buys', 'sizeMaxCycleBuys', 40],
+  ]
+  for (const [label, , value] of edits) {
+    fireEvent.change(card.getByLabelText(label), { target: { value: String(value) } })
+  }
+  const writeConfig = async (expected) => {
+    const button = screen.getByRole('button', { name: 'Save Configuration' })
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Configuration' }).disabled).toBe(true))
+    const [url, options] = fetch.mock.calls.filter(([, options]) => options?.method === 'PUT').at(-1)
+    expect(url).toBe('/api/coinbase/config')
+    const payload = JSON.parse(options.body)
+    expect(payload).toEqual({ regime: expected })
+    expect(validateAndSanitizeRegimeConfig(payload.regime, REGIME_DEFAULTS)).toMatchObject({
+      valid: true, droppedKeys: [], value: expected,
+    })
+  }
+  await writeConfig({ sizeAutoManaged: true, sizeAutoCycleBuys: true,
+    ...Object.fromEntries(edits.map(([, key, value]) => [key, value])) })
+
+  fireEvent.click(autoCycleBuys)
+  expect(card.queryByLabelText('Min Auto Cycle Buys')).toBeNull()
+  fireEvent.click(autoCycleBuys)
+  expect(card.getByLabelText('Min Auto Cycle Buys').value).toBe('12')
+
+  fireEvent.click(enable)
+  expect(card.queryByLabelText('Evaluation Cycles')).toBeNull()
+  expect(card.queryByRole('switch', cycleSwitch)).toBeNull()
+  await writeConfig({ sizeAutoManaged: false })
 })
 
 it.each(['save', 'toggle'])('disables every extracted fund control while a %s is pending', async action => {

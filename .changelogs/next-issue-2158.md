@@ -1,0 +1,1 @@
+- Added Size Auto-Management settings to the Regime config editor so operators can enable or disable automatic sizing and tune its evaluation, deployment and cycle buy limits per fund.
