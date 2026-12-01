@@ -113,8 +113,8 @@ function AddFundDialog({ onClose, onCreated, exchanges = [] }) {
       return
     }
     const allocation = parseFloat(totalAllocation)
-    if (isNaN(allocation) || allocation <= 0) {
-      setError('Total allocation must be a positive number')
+    if (!Number.isFinite(allocation) || allocation < 100) {
+      setError('Initial capital must be a finite number of at least 100')
       return
     }
 
@@ -192,8 +192,8 @@ function AddFundDialog({ onClose, onCreated, exchanges = [] }) {
           <input
             id="add-fund-allocation"
             type="number"
-            min="0"
-            step="100"
+            min="100"
+            step="any"
             value={totalAllocation}
             onChange={(e) => setTotalAllocation(e.target.value)}
             className="w-full min-h-11 bg-gray-900 border border-gray-700 rounded-sm px-3 py-2 text-white font-mono focus:border-blue-500 focus:outline-hidden"

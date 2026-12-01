@@ -28,6 +28,7 @@ const {
 const { createContextLogger, getLogFile } = require('../logger');
 const { syncFundOrders, runIntervalCycle, resumePendingBuy, executeConsolidation, reconcilePlacementIntent, retryFailedSell } = require('../dca-engine');
 const { shouldAutoResumeRegime, readBooleanFlag } = require('../shared-utils');
+const { isPlainObject, isFiniteNumber } = require('../value-guards');
 const { validateConfigUpdate, validateAndSanitizeRegimeConfig, EXCHANGE_CONFIG_SCHEMA } = require('../config-validator');
 const { prepareConfigUpdate, persistConfigUpdate } = require('./config-update');
 const { resolvePairParam, createIPCResolver, asyncRoute, tradeResultStatusCode, parsePaging, pagedEnvelope, isDcaBusy, sendDcaBusyResponse } = require('./route-utils');
@@ -156,6 +157,10 @@ module.exports = (app, deps) => {
       return res.status(400).json({ success: false, error: 'productId must be a non-empty string' });
     }
 
+    if (totalAllocation !== undefined && (!isFiniteNumber(totalAllocation) || totalAllocation < 100)) {
+      return res.status(400).json({ success: false, error: 'totalAllocation must be a finite number of at least 100' });
+    }
+
     // Guard against creating a fund whose stored identity (pair) doesn't
     // match what it actually trades (productId) — the same base-asset rule
     // PUT /api/:exchange/config enforces on updates. Enforced before any
@@ -219,7 +224,17 @@ module.exports = (app, deps) => {
       // tpMinPercent vs tpMaxPercent) fall back to REGIME_DEFAULTS via
       // getRegimeConfig, exactly as they would for an existing fund with no
       // regime overrides.
-      const regimeCandidate = regime === undefined ? {} : regime;
+      const regimeCandidate = regime === undefined || isPlainObject(regime)
+        ? { enabled: true, ...regime }
+        : regime;
+      if (totalAllocation !== undefined) {
+        initialConfig.totalAllocation = totalAllocation;
+        if (isPlainObject(regimeCandidate)) {
+          // Seed the engine's capital and deployment caps while preserving explicit overrides.
+          if (regimeCandidate.depositedCapital === undefined) regimeCandidate.depositedCapital = totalAllocation;
+          if (regimeCandidate.maxUsdcDeployed === undefined) regimeCandidate.maxUsdcDeployed = totalAllocation;
+        }
+      }
       const { value: sanitizedRegime, droppedKeys, valid, errors } = validateAndSanitizeRegimeConfig(regimeCandidate, getRegimeConfig(exchange, pair));
       if (valid === false) {
         return res.status(400).json({ success: false, error: errors.join('; ') });
@@ -230,19 +245,7 @@ module.exports = (app, deps) => {
           droppedKeys,
         });
       }
-      // The "Total Allocation" entered in the Add Fund modal is the operator's
-      // intended budget for this fund. The regime engine (the active engine)
-      // does not read `totalAllocation` — it uses `regime.depositedCapital`
-      // and `regime.maxUsdcDeployed`. Mirror the value into all three so the
-      // dashboard's Deposited field and the engine's risk caps both reflect
-      // what the operator entered, instead of leaving regime at 0.
-      const seedRegime = { enabled: true, ...sanitizedRegime };
-      if (typeof totalAllocation === 'number' && totalAllocation > 0) {
-        initialConfig.totalAllocation = totalAllocation;
-        seedRegime.depositedCapital ??= totalAllocation;
-        seedRegime.maxUsdcDeployed ??= totalAllocation;
-      }
-      initialConfig.regime = seedRegime;
+      initialConfig.regime = sanitizedRegime;
       addFund(exchange, pair, initialConfig);
       exchangeLogger(exchange, pair, '/api/:exchange/funds').info(`ℹ️ 🆕 [${exchange}/${pair}] Fund created (productId=${resolvedProductId}, dryRun=${initialConfig.dryRun})`, {
         action: 'create-fund',
