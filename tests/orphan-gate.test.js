@@ -231,6 +231,17 @@ describe('orphan gate', () => {
     assert.ok(gate.get('o-gone'), 'never released silently');
   });
 
+  it('round 6 (M2a): a not-found entry with candidates and nothing executed says no body correction is needed, only removing the entry', async () => {
+    const { gate, logs } = make();
+    gate.add('o-gone', { matchedBodyIds: ['body-aaaaaaaa'], reason: 'r' });
+    for (let i = 0; i < 2; i++) await gate.recheck({ getOrder: async () => { throw notFound(); }, getOpenOrders: async () => listing() });
+    const [message] = warnings(logs);
+    assert.match(message, /no body correction is needed/i);
+    assert.match(message, /step 4/i);
+    assert.match(message, /position\.orphanGate/);
+    assert.match(message, /UPGRADE\.md/);
+  });
+
   it('not-found while still listed open, or a transient lookup failure, resets nothing and escalates nothing', async () => {
     const { gate, logs } = make();
     gate.add('o-1', { matchedBodyIds: ['b-1'], reason: 'r' });

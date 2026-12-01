@@ -45,6 +45,16 @@ quantity and the candidate bodies. To release it:
 Do not delete an entry whose order is still open on the exchange: the order can
 still sell. Leave it, and the engine retries its cancel.
 
+The hand edit corrects the body but does not book the stray order's sale: realized
+P&L omits that sale, and the affected buys keep a small unconsumed remainder in
+their consumption records. No supported route books such a sale onto a body (the
+manual trade import handles trades made outside the engine, pairing a sell with a
+recovery buy, not an engine body's sale).
+
+If the warning instead says the order is not found and nothing is recorded as
+executed, no body needs correcting: once the exchange confirms the order never
+sold, do steps 1, 4 and 5 only.
+
 ---
 
 ## UpDown Price Source (Coinbase or Crypto.com)

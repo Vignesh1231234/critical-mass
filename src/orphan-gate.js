@@ -223,7 +223,7 @@ const createOrphanGate = ({ positionState, logger, exchange, productId, baseCurr
         absentStreak.set(orderId, streak);
         if (streak >= 2) {
           escalate(orderId,
-            `🚨 [${exchange}] Gated orphan ${orderId.slice(0, 8)} on ${productId} is not found on the exchange and not listed open (${streak} consecutive checks) — kept; manual review required (candidate bodies: ${shortIds(entry.matchedBodyIds)})`,
+            `🚨 [${exchange}] Gated orphan ${orderId.slice(0, 8)} on ${productId} is not found on the exchange and not listed open (${streak} consecutive checks) — kept; manual review required (candidate bodies: ${shortIds(entry.matchedBodyIds)})${entry.matchedBodyIds.length > 0 && !(entry.maxExecuted > 0) ? `. Nothing is recorded as executed, so no body correction is needed: once the exchange confirms the order never sold, remove orders["${orderId}"] from position.orphanGate in regime-state.json with the engine stopped (UPGRADE.md, "Orphan Gate: Releasing an Entry by Hand", step 4).` : ''}`,
             { orderId, absentChecks: streak, matchedBodyIds: entry.matchedBodyIds });
         }
         continue;
