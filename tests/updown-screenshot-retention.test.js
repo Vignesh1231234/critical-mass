@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const { screenshotPng } = require('./helpers/screenshot-image-fixtures');
 const registerUpdownRoutes = require('../src/routes/updown-routes');
 
 const createFakeApp = () => {
@@ -22,8 +23,8 @@ const createRes = () => ({
 
 const createReq = (query = { providerId: 'vision' }) => ({
   query,
-  headers: { 'content-type': 'image/png', 'content-length': '8' },
-  async *[Symbol.asyncIterator]() { yield Buffer.from('fake-png'); },
+  headers: { 'content-type': 'image/png', 'content-length': String(screenshotPng.length) },
+  async *[Symbol.asyncIterator]() { yield screenshotPng; },
 });
 
 const validProvider = {

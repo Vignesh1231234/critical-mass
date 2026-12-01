@@ -8,6 +8,28 @@ import { pnlColorClass, signedPrefix } from '../../utils/pnlFormat.mjs'
 
 const LS_PROVIDER_KEY = 'updown-screenshot-provider'
 const LS_MODEL_KEY = 'updown-screenshot-model'
+const MAX_SCREENSHOT_BYTES = 20 * 1024 * 1024
+
+async function prepareScreenshot(file) {
+  let bitmap
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const context = canvas.getContext('2d')
+    if (!context) return file
+    context.drawImage(bitmap, 0, 0)
+    const type = /^image\/jpe?g$/i.test(file.type) ? 'image/jpeg' : 'image/png'
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.95))
+    if (blob?.size && blob.size <= MAX_SCREENSHOT_BYTES) return blob
+  } catch {
+    // The route validates and strips metadata when browser encoding fails.
+  } finally {
+    bitmap?.close()
+  }
+  return file
+}
 
 function normalizeContract(c) {
   if (!c) return null
@@ -358,7 +380,7 @@ export default function ContractSetup({ initialContract }) {
       setScreenshotError('File must be an image')
       return
     }
-    if (file.size > 20 * 1024 * 1024) {
+    if (file.size > MAX_SCREENSHOT_BYTES) {
       setScreenshotError('Image too large (max 20MB)')
       return
     }
@@ -373,10 +395,14 @@ export default function ContractSetup({ initialContract }) {
     const params = new URLSearchParams({ providerId: selectedProvider })
     if (selectedModel) params.set('model', selectedModel)
 
+    const canEncode = typeof createImageBitmap === 'function' && /^image\/(png|jpe?g|webp|gif)$/i.test(file.type)
+    const image = canEncode ? await prepareScreenshot(file) : file
+    if (!owner.owns(token)) return
+
     // A superseded request aborts; its AbortError is the owner's cue to stay silent.
     const result = await apiRequest('POST', `/api/updown/screenshot?${params}`, {
-      rawBody: file,
-      contentType: file.type,
+      rawBody: image,
+      contentType: image.type,
       signal: owner.getSignal(),
     }).catch(() => null)
     if (!owner.owns(token) || !result) return

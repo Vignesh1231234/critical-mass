@@ -72,6 +72,7 @@ describe('readBodyWithLimit (issue #215-B)', () => {
 // ============================================================================
 
 const { createRes, createFakeApp } = require('./helpers/route-harness');
+const { screenshotPng } = require('./helpers/screenshot-image-fixtures');
 
 describe('POST /api/updown/screenshot body-size guard (issue #215-B)', () => {
   it('returns 413 for a declared Content-Length above MAX_SCREENSHOT_BYTES', async () => {
@@ -92,5 +93,28 @@ describe('POST /api/updown/screenshot body-size guard (issue #215-B)', () => {
     await app.handlers['POST /api/updown/screenshot'](req, res);
     assert.equal(res.statusCode, 413);
     assert.equal(res.body.success, false);
+  });
+
+  it('passes a small valid PNG to the provider', async () => {
+    const app = createFakeApp();
+    registerUpdownRoutes(app, {
+      updownService: {},
+      DATA_DIR: '/synthetic-unused',
+      readJSON: () => ({ providers: { fixture: {
+        type: 'api', enabled: true, endpoint: 'https://vision.example.test/v1', defaultModel: 'fixture',
+      } } }),
+      fetchImpl: async () => Response.json({ choices: [{ message: { content: '{"screenType":"select"}' } }] }),
+      allowedAiOrigins: new Set(['https://vision.example.test']),
+    });
+
+    const req = makeFakeReq({
+      headers: { 'content-type': 'image/png', 'content-length': String(screenshotPng.length) },
+      chunks: [screenshotPng],
+    });
+    req.query = { providerId: 'fixture' };
+    const res = createRes();
+    await app.handlers['POST /api/updown/screenshot'](req, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.success, true);
   });
 });

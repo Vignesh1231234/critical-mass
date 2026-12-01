@@ -6,6 +6,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { screenshotPng } = require('../../helpers/screenshot-image-fixtures');
 const registerUpdownRoutes = require('../../../src/routes/updown-routes');
 const aiSecurity = require('../../../src/ai-security');
 
@@ -33,7 +34,7 @@ const analyzeScreenshot = async (provider) => {
   });
   const req = {
     query: { providerId: 'fixture' }, headers: { 'content-type': 'image/png' },
-    async *[Symbol.asyncIterator]() { yield Buffer.from('synthetic private screenshot'); },
+    async *[Symbol.asyncIterator]() { yield screenshotPng; },
   };
   const res = { statusCode: 200, body: null,
     status(code) { this.statusCode = code; return this; },

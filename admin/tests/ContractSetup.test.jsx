@@ -66,6 +66,53 @@ describe('ContractSetup screenshot request ownership', () => {
     expect(screen.queryByText('$111')).toBeNull()
   })
 
+  it('uploads a canvas encoding in the bitmap’s EXIF orientation', async () => {
+    const file = new File(['original'], 'sideways.jpeg', { type: 'image/jpeg' })
+    const encoded = new Blob(['encoded'], { type: 'image/jpeg' })
+    const bitmap = { width: 8, height: 12, close: vi.fn() }
+    const drawImage = vi.fn()
+    const createImageBitmap = vi.fn().mockResolvedValue(bitmap)
+    const fetch = vi.fn(async (url) => ({
+      ok: true,
+      json: async () => url.endsWith('/providers') ? { success: true, providers: [] } : { success: true, extracted: { target: 222 } },
+    }))
+    vi.stubGlobal('fetch', fetch)
+    vi.stubGlobal('createImageBitmap', createImageBitmap)
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage })
+    const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback, type) {
+      expect([this.width, this.height]).toEqual([8, 12])
+      expect(type).toBe('image/jpeg')
+      callback(encoded)
+    })
+    try {
+      render(<ContractSetup />)
+      fireEvent.change(document.querySelector('input[type="file"]'), { target: { files: [file] } })
+      await screen.findByText('$222')
+      expect(createImageBitmap).toHaveBeenCalledWith(file, { imageOrientation: 'from-image' })
+      expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0)
+      expect(toBlob).toHaveBeenCalledTimes(1)
+      expect(bitmap.close).toHaveBeenCalledTimes(1)
+      expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/updown/screenshot?'), expect.objectContaining({ body: encoded }))
+    } finally {
+      getContext.mockRestore()
+      toBlob.mockRestore()
+    }
+  })
+
+  it('uploads the original file for server-side stripping if bitmap decoding fails', async () => {
+    const file = new File(['fallback'], 'image.png', { type: 'image/png' })
+    vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('unavailable')))
+    const fetch = vi.fn(async (url) => ({
+      ok: true,
+      json: async () => url.endsWith('/providers') ? { success: true, providers: [] } : { success: true, extracted: { target: 222 } },
+    }))
+    vi.stubGlobal('fetch', fetch)
+    render(<ContractSetup />)
+    fireEvent.change(document.querySelector('input[type="file"]'), { target: { files: [file] } })
+    await screen.findByText('$222')
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/updown/screenshot?'), expect.objectContaining({ body: file }))
+  })
+
   it('aborts a pending analysis when provider context changes', async () => {
     const pending = deferred()
     let requestSignal

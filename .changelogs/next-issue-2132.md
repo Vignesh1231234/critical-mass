@@ -1,0 +1,1 @@
+- Remove embedded device and location metadata before sending UpDown screenshots to AI providers. The dashboard preserves the screenshot’s intended orientation when browser encoding is available.
