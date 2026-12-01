@@ -17,7 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { atomicWriteSync } = require('../durable-write');
-const { createAllowlistedFetch, restoreRedactedValues, validateProvider } = require('../ai-security');
+const { createAllowlistedFetch, restoreRedactedValues, scrubSecretText, validateProvider } = require('../ai-security');
 
 const DEFAULT_SAMPLES_FILE = path.join(__dirname, 'providers.sample.json');
 const PROVIDER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -221,7 +221,7 @@ const createProviderStore = ({ dataDir, allowedOrigins, fetchImpl, samplesFile =
       const provider = requireUsable(id);
       return fetchModels(provider)
         .then((models) => ({ success: true, endpoint: provider.endpoint, models }))
-        .catch((error) => ({ success: false, error: error.message }));
+        .catch((error) => ({ success: false, error: scrubSecretText(error.message, [provider.apiKey]) }));
     },
 
     /**
@@ -232,7 +232,7 @@ const createProviderStore = ({ dataDir, allowedOrigins, fetchImpl, samplesFile =
     async refreshModels(id) {
       const provider = requireUsable(id);
       const result = await fetchModels(provider).then((models) => ({ models }), (error) => ({ error: error.message }));
-      if ('error' in result) return { error: `Model refresh failed: ${result.error}` };
+      if ('error' in result) return { error: `Model refresh failed: ${scrubSecretText(result.error, [provider.apiKey])}` };
       if (result.models.length === 0) return { error: 'Model refresh failed: the provider listed no models' };
       // Re-read after the network wait so a concurrent edit is not overwritten.
       const data = load();

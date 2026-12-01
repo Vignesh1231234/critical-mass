@@ -15,6 +15,30 @@ const MAX_REDIRECTS = 5;
 const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 
 /**
+ * Remove configured credentials and recognizable tokens from diagnostics.
+ * @param {unknown} text
+ * @param {unknown[]} [secrets]
+ */
+const scrubSecretText = (text, secrets = []) => {
+  if (typeof text !== 'string') return '';
+  let scrubbed = text;
+  const literals = secrets.flatMap((secret) => typeof secret === 'string' && secret.length >= 4
+    ? [secret, JSON.stringify(secret).slice(1, -1)]
+    : []);
+  if (literals.length) {
+    const pattern = [...new Set([REDACTED, ...literals])]
+      .sort((a, b) => b.length - a.length)
+      .map((literal) => literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('|');
+    scrubbed = text.replace(new RegExp(pattern, 'g'), REDACTED);
+  }
+  // Preserve the authorization scheme and delimiters around the token in JSON or quoted text.
+  return scrubbed
+    .replace(/\b(Bearer(?:\s|\\[tnr])+)[^\s"'<>\\,;}]+/gi, `$1${REDACTED}`)
+    .replace(/sk-[A-Za-z0-9_-]{8,}/g, REDACTED);
+};
+
+/**
  * Remove complete reasoning blocks, preserving any unmatched opening tag.
  * @param {unknown} text
  */
@@ -236,6 +260,7 @@ module.exports = {
   parseAllowedOrigins,
   redactSecrets,
   restoreRedactedValues,
+  scrubSecretText,
   stripThinkBlocks,
   validateProvider,
 };

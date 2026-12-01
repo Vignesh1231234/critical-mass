@@ -123,6 +123,24 @@ describe('POST /api/updown/screenshot transient storage (issue #286)', () => {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it('returns a scrubbed 502 when the upstream provider echoes credentials', async (t) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'critical-mass-updown-'));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const apiKey = 'fixture-vision-key';
+    const handler = registerRoute(dataDir, {
+      readJSON: () => ({ providers: { vision: { ...validProvider, apiKey } } }),
+      fetchImpl: async () => Response.json({ error: `Rejected ${apiKey} and Bearer opaque-token` }, { status: 401 }),
+    });
+    const res = createRes();
+    await handler(createReq(), res);
+    assert.equal(res.statusCode, 502);
+    assert.deepEqual(res.body, {
+      success: false,
+      error: 'AI provider returned 401: {"error":"Rejected [REDACTED] and Bearer [REDACTED]"}',
+    });
+    assertNoRetainedScreenshots(dataDir);
+  });
 });
 
 describe('app quotes', () => {

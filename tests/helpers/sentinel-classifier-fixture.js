@@ -34,7 +34,7 @@ const loadClassifier = (options = {}) => {
           return JSON.stringify({ providers, activeProvider: options.activeProvider });
         },
       };
-      if (name === '../logger') return { createContextLogger: () => ({ warn: () => {} }) };
+      if (name === '../logger') return { createContextLogger: () => ({ warn: options.warn ?? (() => {}) }) };
       if (name === '../config-utils') return { SENTINEL_DEFAULTS: { keywords } };
       if (name === '../paths') return { DATA_DIR: '/synthetic-data' };
       if (name === './feed-poller') return feedPoller;
