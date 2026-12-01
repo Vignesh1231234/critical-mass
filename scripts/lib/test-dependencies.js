@@ -11,39 +11,184 @@ const GLOBAL_INPUTS = new Set([
   'tests/quiet-console.js', 'tests/isolated-data-root.js', 'tests/skip-fsync.js',
 ]);
 
-function localImports(file, text) {
-  // TypeScript 7 ships the CLI separately from the stable JavaScript AST API.
-  const ts = require('@typescript/typescript6');
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
-  const imports = [];
-  const paths = [];
-  // Some integration tests pass their entry point to a child process or read
-  // it as a fixture. Record exact paths here, without module resolution.
-  /** @param {readonly import('@typescript/typescript6').Expression[]} args */
-  function addFilePath([root, ...parts]) {
-    if (!root || !ts.isIdentifier(root) || root.text !== '__dirname' ||
-        !parts.length || !parts.every(ts.isStringLiteralLike) || parts.some(part => path.isAbsolute(part.text))) return;
-    paths.push(path.join(path.dirname(file), ...parts.map(part => part.text)));
-  }
-  function addImport(node) {
-    if (node && ts.isStringLiteralLike(node) && /^\.\.?\//.test(node.text)) imports.push(node.text);
-  }
-  function visit(node) {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) addImport(node.moduleSpecifier);
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression;
-      if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === 'require')) {
-        addImport(node.arguments[0]);
-      } else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
-        const receiver = callee.expression.text;
-        const method = callee.name.text;
-        if (receiver === 'require' && method === 'resolve') addImport(node.arguments[0]);
-        if (receiver === 'path' && (method === 'join' || method === 'resolve')) addFilePath(node.arguments);
+/** @typedef {{ kind: 'word' | 'string' | 'punctuation' | 'value', value: string }} Token */
+
+const WORD = /#?[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*/uy;
+const NUMBER = /(?:\d[\w.]*|\.\d[\w.]*)/y;
+const SPACE = /\s+/y;
+const LINE = /[^\r\n\u2028\u2029]*/y;
+const QUOTED = /"(?:[^"\\\r\n]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n]|\\(?:\r\n|[\s\S]))*'/y;
+const TEMPLATE_CHUNK = /(?:[^\\`$]|\$(?!\{)|\\(?:\r\n|[\s\S]))*/y;
+const REGEX = /\/(?:\\[^\r\n\u2028\u2029]|\[(?:\\[^\r\n\u2028\u2029]|[^\]\\\r\n\u2028\u2029])*\]|[^/\\[\r\n\u2028\u2029])+\/[a-z]*/y;
+const PUNCTUATION = /\?\.|\+\+|--|=>|\.\.\.|[^]/y;
+const BEFORE_EXPRESSION = /^(?:return|throw|case|yield|await|delete|void|typeof|new|in|instanceof|else|do)$/;
+const CONTROL = /^(?:if|while|for|with|switch|catch)$/;
+
+function matchAt(pattern, text, offset) {
+  pattern.lastIndex = offset;
+  return pattern.exec(text)?.[0];
+}
+
+function decodeString(text) {
+  const escapes = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+  return text.replace(/\\(\r\n|[\r\n\u2028\u2029]|x[\da-f]{2}|u[\da-f]{4}|u\{[\da-f]+\}|[0-3][0-7]{0,2}|[4-7][0-7]?|[^])/gi,
+    (_, escape) => {
+      if (escape in escapes) return escapes[escape];
+      if (/^[\r\n\u2028\u2029]/.test(escape)) return '';
+      if (/^[0-7]/.test(escape)) return String.fromCharCode(parseInt(escape, 8));
+      if (escape.length === 1) return escape;
+      const point = parseInt(escape.slice(escape[1] === '{' ? 2 : 1), 16);
+      return point <= 0x10ffff ? String.fromCodePoint(point) : escape;
+    });
+}
+
+/** @returns {Token[]} */
+function tokenize(text) {
+  /** @type {Token[]} */
+  const tokens = [];
+  let offset = text.startsWith('#!') ? matchAt(LINE, text, 0).length : 0;
+
+  // Each template substitution has its own lexical context. Braces inside
+  // strings, comments and regexes never end a substitution.
+  function scan(substitution = false) {
+    const parens = [];
+    const braces = [];
+    let regexAllowed = true;
+    let statement = !substitution;
+    while (offset < text.length) {
+      const space = matchAt(SPACE, text, offset);
+      if (space) { offset += space.length; continue; }
+      if (text.startsWith('//', offset)) { offset += matchAt(LINE, text, offset).length; continue; }
+      if (text.startsWith('/*', offset)) {
+        const end = text.indexOf('*/', offset + 2);
+        offset = end < 0 ? text.length : end + 2;
+        continue;
+      }
+      if (substitution && text[offset] === '}' && !braces.length) { offset++; return; }
+
+      const previous = tokens.at(-1);
+      const beforePrevious = tokens.at(-2);
+      const quoted = matchAt(QUOTED, text, offset);
+      const regex = regexAllowed && text[offset] === '/' && matchAt(REGEX, text, offset);
+      const word = matchAt(WORD, text, offset);
+      const number = matchAt(NUMBER, text, offset);
+      if (text[offset] === '`') {
+        offset++;
+        let chunk = matchAt(TEMPLATE_CHUNK, text, offset);
+        offset += chunk.length;
+        if (text[offset] === '`') {
+          tokens.push({ kind: 'string', value: decodeString(chunk.replace(/\r\n?/g, '\n')) });
+        } else {
+          while (text.startsWith('${', offset)) {
+            tokens.push({ kind: 'value', value: '' });
+            offset += 2;
+            scan(true);
+            chunk = matchAt(TEMPLATE_CHUNK, text, offset);
+            offset += chunk.length;
+          }
+          tokens.push({ kind: 'value', value: '' });
+        }
+        if (text[offset] === '`') offset++;
+        regexAllowed = statement = false;
+        continue;
+      }
+      const value = quoted || regex || word || number || matchAt(PUNCTUATION, text, offset);
+      offset += value.length;
+      if (quoted || regex || number) {
+        tokens.push(quoted ? { kind: 'string', value: decodeString(quoted.slice(1, -1)) } : { kind: 'value', value: '' });
+        regexAllowed = statement = false;
+      } else if (word) {
+        tokens.push({ kind: 'word', value });
+        regexAllowed = (BEFORE_EXPRESSION.test(value) || (value === 'of' && parens.at(-1) === 'for')) &&
+          !isMemberOperator(previous);
+        statement = /^(?:else|do|try|finally)$/.test(value) && !isMemberOperator(previous);
+      } else {
+        tokens.push({ kind: 'punctuation', value });
+        if (value === '(') {
+          const control = previous?.kind === 'word' && CONTROL.test(previous.value) && !isMemberOperator(beforePrevious);
+          const forAwait = previous?.value === 'await' && beforePrevious?.value === 'for';
+          parens.push(control ? previous.value : forAwait ? 'for' : '');
+        }
+        if (value === '{') braces.push(statement || (previous?.kind === 'punctuation' && previous.value === ')'));
+        const endsStatement = value === ')' ? Boolean(parens.pop()) : value === '}' && braces.pop();
+        regexAllowed = endsStatement || !/^(?:\)|\]|\}|\.|\?\.|\+\+|--)$/.test(value);
+        statement = endsStatement || value === ';' || (value === '{' && braces.at(-1));
       }
     }
-    ts.forEachChild(node, visit);
   }
-  visit(source);
+
+  scan();
+  return tokens;
+}
+
+function isMemberOperator(token) {
+  return token?.kind === 'punctuation' && (token.value === '.' || token.value === '?.');
+}
+
+function localImports(file, text) {
+  const tokens = tokenize(text);
+  const imports = [];
+  const paths = [];
+  const is = (index, kind, value) => tokens[index]?.kind === kind && tokens[index].value === value;
+  const punct = (index, value) => is(index, 'punctuation', value);
+  const word = (index, value) => is(index, 'word', value);
+  const skipOptional = index => punct(index, '?.') ? index + 1 : index;
+  function addImport(index) {
+    if (tokens[index]?.kind === 'string' && /^\.\.?\//.test(tokens[index].value)) imports.push(tokens[index].value);
+  }
+  function addCallImport(open) {
+    if (punct(open + 2, ')') || punct(open + 2, ',')) addImport(open + 1);
+  }
+  function addFilePath(open) {
+    if (!word(open + 1, '__dirname')) return;
+    const parts = [];
+    let index = open + 2;
+    while (punct(index, ',') && !punct(index + 1, ')')) {
+      const part = tokens[index + 1];
+      if (part?.kind !== 'string' || path.isAbsolute(part.value)) return;
+      parts.push(part.value);
+      index += 2;
+    }
+    if (parts.length && (punct(index, ')') || (punct(index, ',') && punct(index + 1, ')')))) {
+      paths.push(path.join(path.dirname(file), ...parts));
+    }
+  }
+
+  for (let index = 0; index < tokens.length; index++) {
+    if (tokens[index].kind !== 'word' || isMemberOperator(tokens[index - 1]) || word(index - 1, 'new')) continue;
+    const next = index + 1;
+    if (word(index, 'import') && punct(next, '(')) addCallImport(next);
+    else if (word(index, 'require')) {
+      const open = skipOptional(next);
+      if (punct(open, '(')) addCallImport(open);
+      if (punct(next, '.') || punct(next, '?.')) {
+        const methodOpen = skipOptional(next + 2);
+        if (word(next + 1, 'resolve') && punct(methodOpen, '(')) addCallImport(methodOpen);
+      }
+    } else if (word(index, 'path') && (punct(next, '.') || punct(next, '?.'))) {
+      const open = skipOptional(next + 2);
+      if (punct(open, '(') && (word(next + 1, 'join') || word(next + 1, 'resolve'))) addFilePath(open);
+    } else if (word(index, 'import') || word(index, 'export')) {
+      let cursor = next;
+      if (word(index, 'import')) {
+        if (tokens[cursor]?.kind === 'string') { addImport(cursor); continue; }
+        if (tokens[cursor]?.kind === 'word') {
+          cursor++;
+          if (punct(cursor, ',')) cursor++;
+        }
+      }
+      if (punct(cursor, '{')) {
+        while (++cursor < tokens.length && !punct(cursor, '}')) {
+          if (punct(cursor, '{') || punct(cursor, ';')) break;
+        }
+        if (!punct(cursor++, '}')) continue;
+      } else if (punct(cursor, '*')) {
+        cursor++;
+        if (word(cursor, 'as') && tokens[cursor + 1]?.kind === 'word') cursor += 2;
+      } else if (word(index, 'export')) continue;
+      if (word(cursor, 'from')) addImport(cursor + 1);
+    }
+  }
   return { imports, paths };
 }
 
