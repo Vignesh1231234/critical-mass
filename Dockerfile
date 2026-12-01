@@ -3,6 +3,8 @@ FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:8996bb5821d62a8fd9bb27c1cb0
 
 WORKDIR /app
 
+ENV npm_config_ignore_scripts=true
+
 # The pinned base predates Alpine's zlib security fixes.
 RUN apk add --no-cache 'zlib>=1.4-r0'
 
@@ -17,6 +19,8 @@ RUN cd admin && npm run build
 FROM node:26-alpine@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216
 
 WORKDIR /app
+
+ENV npm_config_ignore_scripts=true
 
 # Install the container process manager from its dedicated dependency lock
 COPY docker/pm2/package.json docker/pm2/package-lock.json /opt/pm2/
