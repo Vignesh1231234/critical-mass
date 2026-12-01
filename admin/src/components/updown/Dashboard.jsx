@@ -1,4 +1,5 @@
 import Button from '../ui/Button'
+import ConfirmDialog from '../ui/ConfirmDialog'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Link } from '../../lib/router'
 import { Play, Square, RotateCcw, Volume2, VolumeX, BarChart3 } from '../icons'
@@ -43,7 +44,9 @@ export default function UpDownDashboard() {
   const [loading, setLoading] = useState(true)
   const [starting, setStarting] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const [confirmRestart, setConfirmRestart] = useState(false)
   const [restarting, setRestarting] = useState(false)
+  const [restartError, setRestartError] = useState('')
   const [audioEnabled, setAudioEnabled] = useState(false)
   const notify = useNotify()
   const [statusError, setStatusError] = useState(null)
@@ -161,6 +164,24 @@ export default function UpDownDashboard() {
       notify('error', err.message || 'Failed to stop')
     } finally {
       setStopping(false)
+    }
+  }
+
+  const handleRestart = async () => {
+    setRestartError('')
+    setRestarting(true)
+    try {
+      const res = await apiPost('/api/updown/restart')
+      if (!res.ok || res.data?.success !== true) {
+        setRestartError(describeMutationFailure(res, 'Restart request failed'))
+        return
+      }
+      setConfirmRestart(false)
+      notify('info', 'Gateway restart requested — reconnecting shortly.')
+    } catch (err) {
+      setRestartError(err.message || 'Restart request failed')
+    } finally {
+      setRestarting(false)
     }
   }
 
@@ -304,25 +325,15 @@ export default function UpDownDashboard() {
 
             {/* Restart server */}
             <Button
-              onClick={async () => {
-                setRestarting(true)
-                try {
-                  const res = await apiPost('/api/updown/restart')
-                  if (!res.ok || res.data.success !== true) {
-                    throw new Error(describeMutationFailure(res, 'Restart request failed'))
-                  }
-                } catch (err) {
-                  notify('error', err.message || 'Restart request failed')
-                } finally {
-                  setRestarting(false)
-                }
+              onClick={() => {
+                setRestartError('')
+                setConfirmRestart(true)
               }}
-              disabled={restarting}
-              variant={restarting ? 'warning' : 'secondary'} size="icon" touchTarget="always" className="shrink-0"
+              variant="secondary" size="icon" touchTarget="always" className="shrink-0"
               title="Restart server (pm2)"
               aria-label="Restart server"
             >
-              <RotateCcw size={14} className={restarting ? 'animate-spin' : ''} />
+              <RotateCcw size={14} />
             </Button>
 
             {/* Start/Stop */}
@@ -348,6 +359,21 @@ export default function UpDownDashboard() {
           </div>
         </div>
       </div>
+
+      {confirmRestart && (
+        <ConfirmDialog
+          title="Restart the gateway?"
+          description="This restarts the Critical Mass gateway server (critical-mass) via PM2. Active dashboards will briefly disconnect."
+          variant="danger"
+          confirmLabel="Restart gateway"
+          busyLabel="Restarting..."
+          touchTarget="always"
+          busy={restarting}
+          error={restartError}
+          onConfirm={handleRestart}
+          onClose={() => setConfirmRestart(false)}
+        />
+      )}
 
       <PriceSourceControl status={status} onSwitched={fetchStatus} />
 
