@@ -85,6 +85,9 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
           const cfg = DIRECTION_CONFIG[row.direction]
           const barWidth = Math.min(100, Math.abs(row.score) * 1.2)
           const lowCandles = row.candleCount > 0 && row.candleCount < MACD_MIN_CANDLES
+          const divergenceType = row.divergence?.type
+          const bullish = divergenceType === 'bullish'
+          const hasDivergence = bullish || divergenceType === 'bearish'
 
           return (
             <div key={row.key} className={`flex items-center gap-1.5 px-1.5 rounded-sm ${cfg.bgTint}`} title={TF_TOOLTIPS[row.key]}>
@@ -107,16 +110,11 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
                   V{row.volumeSurge.surgeRatio.toFixed(1)}x
                 </span>
               )}
-              {row.divergence?.type === 'bullish' && (
-                <span className="text-2xs font-bold text-green-400 shrink-0">
-                  <span aria-hidden="true">DIV↑</span>
-                  <span className="sr-only">Bullish divergence ({(row.divergence.strength * 100).toFixed(0)}%)</span>
-                </span>
-              )}
-              {row.divergence?.type === 'bearish' && (
-                <span className="text-2xs font-bold text-red-400 shrink-0">
-                  <span aria-hidden="true">DIV↓</span>
-                  <span className="sr-only">Bearish divergence ({(row.divergence.strength * 100).toFixed(0)}%)</span>
+              {hasDivergence && (
+                <span className={`text-2xs font-bold shrink-0 ${bullish ? 'text-green-400' : 'text-red-400'}`}>
+                  <span aria-hidden="true">{bullish ? 'DIV↑' : 'DIV↓'}</span>
+                  <span className="sr-only">{bullish ? 'Bullish divergence' : 'Bearish divergence'}</span>
+                  {' '}{(row.divergence.strength * 100).toFixed(0)}%
                 </span>
               )}
               {row.momentum?.acceleration === 'accelerating' && (
