@@ -1,0 +1,1 @@
+- Added regression coverage for regime controls, open-order lookup and dry-run safeguards so failures are caught before release.
