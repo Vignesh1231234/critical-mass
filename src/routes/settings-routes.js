@@ -18,6 +18,7 @@ const {
 } = require('../backup-service');
 const { createContextLogger } = require('../logger');
 const { performRestore } = require('../restore-coordinator');
+const { createGatewayWriters } = require('../gateway-writers');
 const { drainPendingWrites } = require('../pending-writes');
 const { validateConfigUpdate, AGGRESSIVENESS_SCHEMA, BACKUP_CONFIG_SCHEMA, validateNotificationConfigUpdate } = require('../config-validator');
 const { asyncRoute } = require('./route-utils');
@@ -36,68 +37,17 @@ const settingsLogger = (route) => createContextLogger({
 
 /**
  * @param {import('express').Express} app
- * @param {{notifier: Object, exchangeIPCMap: Object, rescheduleBackupTimer: Function, runBackup: Function, updownService?: Object, sentinelService?: Object, arbitrageService?: Object, upDipPaper?: Object, upDipShadow?: Object, btcFeedService?: any, candleCache?: Object, getBackupSchedulerStatus?: Function, createRecoveryPoint?: Function, checkRestorePreconditions?: Function}} deps
+ * @param {{notifier: Object, exchangeIPCMap: Object, rescheduleBackupTimer: Function, runBackup: Function, getGatewayWriters?: () => ReturnType<typeof createGatewayWriters>, candleCache?: Object, getBackupSchedulerStatus?: Function, createRecoveryPoint?: Function, checkRestorePreconditions?: Function} & import('../gateway-writers').GatewayServices} deps
  */
 module.exports = (app, deps) => {
-  const { notifier, exchangeIPCMap, rescheduleBackupTimer, updownService, sentinelService, arbitrageService, upDipPaper, upDipShadow, btcFeedService, candleCache, runBackup, getBackupSchedulerStatus } = deps;
+  const { notifier, exchangeIPCMap, rescheduleBackupTimer, candleCache, runBackup, getBackupSchedulerStatus } = deps;
   // Both restore paths archive the live data (writers already stopped) before
   // replacing it, so a wrong restore can be undone from the Backups page.
   // Not pruned here: the next scheduled backup applies the retention count.
   const createRecoveryPoint = deps.createRecoveryPoint || (() => createBackup());
   const checkArchiveRestore = deps.checkRestorePreconditions || checkRestorePreconditions;
 
-  /**
-   * Gateway services that own files inside the archive. Each is stopped before
-   * the copy and reloaded from the restored files afterwards, so its surviving
-   * in-memory snapshot can never be written back over the recovery (issue #429).
-   * @returns {Array<{name: string, stop: Function, resume: Function}>} Writer descriptors
-   */
-  const gatewayWriters = () => [
-    updownService && {
-      name: 'UpDown',
-      stop: () => updownService.stop(),
-      resume: () => updownService.start(),
-    },
-    sentinelService && {
-      name: 'Sentinel',
-      stop: () => sentinelService.stop(),
-      // reloadState is separate from start(): the sentinel persists from the
-      // API surface (dismiss/clear) even when it is disabled and never starts.
-      resume: () => {
-        sentinelService.reloadState?.();
-        sentinelService.start();
-      },
-    },
-    arbitrageService && {
-      name: 'Arbitrage',
-      stop: () => arbitrageService.stop({ preserveAlerts: true }),
-      resume: () => {
-        arbitrageService.reloadState();
-        arbitrageService.start();
-      },
-    },
-    // The paper books keep their whole state in memory and rewrite it on every bar,
-    // so a restored up-dip-paper*.json is lost unless they stop and reload from it.
-    ...[['UpDown paper book', upDipPaper], ['UpDown shadow book', upDipShadow]].map(([name, book]) => book && {
-      name,
-      stop: () => book.stop(),
-      resume: () => {
-        book.reload();
-        book.start();
-      },
-    }),
-    // Append-only files: hold new lines while the directory is replaced.
-    btcFeedService && {
-      name: 'BTC index history',
-      stop: () => btcFeedService.pauseHistory(),
-      resume: () => btcFeedService.resumeHistory(),
-    },
-    btcFeedService && {
-      name: 'BTC second recorder',
-      stop: () => btcFeedService.pauseSeconds(),
-      resume: () => btcFeedService.resumeSeconds(),
-    },
-  ].filter(Boolean);
+  const getGatewayWriters = deps.getGatewayWriters ?? (() => createGatewayWriters(deps, { reloadOnResume: true }));
 
   // ============ Aggressiveness Presets ============
 
@@ -290,7 +240,7 @@ module.exports = (app, deps) => {
       // Refuse a missing or malformed snapshot before any engine is stopped (#1384).
       preflight: () => checkFundStateRestorePreconditions(snapshotId, exchange, pair, { acceptMissingPlacementIntents }),
       restore: () => restoreFundStateBackup(snapshotId, exchange, pair, { logger, acceptMissingPlacementIntents }),
-      gatewayWriters: gatewayWriters(),
+      gatewayWriters: getGatewayWriters(),
       drainPendingWrites,
       createRecoveryPoint,
       invalidateCaches: () => {
@@ -346,7 +296,7 @@ module.exports = (app, deps) => {
       // (#1384); the applier repeats them once writers are quiescent.
       preflight: () => checkArchiveRestore(filename, restoreOptions),
       restore: (name) => restoreBackup(name, { ...restoreOptions, logger }),
-      gatewayWriters: gatewayWriters(),
+      gatewayWriters: getGatewayWriters(),
       drainPendingWrites,
       createRecoveryPoint,
       invalidateCaches: () => {

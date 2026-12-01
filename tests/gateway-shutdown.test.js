@@ -72,8 +72,7 @@ describe('gateway shutdown owns admitted work', () => {
     // A running service under maintenance belongs to a fund-state snapshot,
     // which never stops it, so shutdown must still persist it.
     for (const [maintenance, running, expected] of [
-      // The paper books never persist on stop, so they always stop.
-      [true, false, ['paper', 'shadow', 'candles', 'cryptocomCandles', 'btcFeed', 'logs']],
+      [true, false, ['candles', 'cryptocomCandles', 'btcFeed', 'logs']],
       [true, true, ['updown', 'sentinel', 'arbitrage', 'paper', 'shadow', 'candles', 'cryptocomCandles', 'btcFeed', 'logs']],
       [false, false, ['updown', 'sentinel', 'arbitrage', 'paper', 'shadow', 'candles', 'cryptocomCandles', 'btcFeed', 'logs']],
     ]) {
@@ -83,8 +82,8 @@ describe('gateway shutdown owns admitted work', () => {
         updownService: { getStatus: () => ({ running }), stop: () => calls.push('updown') },
         sentinelService: { getStatus: () => ({ running }), stop: () => calls.push('sentinel') },
         arbitrageService: { getStatus: () => ({ running }), stop: () => calls.push('arbitrage') },
-        upDipPaper: { stop: () => calls.push('paper') },
-        upDipShadow: { stop: () => calls.push('shadow') },
+        upDipPaper: { isRunning: () => running, stop: () => calls.push('paper') },
+        upDipShadow: { isRunning: () => running, stop: () => calls.push('shadow') },
         upDipCandles: { stop: () => calls.push('candles') },
         cryptocomCandles: { stop: () => calls.push('cryptocomCandles') },
         btcFeedService: { stop: () => calls.push('btcFeed') },

@@ -1,6 +1,7 @@
 // @ts-check
 const { describe, it } = require('node:test')
 const assert = require('node:assert/strict')
+const { createGatewayWriters } = require('../src/gateway-writers')
 const { createUpDownService } = require('../src/updown/updown-service')
 const { scorecardDirection } = require('../src/updown/scorecard')
 const { createPriceSources } = require('../src/updown/price-source')
@@ -29,6 +30,23 @@ const seed = (service) => {
 }
 
 describe('UpDown loadState replaces in-memory state (restore reload)', () => {
+  it('loads the restored position without starting a stopped service', async (t) => {
+    const files = {}
+    const service = makeService(files)
+    t.after(() => service.stop())
+    seed(service)
+    const [writer] = createGatewayWriters({ updownService: service }, { reloadOnResume: true })
+
+    await writer.stop()
+    files['/tmp/updown-load-state-restore/updown-state.json'] = {
+      position: { entryPrice: 200, contracts: 3, direction: 'down' },
+    }
+    await writer.resume()
+
+    assert.equal(service.getStatus().running, false)
+    assert.equal(service.getStatus().position.entryPrice, 200)
+  })
+
   it('restores and clears the flush override on the scorecard sampler as well as the live engine', async () => {
     let state = { flushSetup: { armed: true } }
     const flushStates = []

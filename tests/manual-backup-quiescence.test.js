@@ -7,6 +7,7 @@ const vm = require('vm');
 const { createRequire } = require('module');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { performBackup } = require('../src/backup-coordinator');
+const { createGatewayWriters } = require('../src/gateway-writers');
 const { trackPendingWrite, drainPendingWrites, getPendingWrites } = require('../src/pending-writes');
 const maintenance = require('../src/restore-maintenance');
 const backup = require('../src/backup-service');
@@ -71,10 +72,13 @@ const setup = (t, { disconnected = false, resumeFails = false, createFails = fal
     // A short deadline makes accidental self-draining fail deterministically.
     drainPendingWrites: (_timeoutMs, matches) => drainPendingWrites(100, matches),
     SCORECARD_JOURNAL_WRITE_LABEL: JOURNAL_WRITE_LABEL,
-    updownService: service('updown', true), sentinelService: service('sentinel', false), arbitrageService: service('arbitrage', true),
-    upDipPaper: { ...service('paper', true), isRunning: () => true },
-    upDipShadow: { ...service('shadow', true), isRunning: () => true },
-    btcFeedService: { pauseHistory: async () => {}, resumeHistory() {}, pauseSeconds: async () => {}, resumeSeconds() {} },
+    createGatewayWriters,
+    gatewayServices: {
+      updownService: service('updown', true), sentinelService: service('sentinel', false), arbitrageService: service('arbitrage', true),
+      upDipPaper: { ...service('paper', true), isRunning: () => true },
+      upDipShadow: { ...service('shadow', true), isRunning: () => true },
+      btcFeedService: { pauseHistory: async () => {}, resumeHistory() {}, pauseSeconds: async () => {}, resumeSeconds() {} },
+    },
     createContextLogger: () => logger,
     // Capture the scheduler's kinds so tests run the server's own fund-state job.
     createBackupScheduler: (options) => options,

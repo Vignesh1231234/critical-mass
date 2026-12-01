@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { performBackup } = require('../src/backup-coordinator');
+const { createGatewayWriters } = require('../src/gateway-writers');
 const { registerEngineBackupHandlers } = require('../src/engine-backup-window');
 const { trackPendingWrite, drainPendingWrites, parkPendingWrites, isParkedWrite } = require('../src/pending-writes');
 const maintenance = require('../src/restore-maintenance');
@@ -367,11 +368,14 @@ describe('gateway backup writers', () => {
       stop: () => { events.push(`stop:${name}`); },
       start: () => { events.push(`start:${name}`); },
     });
-    return new Function('deps', `const { performBackup, exchangeIPCMap, getConfiguredExchanges, drainPendingWrites, SCORECARD_JOURNAL_WRITE_LABEL, updownService, sentinelService, arbitrageService, upDipPaper, upDipShadow, btcFeedService, createContextLogger } = deps;\n${block}\nreturn runBackup;`)({
+    return new Function('deps', `const { performBackup, exchangeIPCMap, getConfiguredExchanges, drainPendingWrites, SCORECARD_JOURNAL_WRITE_LABEL, createGatewayWriters, gatewayServices, createContextLogger } = deps;\n${block}\nreturn runBackup;`)({
       performBackup, exchangeIPCMap: { coinbase: ipc() }, getConfiguredExchanges: () => ['coinbase'], drainPendingWrites, SCORECARD_JOURNAL_WRITE_LABEL: 'journal',
-      updownService: service, sentinelService: service, arbitrageService: service, createContextLogger: () => logger,
-      upDipPaper: book('paper', true), upDipShadow: book('shadow', false),
-      btcFeedService: { pauseHistory: async () => { events.push('pause'); }, resumeHistory: () => { events.push('resume'); }, pauseSeconds: async () => {}, resumeSeconds: () => {} },
+      createGatewayWriters, createContextLogger: () => logger,
+      gatewayServices: {
+        updownService: service, sentinelService: service, arbitrageService: service,
+        upDipPaper: book('paper', true), upDipShadow: book('shadow', false),
+        btcFeedService: { pauseHistory: async () => { events.push('pause'); }, resumeHistory: () => { events.push('resume'); }, pauseSeconds: async () => {}, resumeSeconds: () => {} },
+      },
     });
   };
   for (const fails of [false, true]) {
