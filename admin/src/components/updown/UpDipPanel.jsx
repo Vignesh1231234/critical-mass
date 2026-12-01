@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import Button from '../ui/Button'
 import { TrendingUp } from '../icons'
 import UpDipHeld from './UpDipHeld'
 import AppQuoteForm from './AppQuoteForm'
@@ -199,14 +200,19 @@ function UpDipPanel({ data, error, load }) {
   return (
     <>
     <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-      {error && <div role="alert" className="text-xs text-red-400 mb-2">{error}</div>}
+      {error && (
+        <div role="alert" className="flex items-center justify-between gap-2 mb-2 text-xs text-red-400">
+          <span>{error}</span>
+          <Button onClick={load} variant="secondary" size="xs" className="shrink-0">Retry</Button>
+        </div>
+      )}
       {!data && !error && <div className="text-xs text-gray-400 py-2">Loading held contract…</div>}
       {data?.quotes && <Costs quotes={data.quotes} />}
       {data?.quotes && <AppQuoteForm last={data.quotes.lastRecorded} onRecorded={load} />}
       {data && data.held !== undefined && <UpDipHeld held={data.held} onChange={load} />}
     </div>
     <details className="bg-gray-800 rounded-lg border border-gray-700">
-    <summary className="min-h-10 px-4 py-2.5 cursor-pointer text-sm font-semibold">Up Dip paper books</summary>
+    <summary className="min-h-11 px-4 py-3 cursor-pointer text-sm font-semibold">Up Dip paper books</summary>
     <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2">

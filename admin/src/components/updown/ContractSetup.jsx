@@ -2,6 +2,7 @@ import Button from '../ui/Button'
 import { ScreenshotQuote } from './AppQuoteForm'
 import { useState, useEffect, useRef, useCallback, useId } from 'react'
 import { FileText, Save, Camera, Upload, Check, X, Loader2 } from '../icons'
+import { Link } from '../../lib/router'
 import { createRequestOwner } from '../../utils/requestOwner.mjs'
 import { apiGet, apiPut, apiRequest, describeMutationFailure } from '../../utils/apiClient'
 import { pnlColorClass, signedPrefix } from '../../utils/pnlFormat.mjs'
@@ -552,7 +553,11 @@ export default function ContractSetup({ initialContract }) {
             <Button type="button" onClick={loadProviders} variant="link" size="inline" className="ml-2 underline">Retry</Button>
           </div>
         ) : providers?.length === 0 && (
-          <div className="text-xs text-gray-400">No enabled API providers. Add one on the AI Providers page to read screenshots.</div>
+          <div className="text-xs text-gray-400">
+            No enabled API providers. Add one on the{' '}
+            <Link to="/ai" className="text-blue-400 hover:text-blue-300 underline">AI Providers</Link>
+            {' '}page to read screenshots.
+          </div>
         )}
 
         {/* The wrapper stays a drop target while the file picker button is disabled. */}

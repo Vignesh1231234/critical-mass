@@ -1,0 +1,1 @@
+- UpDown now shows signal strength once, makes Analysis, disclosure toggles, and trade history actions easier to tap, and marks where trade fills can be expanded. You can also retry a failed Up Dip load and open AI Providers directly from contract setup.

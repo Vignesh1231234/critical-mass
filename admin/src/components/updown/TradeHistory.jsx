@@ -1,8 +1,9 @@
 import Button from '../ui/Button'
+import { TOUCH_TARGET } from '../ui/touchTarget'
 import { Fragment, useState, useEffect, useCallback, useId } from 'react'
 import DestructiveConfirmation from '../DestructiveConfirmation'
 import { plural } from '../../utils/plural.mjs'
-import { History, Plus, Trash2, Edit3, Check, X, ArrowUp, ArrowDown } from '../icons'
+import { History, Plus, Trash2, Edit3, Check, X, ArrowUp, ArrowDown, ChevronsDown } from '../icons'
 import { useToast } from '../useToast'
 import { runDashboardAction } from '../../utils/dashboardAction.mjs'
 import { apiDelete, apiRequest } from '../../utils/apiClient'
@@ -443,9 +444,13 @@ export default function TradeHistory() {
                   <td className="py-1 pr-1 text-gray-300 whitespace-nowrap">
                     {t.fills?.length ? (
                       <button type="button" disabled={busy} onClick={() => setExpandedId(expanded ? null : t.id)} aria-expanded={expanded}
-                        aria-label={`${expanded ? 'Hide' : 'Show'} fills for trade from ${fmtDate(t.date)}`} className="text-left">
-                        {fmtDate(t.date)}
-                        <div className="text-2xs text-gray-400">{line}</div>
+                        aria-label={`${expanded ? 'Hide' : 'Show'} fills for trade from ${fmtDate(t.date)}`}
+                        className={`${TOUCH_TARGET} gap-1 text-left hover:text-white`}>
+                        <ChevronsDown size={12} className={expanded ? 'shrink-0 rotate-180' : 'shrink-0'} />
+                        <span>
+                          {fmtDate(t.date)}
+                          {line && <span className="block text-2xs text-gray-400">{line}</span>}
+                        </span>
                       </button>
                     ) : fmtDate(t.date)}
                     {note && <div className="max-w-48 whitespace-normal wrap-anywhere text-2xs text-gray-400">Note: {note}</div>}
@@ -457,11 +462,11 @@ export default function TradeHistory() {
                   </td>
                   <td className="py-1 pl-1">
                     <div className="flex gap-2">
-                      <Button disabled={busy} onClick={() => handleEdit(t)} aria-label={`Edit trade from ${fmtDate(t.date)}`} variant="quiet-blue" size="inline" touchTarget="always" className="trade-history-touch-target">
-                        <Edit3 size={11} />
+                      <Button disabled={busy} onClick={() => handleEdit(t)} aria-label={`Edit trade from ${fmtDate(t.date)}`} variant="quiet-blue" size="icon" touchTarget="always" className="trade-history-touch-target">
+                        <Edit3 size={14} />
                       </Button>
-                      <Button disabled={busy} onClick={() => setDeleteTrade(t)} aria-label={`Delete trade from ${fmtDate(t.date)}`} variant="quiet-red" size="inline" touchTarget="always" className="trade-history-touch-target">
-                        <Trash2 size={11} />
+                      <Button disabled={busy} onClick={() => setDeleteTrade(t)} aria-label={`Delete trade from ${fmtDate(t.date)}`} variant="quiet-red" size="icon" touchTarget="always" className="trade-history-touch-target">
+                        <Trash2 size={14} />
                       </Button>
                     </div>
                   </td>

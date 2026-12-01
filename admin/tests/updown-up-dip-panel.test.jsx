@@ -1,6 +1,6 @@
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import Panel from '../src/components/updown/UpDipPanel.jsx'
 import useUpDip from '../src/hooks/useUpDip.js'
 
@@ -32,6 +32,18 @@ const body = (over = {}) => ({
   position: held,
   lastEntrySignal: null,
   ...over,
+})
+
+it('retries a failed Up Dip read from the inline alert', async () => {
+  api.body = { success: false, error: 'Up Dip unavailable' }
+  render(<UpDipPanel />)
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('Up Dip unavailable')
+
+  api.body = body({ held: null })
+  fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+  await screen.findByTestId('up-dip-signal')
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it('headlines the market signal and labels the paper book decision separately', async () => {

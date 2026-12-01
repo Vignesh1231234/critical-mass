@@ -1,7 +1,10 @@
 import React from 'react'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render as renderComponent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ContractSetup from '../src/components/updown/ContractSetup'
+import { BrowserRouter } from '../src/lib/router'
+
+const render = (component) => renderComponent(component, { wrapper: BrowserRouter })
 
 const deferred = () => {
   let resolve
@@ -15,6 +18,16 @@ describe('ContractSetup screenshot request ownership', () => {
     vi.stubGlobal('localStorage', { getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, value) })
   })
   afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+  it('links to AI Providers when no providers are enabled', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, providers: [] }),
+    })))
+    render(<ContractSetup />)
+    const link = await screen.findByRole('link', { name: 'AI Providers' })
+    expect(link.getAttribute('href')).toBe('/ai')
+  })
 
   it('delegates native keyboard activation of the upload button to the hidden file input', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({

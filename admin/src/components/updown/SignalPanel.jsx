@@ -8,11 +8,8 @@ function ConfidenceBar({ value }) {
   const pct = Math.max(0, Math.min(100, (value ?? 0) * 100))
   const color = pct >= 70 ? 'bg-green-500' : pct >= 40 ? 'bg-yellow-500' : 'bg-gray-500'
   return (
-    <div className="flex items-center gap-2">
-      <div className="flex-1 bg-gray-700 rounded-full h-2">
-        <div className={`${color} h-2 rounded-full transition-all`} style={{ width: `${pct}%` }} />
-      </div>
-      <span className="text-xs text-gray-300 w-20 text-right">Strength {pct.toFixed(0)}%</span>
+    <div className="bg-gray-700 rounded-full h-2">
+      <div className={`${color} h-2 rounded-full transition-all`} style={{ width: `${pct}%` }} />
     </div>
   )
 }
@@ -80,13 +77,13 @@ export default function SignalPanel({ signal, indicators, position }) {
 
       {/* Current Signal Badge */}
       <div className={`rounded-lg border p-3 mb-4 ${colors}`}>
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Icon size={18} />
             <span className="text-lg font-bold">{action || 'CALCULATING...'}</span>
           </div>
           {type && liveConfidence != null && (
-            <span className="text-xs font-mono" title="Heuristic signal strength, not a calibrated win probability">
+            <span className="text-xs font-mono whitespace-nowrap" title="Heuristic signal strength, not a calibrated win probability">
               Strength {(liveConfidence * 100).toFixed(0)}%
             </span>
           )}
