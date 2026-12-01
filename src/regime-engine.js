@@ -652,8 +652,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   const recentlyProcessedSellFills = createTtlStore(FILL_DEDUP_TTL_MS); // Dedup guard: prevents sell orders from being processed twice across WS/reconcile/polling
   const recentlyProcessedBuyFills = createTtlStore(FILL_DEDUP_TTL_MS); // Dedup guard: prevents buy orders from being processed twice across WS/polling (would duplicate the body at full size)
   const tpPlacementInFlight = new Set(); // Dedup guard: prevents concurrent placeBodyTp calls for the same body
-  // Fund-level orphan gate (persisted in positionState.orphanGate; see
-  // src/orphan-gate.js): while closed, no TP for a body without one, no merges.
+  // Orphan gate (persisted in positionState.orphanGate; see src/orphan-gate.js):
+  // no TP, TP replacement or merge for a body a gated orphan may be selling.
   const orphanGate = createOrphanGate({ positionState, logger, exchange, productId, baseCurrency });
   const recheckOrphanGate = () => orphanGate.recheck({
     getOrder: (orderId) => adapter.getOrder(orderId),
@@ -1469,6 +1469,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     lookupOrNull, saveLiveState,
     handleOrderFill: (fillData) => handleOrderFill(fillData),
     cancelBodyTpForReplace: (body, context) => cancelBodyTpForReplace(body, context),
+    orphanGate,
     placeBodyTp: (body) => placeBodyTp(body),
     placeBodyTpWithRetry: (body, context) => placeBodyTpWithRetry(body, context),
     calculateDynamicTpPercent: () => calculateDynamicTpPercent(),
@@ -1479,7 +1480,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
       fillLedger, FillValidationError,
       getAdapter: () => adapter,
       getOrderExecutor: () => orderExecutor,
-      isBodyTpSellOrder, fencedWrite, saveLiveState, handleBuyOrderFill,
+      isBodyTpSellOrder, fencedWrite, saveLiveState, handleBuyOrderFill, orphanGate,
       handleSellOrderFill: (fillData, dedupRef, keepEntryTracked, evidence) =>
         handleSellOrderFill(fillData, dedupRef, keepEntryTracked, evidence),
     });
@@ -1749,8 +1750,10 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     const baseIncrement = parseFloat(productDetails.baseIncrement) || 0.00000001;
 
     const feeRate = config.feeRate ?? DEFAULT_FEE_RATE_PER_SIDE;
-    if (orphanGate.isClosed()) return; // a merge needs a new TP; skipped, not failed
-    const dust = bodies.find(b => isStrandedDustBody(b, baseMinSize, baseIncrement, {
+    // A body a gated orphan may be selling is never merged, as dust or as
+    // the target (the merge would need a new TP for it); skipped, not failed.
+    const mergeable = bodies.filter(b => !orphanGate.blocks(b.id));
+    const dust = mergeable.find(b => isStrandedDustBody(b, baseMinSize, baseIncrement, {
       effectiveMaxTpPct: config.tpMaxPercent * (celestialHierarchy.getTierConfig(b.tier)?.tpMaxScale || 1),
       feeRate,
     }));
@@ -1759,7 +1762,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     // Pick the nearest OTHER body by avg price as the merge target.
     let target = null;
     let bestDist = Infinity;
-    for (const b of bodies) {
+    for (const b of mergeable) {
       if (b.id === dust.id) continue;
       const dist = Math.abs((b.avgPrice || 0) - (dust.avgPrice || 0));
       if (dist < bestDist) { bestDist = dist; target = b; }
@@ -2332,8 +2335,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
       `atr=${fmtPrice(marketState.atr1m)} vol=${marketState.realizedVol.toFixed(2)}%`
     );
 
-    if (orphanGate.isClosed()) {
-      logger.warn(`🚧 [${exchange}] Orphan gate closed (${orphanGate.entries().length} order(s)) — no TP for a body without one, no merges: ${orphanGate.describe()}`);
+    if (orphanGate.entries().length > 0) {
+      logger.warn(`🚧 [${exchange}] Orphan gate: ${orphanGate.entries().length} order(s) — no TP, TP replacement or merge for the bodies each names; every other body trades normally: ${orphanGate.describe()}`);
     }
 
     const drawdown = (riskManager.getState().currentDrawdownPercent || 0).toFixed(1);
@@ -2573,7 +2576,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     getRecoveryModule: () => recoveryModule,
     lookupOrNull, restoredEntryStaleMs, stampKnownFilledSize,
     handleOrderFill, knownTpCancelExecution, bookTpCancelExecution,
-    cancelBodyTpForReplace, placeBodyTp,
+    cancelBodyTpForReplace, placeBodyTp, orphanGate,
     reconcilePendingPlacements, completeOwedCycleReset, recheckOrphanGate,
     saveLiveState,
   });

@@ -48,7 +48,12 @@ const createFillHandler = ({
   fillLedger, FillValidationError,
   getAdapter, getOrderExecutor, isBodyTpSellOrder, fencedWrite, saveLiveState,
   handleBuyOrderFill, handleSellOrderFill,
+  // The orphan gate (src/orphan-gate.js): a candidate body's TP is never frozen.
+  orphanGate = { blocks: () => false },
 }) => {
+  /** orderId -> filled size last deferred, so the deferral logs once per advance */
+  const gatedPartialLogged = new Map();
+
   /**
    * Ingest an order's trade-level rows into the fill ledger (synchronous) and
    * return the rows this pass may book. Rows are batched (skipPersist) and
@@ -370,6 +375,23 @@ const createFillHandler = ({
     const entryCoreTpOrderId = positionState.activeTpOrderId;
     // Freeze a partially-filled sell before resizing — see cancelPartialFillOrder.
     if (fillData.isPartialFill && fillData.side?.toLowerCase() === 'sell') {
+      // A body a gated orphan may be selling keeps its working TP: freezing
+      // cancels it, and the gate forbids the re-place. Book nothing yet; the
+      // order stays tracked and books in full once it is terminal (filled, or
+      // cancelled with its execution).
+      const tpBody = !isTerminalStatus(fillData)
+        && (positionState.celestialBodies || []).find(b => b.tpOrderId === fillData.orderId);
+      if (tpBody && orphanGate.blocks(tpBody.id)) {
+        if (gatedPartialLogged.get(fillData.orderId) !== fillData.filledSize) {
+          gatedPartialLogged.set(fillData.orderId, fillData.filledSize);
+          logger.warn(
+            `🚧 [${exchange}] Partial fill on body ${tpBody.id.slice(-8)} TP ${fillData.orderId.slice(0, 8)} (${fillData.filledSize} ${baseCurrency}) not frozen: the orphan gate holds this body — it books when the order is terminal`,
+            { bodyId: tpBody.id, orderId: fillData.orderId, filledSize: fillData.filledSize }
+          );
+        }
+        return;
+      }
+      gatedPartialLogged.delete(fillData.orderId);
       fillData = await freezePartialSellFill(fillData);
     }
 

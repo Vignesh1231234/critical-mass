@@ -49,8 +49,8 @@ const createStartupRecovery = ({
   handleOrderFill, knownTpCancelExecution, bookTpCancelExecution, catchUpTerminalEntry,
   cancelBodyTpForReplace, placeBodyTp, placeTakeProfitOrder,
   planBodyTp, sizeBodyTpAt, linkBodyBuysToTp,
-  // The fund-level orphan gate (src/orphan-gate.js). The engine passes the
-  // instance it shares with TP placement, the operator actions and the
+  // The orphan gate (src/orphan-gate.js). The engine passes the instance it
+  // shares with TP placement, the fill pipeline, the operator actions and the
   // reconcile loop.
   orphanGate = createOrphanGate({ positionState, logger, exchange, productId, baseCurrency }),
   recoverUnbookedOwnedEntryTranches, sealLegacyClosure,
@@ -766,6 +766,9 @@ const createStartupRecovery = ({
     // instead of re-listing it (issue #670).
     for (const body of [...savedBodies]) {
       if (!body.tpOrderId || body.avgPrice <= 0) continue;
+      // A body a gated orphan may be selling keeps its TP: the cancel side
+      // is refused up front, since the gate forbids the re-place.
+      if (orphanGate.blocks(body.id)) continue;
       const currentTpPct = ((body.tpPrice - body.avgPrice) / body.avgPrice) * 100;
       const bTierCfg = celestialHierarchy.getTierConfig(body.tier);
       const bEffectiveMax = config.tpMaxPercent * (bTierCfg.tpMaxScale || 1);
@@ -1129,12 +1132,13 @@ const createStartupRecovery = ({
    * @param {import('./types').OpenOrder[]} exchangeOpenOrders
    */
   const rectifyUntrackedExchangeSells = async (exchangeOpenOrders) => {
+    const withoutTp = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0).map(b => b.id);
     try {
       await planAndRectifyUntrackedSells(exchangeOpenOrders);
     } catch (err) {
-      // Unclassified orphans: a sentinel keeps the gate closed until the next
-      // startup re-plans them.
-      orphanGate.addUnknown(`rectification failed: ${err.message}`);
+      // Unclassified orphans: a sentinel holds the bodies that were without a
+      // TP until the next startup re-plans them.
+      orphanGate.addUnknown(`rectification failed: ${err.message}`, withoutTp);
       logger.warn(
         `⚠️ [${exchange}] Orphaned-order rectification failed: ${err.message} — startup continues with the orphan gate closed until the next startup`,
         { error: err.message }
@@ -1244,13 +1248,14 @@ const createStartupRecovery = ({
   const placeMissingBodyTakeProfits = async () => {
     // Ensure all celestial bodies have TP orders
     // (covers bodies with null tpOrderId from saved state, e.g. after a cancelled TP wasn't re-placed)
-    const bodiesNeedingTp = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0);
-    if (bodiesNeedingTp.length > 0 && orphanGate.isClosed()) {
+    const withoutTp = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0);
+    const gated = withoutTp.filter(b => orphanGate.blocks(b.id));
+    const bodiesNeedingTp = withoutTp.filter(b => !orphanGate.blocks(b.id));
+    if (gated.length > 0) {
       logger.warn(
-        `🚧 [${exchange}] ${bodiesNeedingTp.length} celestial bodies need TP orders, but the orphan gate is closed — none placed: ${orphanGate.describe()}`,
-        { bodyIds: bodiesNeedingTp.map(b => b.id) }
+        `🚧 [${exchange}] ${gated.length} celestial body(ies) without a TP are held by the orphan gate — none placed for ${gated.map(b => b.id.slice(-8)).join(', ')}: ${orphanGate.describe()}`,
+        { bodyIds: gated.map(b => b.id) }
       );
-      return;
     }
     if (bodiesNeedingTp.length > 0) {
       logger.info(`🔧 [${exchange}] ${bodiesNeedingTp.length} celestial bodies need TP orders`);
@@ -1335,10 +1340,9 @@ const createStartupRecovery = ({
     let hasSavedState;
     try {
       hasSavedState = loadLiveState();
-      // Round-2 per-body holds become gate entries; sentinels (orphans a
-      // failed pass could not classify) are re-planned from scratch below.
-      orphanGate.migrateLegacyHolds();
-      orphanGate.clearUnknown();
+      // The sentinel (orphans a failed pass could not classify) is re-planned
+      // from scratch below.
+      orphanGate.removeUnknown('re-planned at startup');
       fillLedger.resumeBuyCorrections();
       fillLedger.resumeSellCorrections();
     } catch (err) {
