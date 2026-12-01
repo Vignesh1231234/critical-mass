@@ -1,0 +1,2 @@
+- Corrected regime configuration guidance for ladder spacing, budget, rebuilds, order execution, risk limits, take-profit automation, and SAFE mode.
+- Updated the DCA Return/Cycle preview to show negative cash returns in red with a single minus sign.
