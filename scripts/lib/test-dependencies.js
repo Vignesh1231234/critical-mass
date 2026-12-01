@@ -55,6 +55,11 @@ function tokenize(text) {
     const braces = [];
     let regexAllowed = true;
     let statement = !substitution;
+    let functionIndex = -1;
+    let functionExpression = false;
+    let asyncStatement = false;
+    let functionBody;
+    let previousEnd = offset;
     while (offset < text.length) {
       const space = matchAt(SPACE, text, offset);
       if (space) { offset += space.length; continue; }
@@ -68,6 +73,10 @@ function tokenize(text) {
 
       const previous = tokens.at(-1);
       const beforePrevious = tokens.at(-2);
+      const followsFunction = functionBody;
+      functionBody = undefined;
+      const lineBreak = /[\r\n\u2028\u2029]/.test(text.slice(previousEnd, offset));
+      const atStatement = statement || (lineBreak && !regexAllowed);
       const quoted = matchAt(QUOTED, text, offset);
       const regex = regexAllowed && text[offset] === '/' && matchAt(REGEX, text, offset);
       const word = matchAt(WORD, text, offset);
@@ -90,16 +99,24 @@ function tokenize(text) {
         }
         if (text[offset] === '`') offset++;
         regexAllowed = statement = false;
+        previousEnd = offset;
         continue;
       }
       const value = quoted || regex || word || number || matchAt(PUNCTUATION, text, offset);
       offset += value.length;
+      previousEnd = offset;
       if (quoted || regex || number) {
         tokens.push(quoted ? { kind: 'string', value: decodeString(quoted.slice(1, -1)) } : { kind: 'value', value: '' });
         regexAllowed = statement = false;
       } else if (word) {
+        if (value === 'function' && !isMemberOperator(previous)) {
+          functionIndex = tokens.length;
+          functionExpression = !(atStatement || (previous?.value === 'async' && asyncStatement) ||
+            (previous?.value === 'default' && beforePrevious?.value === 'export') || previous?.value === 'export');
+        }
+        asyncStatement = value === 'async' && (atStatement || previous?.value === 'export' || previous?.value === 'default');
         tokens.push({ kind: 'word', value });
-        regexAllowed = (BEFORE_EXPRESSION.test(value) || (value === 'of' && parens.at(-1) === 'for')) &&
+        regexAllowed = (BEFORE_EXPRESSION.test(value) || (value === 'of' && parens.at(-1)?.control === 'for')) &&
           !isMemberOperator(previous);
         statement = /^(?:else|do|try|finally)$/.test(value) && !isMemberOperator(previous);
       } else {
@@ -107,12 +124,23 @@ function tokenize(text) {
         if (value === '(') {
           const control = previous?.kind === 'word' && CONTROL.test(previous.value) && !isMemberOperator(beforePrevious);
           const forAwait = previous?.value === 'await' && beforePrevious?.value === 'for';
-          parens.push(control ? previous.value : forAwait ? 'for' : '');
+          // A function head is function, an optional *, and an optional name.
+          let head = tokens.length - 2;
+          if (tokens[head]?.kind === 'word' && tokens[head].value !== 'function') head--;
+          if (tokens[head]?.kind === 'punctuation' && tokens[head].value === '*') head--;
+          const body = functionIndex >= 0 && head === functionIndex ? (functionExpression ? 'expression' : 'declaration') : undefined;
+          parens.push({ control: control ? previous.value : forAwait ? 'for' : '', body });
         }
-        if (value === '{') braces.push(statement || (previous?.kind === 'punctuation' && previous.value === ')'));
-        const endsStatement = value === ')' ? Boolean(parens.pop()) : value === '}' && braces.pop();
+        const closed = value === ')' ? parens.pop() : undefined;
+        functionBody = closed?.body;
+        if (value === '{') {
+          braces.push(followsFunction ? followsFunction === 'declaration' :
+            statement || (previous?.kind === 'punctuation' && previous.value === ')'));
+        }
+        const endsStatement = value === ')' ? Boolean(closed?.control) : value === '}' && braces.pop();
         regexAllowed = endsStatement || !/^(?:\)|\]|\}|\.|\?\.|\+\+|--)$/.test(value);
-        statement = endsStatement || value === ';' || (value === '{' && braces.at(-1));
+        statement = endsStatement || value === ';' ||
+          (value === '{' && Boolean(followsFunction || previous?.value === '=>' || braces.at(-1)));
       }
     }
   }

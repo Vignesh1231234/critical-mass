@@ -319,6 +319,8 @@ describe('scripts/test.js runner lifecycle', () => {
       "const regex = /[require('../src/ignored.js')]/;",
       "if (string) /[require('../src/ignored.js')]/.test(string);",
       "const divisor = 12 / require('../src/division.js') / 2;",
+      "const divided = function named() {} / require('../src/function-division.js') / 2;",
+      "function declaration() {} /[require('../src/ignored.js')]/.test(string);",
       "`require('../src/ignored.js') ${{ inner: `nested ${require('../src/substitution.js')}` }}`;",
       "require(`../src/template.js`);",
       "require.resolve?.(`../src/resolved.js`);",
@@ -334,7 +336,7 @@ describe('scripts/test.js runner lifecycle', () => {
       "new require('../src/ignored.js');",
     ].join('\n');
     const dependencies = ['static', 'reexport', 'division', 'substitution', 'template',
-      'resolved', 'escaped', 'joined', 'path-resolved'].map(name => `src/${name}.js`);
+      'resolved', 'escaped', 'joined', 'path-resolved', 'function-division'].map(name => `src/${name}.js`);
     const ignored = 'src/ignored.js';
     const inventory = [test, ...dependencies, ignored];
     const pick = (file) => selectChangedTests([file], [test], inventory, name => name === test ? source : '');
