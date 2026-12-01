@@ -1,5 +1,5 @@
 import Button from '../ui/Button'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useId } from 'react'
 import { Link } from '../../lib/router'
 import { ArrowLeft, RefreshCw } from '../icons'
 import { CartesianChart } from '../charts/primitives/CartesianChart'
@@ -46,6 +46,7 @@ function formatHour(hour) {
 }
 
 export default function ScorecardAnalysis() {
+  const heatmapHeadingId = useId()
   const [range, setRange] = useState(7)
   // The snapshot remembers which range it answers, so a range switch never
   // shows the previous range's numbers under the new selection.
@@ -190,6 +191,7 @@ export default function ScorecardAnalysis() {
               <h3 className="text-sm font-semibold mb-3">Accuracy Over Time</h3>
               <div className="h-48">
                 <CartesianChart
+                  ariaLabel="Accuracy Over Time chart"
                   data={data.accuracyOverTime}
                   height="100%"
                   grid={GRID}
@@ -206,35 +208,39 @@ export default function ScorecardAnalysis() {
           {/* Indicator × Timeframe Heatmap */}
           {data.heatmap && (
             <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <h3 className="text-sm font-semibold mb-3">Indicator × Timeframe Accuracy</h3>
+              <h3 id={heatmapHeadingId} className="text-sm font-semibold mb-3">Indicator × Timeframe Accuracy</h3>
               <div className="overflow-x-auto">
-                <div className="min-w-[600px]">
-                  {/* Header row */}
-                  <div className="grid gap-1" style={{ gridTemplateColumns: `80px repeat(${timeframes.length}, 1fr)` }}>
-                    <div />
-                    {timeframes.map(tf => (
-                      <div key={tf} className="text-center text-xs text-gray-400 font-medium py-1">{tf}</div>
+                <table aria-labelledby={heatmapHeadingId} className="w-full min-w-[600px] table-fixed border-separate border-spacing-1 text-xs">
+                  <thead>
+                    <tr>
+                      <th scope="col" className="w-20"><span className="sr-only">Indicator</span></th>
+                      {timeframes.map(tf => (
+                        <th key={tf} scope="col" className="text-center text-gray-400 font-medium py-1">{tf}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {indicators.map(ind => (
+                      <tr key={ind}>
+                        <th scope="row" className="text-left text-gray-400 font-normal">{indicatorLabels[ind]}</th>
+                        {timeframes.map(tf => {
+                          const cell = data.heatmap[ind]?.[tf]
+                          const hasSamples = cell?.total > 0
+                          return (
+                            <td
+                              key={tf}
+                              className={`text-center p-1.5 rounded-sm font-mono ${heatmapColor(cell?.accuracy)}`}
+                              title={hasSamples ? `${cell.correct}/${cell.total}` : 'No data'}
+                            >
+                              {cell?.accuracy != null ? `${cell.accuracy.toFixed(0)}%` : <span aria-hidden="true">---</span>}
+                              <span className="sr-only">{hasSamples ? ` (${cell.correct} of ${cell.total})` : 'No data'}</span>
+                            </td>
+                          )
+                        })}
+                      </tr>
                     ))}
-                  </div>
-                  {/* Data rows */}
-                  {indicators.map(ind => (
-                    <div key={ind} className="grid gap-1 mb-1" style={{ gridTemplateColumns: `80px repeat(${timeframes.length}, 1fr)` }}>
-                      <div className="text-xs text-gray-400 flex items-center">{indicatorLabels[ind]}</div>
-                      {timeframes.map(tf => {
-                        const cell = data.heatmap[ind]?.[tf]
-                        return (
-                          <div
-                            key={tf}
-                            className={`text-center p-1.5 rounded-sm text-xs font-mono ${heatmapColor(cell?.accuracy)}`}
-                            title={cell?.total > 0 ? `${cell.correct}/${cell.total}` : 'No data'}
-                          >
-                            {cell?.accuracy != null ? `${cell.accuracy.toFixed(0)}%` : '---'}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ))}
-                </div>
+                  </tbody>
+                </table>
               </div>
             </div>
           )}
@@ -245,6 +251,7 @@ export default function ScorecardAnalysis() {
               <h3 className="text-sm font-semibold mb-3">Indicator Accuracy Trends</h3>
               <div className="h-56">
                 <CartesianChart
+                  ariaLabel="Indicator Accuracy Trends chart"
                   data={data.indicatorAccuracyOverTime}
                   height="100%"
                   grid={GRID}
@@ -269,6 +276,7 @@ export default function ScorecardAnalysis() {
               <h3 className="text-sm font-semibold mb-3">Weight Evolution</h3>
               <div className="h-48">
                 <CartesianChart
+                  ariaLabel="Weight Evolution chart"
                   data={data.weightEvolution}
                   height="100%"
                   grid={GRID}

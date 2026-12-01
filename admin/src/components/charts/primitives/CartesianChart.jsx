@@ -83,7 +83,7 @@ function resolveSeries(series, data) {
 
 function Plot({
   width, height, data, margin: marginOverride, xAxis = {}, yAxes = [{}], series = [],
-  referenceLines = [], grid, tooltip, legend, underlay, overlay,
+  referenceLines = [], grid, tooltip, legend, underlay, overlay, ariaLabel,
 }) {
   const [active, setActive] = useState(null)
   const clipId = svgId('plot-clip', useId())
@@ -180,12 +180,16 @@ function Plot({
       return { index: Math.max(0, Math.min(data.length - 1, from + delta)), y: plot.y + plot.height / 2 }
     })
   }
-  const inspectable = tooltip && {
+  const svgAccessibility = tooltip ? {
     role: 'application',
     tabIndex: 0,
-    'aria-label': 'Chart: use the left and right arrow keys to inspect samples',
+    'aria-label': `${ariaLabel || 'Chart'}: use the left and right arrow keys to inspect samples`,
     onKeyDown,
     onBlur: () => setActive(null),
+  } : {
+    role: ariaLabel ? 'img' : undefined,
+    'aria-label': ariaLabel,
+    'aria-hidden': ariaLabel ? undefined : true,
   }
 
   const payload = index == null ? [] : sortBy(layers
@@ -195,7 +199,7 @@ function Plot({
 
   return (
     <ChartContext.Provider value={context}>
-      <svg width={width} height={svgHeight} className="cartesian-chart" {...inspectable}>
+      <svg width={width} height={svgHeight} className="cartesian-chart" {...svgAccessibility}>
         {grid && (
           <Grid
             x={plot.x}
@@ -305,7 +309,8 @@ function Plot({
  * yAxisId }; `yAxes` entries are { id, orientation, domain, allowDataOverflow, ticks,
  * tickFormatter, width, stroke, tick }. `underlay`/`overlay` are extra SVG layers drawn
  * below/above the series that read the shared scales through useChartContext().
- * `height` is a pixel height or "100%" of the parent.
+ * `height` is a pixel height or "100%" of the parent. `ariaLabel` names the
+ * interactive chart or exposes a static chart as a named image.
  */
 export function CartesianChart({ height, ...props }) {
   return (

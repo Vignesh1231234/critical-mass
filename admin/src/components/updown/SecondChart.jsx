@@ -41,7 +41,7 @@ function priceDomain(slots) {
   return [min - pad, max + pad]
 }
 
-const SecondPricePlots = memo(function SecondPricePlots({ slots, floor, ceiling }) {
+const SecondPricePlots = memo(function SecondPricePlots({ slots, floor, ceiling, interval }) {
   const domain = useMemo(() => priceDomain(slots), [slots])
   const xAxis = useMemo(() => ({
     dataKey: 'chartIndex', tickFormatter: i => (slots[i] ? clock(slots[i].t) : ''), tick: AXIS_TICK, interval: 'preserveStartEnd',
@@ -65,6 +65,7 @@ const SecondPricePlots = memo(function SecondPricePlots({ slots, floor, ceiling 
   return domain && (
     <>
       <CartesianChart
+        ariaLabel={`BTC ${interval}s price chart`}
         data={slots} height={240} margin={MAIN_MARGIN} grid={GRID} xAxis={xAxis} yAxes={yAxes} tooltip={tooltip}
         series={SERIES} referenceLines={referenceLines} underlay={<HeikinAshiRenderer data={slots} fields={OHLC} />}
       />
@@ -133,7 +134,7 @@ function SecondChart({ contract, held }) {
       {error && <div role="alert" className="text-red-400 text-xs mb-2">1-second feed: {error}</div>}
       {!error && !bars.length && <div className="text-gray-400 text-sm text-center py-12">Waiting for trades…</div>}
 
-      <SecondPricePlots slots={slots} floor={floor} ceiling={ceiling} />
+      <SecondPricePlots slots={slots} floor={floor} ceiling={ceiling} interval={interval} />
 
       {bounds && (
         <div data-testid="second-bounds" className="mt-2 text-xs font-mono text-gray-300">
