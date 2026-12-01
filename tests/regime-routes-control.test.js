@@ -17,11 +17,12 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const { supportConfigDescriptors } = require('./helpers/config-fs-descriptors');
 const path = require('path');
-const vm = require('node:vm');
 
 const configUtils = require('../src/config-utils');
 const regimeStatusModule = require('../src/regime-status');
 const placementIntents = require('../src/placement-intent-storage');
+const { IPC_CHANNELS, IPC_ERROR_CODE } = require('../src/ipc/ipc-protocol');
+const { registerRegimeIpcHandlers } = require('../src/ipc/regime-ipc-handlers');
 const ROUTES_PATH = require.resolve('../src/routes/regime-routes');
 
 const BASE_CONFIG_FILE = path.join(__dirname, '..', 'config.json');
@@ -802,29 +803,38 @@ describe('POST /api/:exchange/regime/manual-trade/:tradeId/resume', () => {
     assert.match(res.body.error, /retry after repair/);
   });
 
-  it('the production IPC handler resumes the selected trade without sweeping other recovery work', async () => {
-    // Execute only the production registration helper, avoiding engine boot,
-    // exchange connections and the module's other require-time effects.
-    const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'ipc', 'regime-ipc-handlers.js'), 'utf8');
-    const helper = source.slice(source.indexOf('const wireManualTradeImport ='), source.indexOf('ipcServer.onRequest(IPC_CHANNELS.REGIME_UNACCOUNTED_FILLS,'));
-    const registration = source.match(/^\s*wireManualTradeImport\(IPC_CHANNELS\.REGIME_MANUAL_TRADE_RESUME.*$/m)?.[0];
-    assert.ok(registration, 'the resume channel must be registered in production');
+  it('reaches the registered IPC handler without sweeping other recovery work', async () => {
     const handlers = new Map();
     const result = { success: true, trade: { id: 't-1' } };
-    let seen;
-    vm.runInNewContext(`${helper}\n${registration}`, {
-      IPC_CHANNELS: require('../src/ipc/ipc-protocol').IPC_CHANNELS,
-      ipcServer: { onRequest: (channel, handler) => handlers.set(channel, handler) },
-      resolvePair: (exchange, pair) => pair,
-      getManualTradeImporter: (exchange, pair) => ({
-        resumeBodyImport: async (payload) => { seen = { exchange, pair, tradeId: payload.tradeId }; return result; },
-        recoverPendingBodyIntents: async () => assert.fail('must not resume another body import'),
-        recoverPendingRecoveryIntents: async () => assert.fail('must not reconcile unrelated buys'),
-      }),
+    const resumeBodyImport = mock.fn(async () => result);
+    const createManualTradeImporter = mock.fn(() => ({
+      resumeBodyImport,
+      recoverPendingBodyIntents: () => assert.fail('must not resume another body import'),
+      recoverPendingRecoveryIntents: () => assert.fail('must not reconcile unrelated buys'),
+    }));
+    registerRegimeIpcHandlers({ onRequest: (channel, handler) => handlers.set(channel, handler) }, {
+      resolvePair: (_exchange, pair) => pair,
+      fundKey: (exchange, pair) => `${exchange}/${pair}`,
+      regimeEngines: new Map(),
+      getAdapter: () => ({}),
+      getActiveLedger: () => ({}),
+      getManualTradeStore: () => ({}),
+      getFundConfig: () => ({}),
+      logger: () => ({}),
+      createManualTradeImporter,
     });
-    const response = await handlers.get('regime:manual-trade-resume')({ tradeId: 't-1' }, 'cryptocom', 'CRO_USD');
-    assert.deepEqual(response, result);
-    assert.deepEqual(seen, { exchange: 'cryptocom', pair: 'CRO_USD', tradeId: 't-1' });
+    const app = setupApp((channel, ...args) => handlers.get(channel)(...args));
+    const req = reqFor({});
+    const res = await invoke(app, 'POST /api/:exchange/regime/manual-trade/:tradeId/resume', {
+      ...req, params: { ...req.params, tradeId: 't-1' },
+    });
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, result);
+    assert.deepEqual(resumeBodyImport.mock.calls.map((call) => call.arguments), [[{ tradeId: 't-1' }]]);
+    assert.equal(createManualTradeImporter.mock.callCount(), 1);
+    assert.equal(createManualTradeImporter.mock.calls[0].arguments[0].exchange, 'cryptocom');
+    assert.equal(createManualTradeImporter.mock.calls[0].arguments[0].pair, 'CRO_USD');
   });
 });
 
@@ -1031,6 +1041,7 @@ describe('long-running engine commands carry an IPC deadline the operation fits 
     ['POST /api/:exchange/regime/rebuild-ladder', 'regime:rebuild-ladder', LADDER_WAIT_MS],
     ['POST /api/:exchange/regime/cancel-ladder', 'regime:cancel-ladder', LADDER_WAIT_MS],
     ['POST /api/:exchange/regime/reset-cycle', 'regime:reset-cycle', LADDER_WAIT_MS],
+    ['POST /api/:exchange/regime/rollup-all', 'regime:rollup-all', 300_000],
     ['POST /api/:exchange/regime/start', 'regime:start', FILL_DRAIN_MS + DEFAULT_TIMEOUT],
     ['POST /api/:exchange/regime/stop', 'regime:stop', FILL_DRAIN_MS + DEFAULT_TIMEOUT],
   ]) {
@@ -1126,5 +1137,141 @@ describe('engine IPC failure contract (architecture #10)', () => {
     const res = await invoke(app, route, reqFor({}));
     assert.equal(res.statusCode, 503);
     assert.deepEqual(res.body, { success: false, error: 'Engine unavailable: plain rejection' });
+  });
+});
+
+describe('GET /api/:exchange/regime/open-orders', () => {
+  afterEach(() => mock.restoreAll());
+
+  const route = 'GET /api/:exchange/regime/open-orders';
+  const fund = { exchange: 'cryptocom', pair: 'CRO_USD' };
+
+  for (const [name, reply] of [
+    ['running engine orders', { running: true, orders: [{ orderId: 'running-tp', filledSize: 0.25 }] }],
+    ['stopped market-service orders', { running: false, orders: [{ orderId: 'market-tp' }] }],
+    ['stopped exchange lookup orders', { running: false, orders: [{ orderId: 'saved-tp' }] }],
+    ['an empty stopped result', { running: false, orders: [] }],
+  ]) {
+    it(`wraps ${name} in a success envelope`, async () => {
+      const request = mock.fn(async () => reply);
+      const app = setupApp(request);
+
+      const res = await invoke(app, route, reqFor({}));
+
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(res.body, { success: true, ...fund, ...reply });
+      assert.deepEqual(request.mock.calls.map((call) => call.arguments), [
+        [IPC_CHANNELS.REGIME_OPEN_ORDERS, {}, fund.exchange, fund.pair],
+      ]);
+    });
+  }
+
+  it('preserves the registered stopped-fund lookup failure as HTTP 503', async () => {
+    const handlers = new Map();
+    registerRegimeIpcHandlers({ onRequest: (channel, handler) => handlers.set(channel, handler) }, {
+      resolvePair: (_exchange, pair) => pair,
+      fundKey: (exchange, pair) => `${exchange}/${pair}`,
+      regimeEngines: new Map(),
+      getMarketDataService: () => null,
+      loadRegimeStateSafe: () => ({ state: { position: { activeTpOrderId: 'saved-tp' } } }),
+      getAdapter: () => ({}),
+      logger: () => ({}),
+      lookupStoppedFundTpOrder: async () => ({ ok: false, error: 'Exchange lookup timed out' }),
+    });
+    const app = setupApp((channel, ...args) => handlers.get(channel)(...args));
+
+    const res = await invoke(app, route, reqFor({}));
+
+    assert.equal(res.statusCode, 503);
+    assert.deepEqual(res.body, {
+      running: false, success: false, error: 'Exchange lookup timed out', statusCode: 503,
+    });
+  });
+
+  it('returns a corrupt-state refusal as HTTP 400 with the repair message', async () => {
+    const reply = { running: false, success: false, error: 'Saved regime state is corrupt; repair it before restarting' };
+    const app = setupApp(async () => reply);
+
+    const res = await invoke(app, route, reqFor({}));
+
+    assert.equal(res.statusCode, 400);
+    assert.deepEqual(res.body, reply);
+  });
+
+  it('returns a transport failure as HTTP 503', async () => {
+    const app = setupApp(async () => {
+      throw Object.assign(new Error('socket closed'), { code: IPC_ERROR_CODE.TRANSPORT });
+    });
+
+    const res = await invoke(app, route, reqFor({}));
+
+    assert.equal(res.statusCode, 503);
+    assert.deepEqual(res.body, { success: false, error: 'Engine unavailable: socket closed' });
+  });
+});
+
+describe('regime operator and dry-run route forwarding', () => {
+  afterEach(() => mock.restoreAll());
+
+  for (const [method, endpoint, channel, payload, reply] of [
+    ['POST', 'pause', IPC_CHANNELS.REGIME_PAUSE, { reason: 'Operator review' }, { success: true, paused: true }],
+    ['POST', 'resume-drawdown', IPC_CHANNELS.REGIME_RESUME_DRAWDOWN, {}, { success: true, message: 'Drawdown resumed' }],
+    ['GET', 'manual-trades', IPC_CHANNELS.REGIME_MANUAL_TRADES, {}, { success: true, trades: [{ id: 'trade-1' }] }],
+    ['POST', 'manual-trade/:tradeId/check', IPC_CHANNELS.REGIME_MANUAL_TRADE_CHECK, { tradeId: 'trade-1' },
+      { success: true, trade: { id: 'trade-1', status: 'pending' } }],
+    ['GET', 'dry-run/pnl', IPC_CHANNELS.REGIME_DRY_RUN_PNL, {}, { success: true, isDryRun: true, pnl: { realized: 4 } }],
+    ['POST', 'dry-run/reset', IPC_CHANNELS.REGIME_DRY_RUN_RESET, {}, { success: true, status: { cyclesCompleted: 0 } }],
+    ['GET', 'dry-run/state', IPC_CHANNELS.REGIME_DRY_RUN_STATE, {}, { success: true, isDryRun: true, dryRunState: { trades: [] } }],
+  ]) {
+    it(`${method} /regime/${endpoint} forwards its payload and returns the IPC reply`, async () => {
+      const request = mock.fn(async () => reply);
+      const app = setupApp(request);
+      const req = reqFor({ reason: 'Operator review', tradeId: 'ignored-body-id' });
+      const res = await invoke(app, `${method} /api/:exchange/regime/${endpoint}`, {
+        ...req, params: { ...req.params, tradeId: 'trade-1' },
+      });
+
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(res.body, reply);
+      assert.deepEqual(request.mock.calls.map((call) => call.arguments), [
+        [channel, payload, 'cryptocom', 'CRO_USD'],
+      ]);
+    });
+  }
+
+  it('defaults, validates and clamps the dry-run log limit before forwarding', async () => {
+    const reply = { success: true, isDryRun: true, log: [{ event: 'simulated fill' }] };
+    const request = mock.fn(async () => reply);
+    const app = setupApp(request);
+    const limits = [
+      [{}, 100],
+      [{ limit: 'invalid' }, 100],
+      [{ limit: '0' }, 100],
+      [{ limit: '25' }, 25],
+      [{ limit: '9999' }, 500],
+    ];
+    for (const [query, expectedLimit] of limits) {
+      const req = reqFor({});
+      const res = await invoke(app, 'GET /api/:exchange/regime/dry-run/log', {
+        ...req, query: { ...req.query, ...query, offset: '12' },
+      });
+
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(res.body, reply);
+      assert.deepEqual(request.mock.calls.at(-1).arguments, [
+        IPC_CHANNELS.REGIME_DRY_RUN_LOG, { limit: expectedLimit }, 'cryptocom', 'CRO_USD',
+      ]);
+    }
+    assert.equal(request.mock.callCount(), limits.length);
+  });
+
+  it('returns the live-mode dry-run reset refusal as HTTP 400', async () => {
+    const reply = { success: false, error: 'Not in dry-run mode' };
+    const app = setupApp(async () => reply);
+
+    const res = await invoke(app, 'POST /api/:exchange/regime/dry-run/reset', reqFor({}));
+
+    assert.equal(res.statusCode, 400);
+    assert.deepEqual(res.body, reply);
   });
 });
