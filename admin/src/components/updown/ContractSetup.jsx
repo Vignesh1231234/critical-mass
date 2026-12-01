@@ -554,47 +554,55 @@ export default function ContractSetup({ initialContract }) {
           <div className="text-xs text-gray-400">No enabled API providers. Add one on the AI Providers page to read screenshots.</div>
         )}
 
-        {/* Drop zone */}
-        <div
-          onClick={() => fileInputRef.current?.click()}
-          onDragOver={onDragOver}
-          onDragLeave={onDragLeave}
-          onDrop={onDrop}
-          className={`border-2 border-dashed rounded-lg p-3 text-center cursor-pointer transition-colors ${
-            dragOver
-              ? 'border-purple-400 bg-purple-900/20'
-              : analyzing
-                ? 'border-yellow-500/50 bg-yellow-900/10'
-                : 'border-gray-600 hover:border-gray-500 hover:bg-gray-700/30'
-          }`}
-        >
-          {analyzing ? (
-            <div className="flex items-center justify-center gap-2 text-yellow-400">
-              <Loader2 size={16} className="animate-spin" />
-              <span className="text-xs">Analyzing screenshot...</span>
-            </div>
-          ) : (
-            <div className="flex items-center justify-center gap-2 text-gray-400">
-              <Upload size={14} />
-              <span className="text-xs">Drop, paste, or click to upload screenshot</span>
-            </div>
-          )}
+        {/* The wrapper stays a drop target while the file picker button is disabled. */}
+        <div onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+          <button
+            type="button"
+            aria-label={analyzing ? 'Upload screenshot' : undefined}
+            onClick={() => fileInputRef.current?.click()}
+            disabled={analyzing}
+            className={`w-full border-2 border-dashed rounded-lg p-3 text-center cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-purple-400 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-800 disabled:pointer-events-none ${
+              dragOver
+                ? 'border-purple-400 bg-purple-900/20'
+                : analyzing
+                  ? 'border-yellow-500/50 bg-yellow-900/10'
+                  : 'border-gray-600 hover:border-gray-500 hover:bg-gray-700/30'
+            }`}
+          >
+            {analyzing ? (
+              <span className="flex items-center justify-center gap-2 text-yellow-400" aria-hidden="true">
+                <Loader2 size={16} className="animate-spin" />
+                <span className="text-xs">Analyzing screenshot...</span>
+              </span>
+            ) : (
+              <span className="flex items-center justify-center gap-2 text-gray-400">
+                <Upload size={14} />
+                <span className="text-xs">Drop, paste, or click to upload screenshot</span>
+              </span>
+            )}
+          </button>
         </div>
         <input
           ref={fileInputRef}
           type="file"
           accept="image/*"
           className="hidden"
+          tabIndex={-1}
+          aria-hidden="true"
           onChange={e => {
             const file = e.target.files?.[0]
             if (file) analyzeScreenshot(file)
             e.target.value = ''
           }}
         />
+        <div className="sr-only" role="status" aria-live="polite">
+          {analyzing && 'Analyzing screenshot...'}
+          {preview && 'Extracted screenshot values are ready'}
+        </div>
 
         {/* Error display */}
         {screenshotError && (
-          <div className="text-xs text-red-400 bg-red-900/20 rounded-sm px-2 py-1">
+          <div className="text-xs text-red-400 bg-red-900/20 rounded-sm px-2 py-1" role="alert">
             {screenshotError}
           </div>
         )}
@@ -834,6 +842,9 @@ export default function ContractSetup({ initialContract }) {
           <Save size={14} />
           {saving ? 'Saving...' : saved ? 'Saved' : 'Save Contract'}
         </Button>
+        <div className="sr-only" role="status" aria-live="polite">
+          {saved && 'Contract saved'}
+        </div>
         {saveError && <div className="text-xs text-red-400" role="alert">{saveError}</div>}
       </div>
     </div>
