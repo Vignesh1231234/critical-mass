@@ -288,6 +288,9 @@ const createTpPlacement = ({
     // intent is released: otherwise the order id lived only in memory until the
     // 5-minute save, and a crash in that window restarted the body with no TP,
     // so startup placed a second sell beside the untracked original.
+    // A body merged away or closed while the POST was in flight must never
+    // take the order: it would be a TP for asset another body (or nobody) owns.
+    const isAttached = () => (positionState.celestialBodies || []).includes(body);
     const adoptTpOrder = (orderId) => {
       body.tpOrderId = orderId;
       body.tpPrice = tpPrice;
@@ -315,6 +318,7 @@ const createTpPlacement = ({
         // turn it into a pending placement the executor stops tracking; the
         // failure counts toward the health monitor's persistence limit instead.
         onAccepted: isDryRun ? null : ({ orderId }) => {
+          if (!isAttached()) return;
           adoptTpOrder(orderId);
           saveLiveStateGuarded('body-tp-placed');
         },
@@ -324,6 +328,11 @@ const createTpPlacement = ({
         `⚠️ [${exchange}] Body TP placement error for ${body.id.slice(-8)}: ${err.message}`,
         { bodyId: body.id, orderType: 'body_tp', error: err.message }
       );
+      return false;
+    }
+
+    if (result.success && !isAttached()) {
+      await cancelDetachedBodyTp(body, result.orderId);
       return false;
     }
 
@@ -358,6 +367,28 @@ const createTpPlacement = ({
     }
   };
 
+  /**
+   * Cancel a TP the exchange accepted for a body that left celestialBodies
+   * while the placement was in flight. It belongs to no body, so nothing is
+   * booked; an unresolved cancel is left for the next startup's orphan
+   * rectification (the order carries this fund's client order id).
+   * @param {Object} body - The detached body
+   * @param {string} orderId - The accepted order
+   */
+  const cancelDetachedBodyTp = async (body, orderId) => {
+    const id8 = orderId.slice(0, 8);
+    const result = await getOrderExecutor().cancelBodyTpOrder(body.id, orderId)
+      .catch(err => ({ cancelled: false, filled: false, filledSize: 0, error: err.message }));
+    if (result.cancelled && !(result.filledSize > 0)) {
+      logger.info(`🧹 [${exchange}] Body ${body.id.slice(-8)} left the position while its TP ${id8} was being placed — cancelled the orphaned order`, { bodyId: body.id, orderId });
+      return;
+    }
+    logger.warn(
+      `⚠️ [${exchange}] Body ${body.id.slice(-8)} left the position while its TP ${id8} was being placed — orphan cancel ${result.cancelled || result.filled ? `found ${result.filledSize} ${baseCurrency} executed (owned by no body, not booked)` : 'unresolved; the next startup rectifies it'}`,
+      { bodyId: body.id, orderId, cancelled: !!result.cancelled, filled: !!result.filled, filledSize: result.filledSize || 0, error: result.error }
+    );
+  };
+
   /** Place body TP with a single retry on failure to avoid leaving body without sell */
   const placeBodyTpWithRetry = async (body, context) => {
     let placed = await placeBodyTp(body);
@@ -380,6 +411,7 @@ const createTpPlacement = ({
    * In celestial mode, body TPs are managed via placeBodyTp()
    * @param {Object} [options] - Options
    * @param {boolean} [options.forceUpdate] - Bypass anti-churn (use after buy fills)
+   * @param {() => boolean} [options.yieldWhile] - Celestial mode: stop placing body TPs once this returns true (checked before each body)
    */
   const placeTakeProfitOrder = async (options = {}) => {
     // In celestial mode, update all body TPs instead
@@ -399,6 +431,11 @@ const createTpPlacement = ({
       // Snapshot the array to avoid visiting bodies added concurrently by fill handlers
       const bodiesToCheck = [...positionState.celestialBodies];
       for (const body of bodiesToCheck) {
+        // Each placement awaits the exchange; re-check before every body.
+        // A caller that must not race a merge/reconcile/fill stops here, and
+        // a body removed meanwhile (merged away, closed) is never given a TP.
+        if (options.yieldWhile?.()) return;
+        if (!(positionState.celestialBodies || []).includes(body)) continue;
         if (!body.tpOrderId) {
           await placeBodyTp(body);
         }

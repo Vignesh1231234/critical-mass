@@ -312,3 +312,33 @@ describe('planBodyTp / sizeBodyTpAt agree with placeBodyTp', () => {
     assert.deepEqual(calls, [['annotateFillsByOrderIds', ['buy-1', 'buy-2'], { sellOrderId: 'tp-9', bodyId: b.id, bodyTier: b.tier }]]);
   });
 });
+
+describe('a body detached while its TP placement was in flight (review round 1)', () => {
+  for (const [label, outcome, level] of [
+    ['cancelled cleanly', { cancelled: true, filled: false, filledSize: 0 }, 'info'],
+    ['unresolved', { cancelled: false, filled: false, filledSize: 0 }, 'warn'],
+  ]) {
+    it(`never takes the accepted order; the order is cancelled as an orphan (${label})`, async () => {
+      const logs = [];
+      const logger = { info: (m) => logs.push(['info', m]), warn: (m) => logs.push(['warn', m]), error: (m) => logs.push(['error', m]), debug() {} };
+      const { api, calls, positionState, live } = make({ logger });
+      const b = body('buy-1', 0.4, 100);
+      positionState.celestialBodies = [b];
+      const cancels = [];
+      live.orderExecutor = {
+        placeBodyTpOrder: async (sellQty, tpPrice, bodyId, avgPrice, opts) => {
+          positionState.celestialBodies = []; // merged away / closed while the POST was in flight
+          if (opts.onAccepted) await opts.onAccepted({ orderId: 'tp-late' });
+          return { success: true, orderId: 'tp-late' };
+        },
+        cancelBodyTpOrder: async (bodyId, orderId) => { cancels.push([bodyId, orderId]); return outcome; },
+      };
+
+      assert.equal(await api.placeBodyTp(b), false);
+      assert.equal(b.tpOrderId, null, 'a detached body never owns the order');
+      assert.ok(!calls.some(c => c[0] === 'saveLiveStateGuarded' || c[0] === 'annotateFillsByOrderIds'));
+      assert.deepEqual(cancels, [[b.id, 'tp-late']]);
+      assert.ok(logs.some(([l, m]) => l === level && m.includes('tp-late'.slice(0, 8))), JSON.stringify(logs));
+    });
+  }
+});

@@ -1753,6 +1753,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
       if (dist < bestDist) { bestDist = dist; target = b; }
     }
     if (!target) return;
+    // Busy, not failed: a TP placement for either body refuses the merge.
+    if (tpPlacementInFlight.has(dust.id) || tpPlacementInFlight.has(target.id)) return;
 
     const result = await manualMergeBody(dust.id, { targetId: target.id, label: 'Auto-consolidation (dust)' })
       .catch((err) => ({ success: false, message: err.message }));
@@ -1787,7 +1789,9 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
         logger.info(`📝 [${exchange}] Position without TP order detected — bodies=${bodies.length} (${bodiesWithoutTp.length} need TP: ${bodiesWithoutTp.map(b => b.id.slice(-8)).join(',')}), avgCost=${fmtPrice(positionState.avgCostBasis)}, cycleBuys=${positionState.cycleBuys}`);
         lastTpNeedKey = tpNeedKey;
       }
-      await placeTakeProfitOrder();
+      // A merge can start inside any one body's placement await; stop the
+      // pass as soon as one does (placeTakeProfitOrder re-checks per body).
+      await placeTakeProfitOrder({ yieldWhile: () => engineLocks.isMutatingPosition() });
     } else {
       lastTpNeedKey = null;
     }
@@ -2806,7 +2810,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     exchange, pair, productId, baseCurrency, fundLabel, config, logger, callbacks,
     positionState, replacePositionState,
     fillLedger, riskManager, ladderCalculator, engineLocks,
-    pendingMergeTpOrders, dustWaitLoggedQty,
+    pendingMergeTpOrders, dustWaitLoggedQty, tpPlacementInFlight,
     getIsRunning: () => isRunning,
     getAdapter: () => adapter,
     getOrderExecutor: () => orderExecutor,

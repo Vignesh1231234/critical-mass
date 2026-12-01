@@ -1251,3 +1251,96 @@ describe('ensureTakeProfitPlaced — yields while a merge, reconcile or fill is 
     });
   }
 });
+
+// The entry guard alone is not enough: the safety net's pass awaits each body's
+// placement, and a merge can start inside one of those awaits.
+describe('TP safety net and roll-ups across awaits (review round 1)', () => {
+  const placedFor = [];
+  beforeEach(() => { placedFor.length = 0; });
+
+  /** Executor whose TP placement for `heldBody` waits on a gate. */
+  const gatedExecutor = (heldBody, gate, started, over = {}) => ({
+    placeBodyTpOrder: async (_qty, _price, bodyId) => {
+      if (bodyId === heldBody) {
+        started.resolve();
+        await gate.promise;
+      }
+      placedFor.push(bodyId);
+      return { success: true, orderId: `tp-await-${bodyId}-${placedFor.length}` };
+    },
+    ...over,
+  });
+
+  it('a merge that starts while the pass awaits body A, and is still running when A returns, gets no TP for its source', async () => {
+    const gateA = deferred();
+    const startedA = deferred();
+    const targetCancel = deferred();
+    const targetCancelStarted = deferred();
+    const eng = makeEngine({
+      bodies: [makeBody('await-a', 49000, 0.01, null), makeBody('await-src', 50000, 0.01, 'tp-await-src'), makeBody('await-tgt', 51000, 0.02, 'tp-await-tgt')],
+      executor: gatedExecutor('await-a', gateA, startedA, {
+        cancelBodyTpOrder: async (bodyId) => {
+          if (bodyId === 'await-tgt') {
+            targetCancelStarted.resolve();
+            await targetCancel.promise;
+          }
+          return { cancelled: true, filled: false, filledSize: 0 };
+        },
+      }),
+    });
+
+    const pass = eng._test.ensureTakeProfitPlaced();
+    await startedA.promise;
+    const merge = eng.manualMergeBody('await-src', { targetId: 'await-tgt' });
+    await targetCancelStarted.promise; // the source TP is cancelled, tpOrderId cleared
+
+    gateA.resolve();
+    await pass;
+    assert.deepEqual(placedFor, ['await-a'], 'the pass stops once a merge is mutating the position');
+
+    targetCancel.resolve();
+    assert.equal((await merge).success, true);
+    assert.deepEqual(placedFor, ['await-a', 'await-tgt'], 'only the merged body gets a TP');
+  });
+
+  it('a body the merge removed while the pass awaited another body is skipped, not given a TP', async () => {
+    const gateA = deferred();
+    const startedA = deferred();
+    const eng = makeEngine({
+      bodies: [makeBody('gone-a', 49000, 0.01, null), makeBody('gone-src', 50000, 0.01, null), makeBody('gone-tgt', 51000, 0.02, 'tp-gone-tgt')],
+      executor: gatedExecutor('gone-a', gateA, startedA),
+    });
+
+    const pass = eng._test.ensureTakeProfitPlaced();
+    await startedA.promise;
+    const merge = await eng.manualMergeBody('gone-src', { targetId: 'gone-tgt' });
+    assert.equal(merge.success, true, merge.message);
+    assert.deepEqual(placedFor, ['gone-tgt'], 'the merge placed the merged TP');
+
+    gateA.resolve();
+    await pass;
+    assert.deepEqual(placedFor, ['gone-tgt', 'gone-a'], 'the removed source is never given a TP');
+  });
+
+  it('a roll-up is refused while a TP placement for its source or target is in flight', async () => {
+    for (const held of ['busy-src', 'busy-tgt']) {
+      placedFor.length = 0;
+      const gate = deferred();
+      const started = deferred();
+      const src = makeBody('busy-src', 50000, 0.01, held === 'busy-src' ? null : 'tp-busy-src');
+      const tgt = makeBody('busy-tgt', 51000, 0.02, held === 'busy-tgt' ? null : 'tp-busy-tgt');
+      const eng = makeEngine({ bodies: [src, tgt], executor: gatedExecutor(held, gate, started) });
+
+      const pass = eng._test.ensureTakeProfitPlaced();
+      await started.promise;
+      const result = await eng.manualMergeBody('busy-src', { targetId: 'busy-tgt' });
+      assert.equal(result.success, false, `${held}: merge must be refused`);
+      assert.match(result.message, /TP placement .*in flight/);
+      assert.equal(eng._getPositionState().celestialBodies.length, 2, 'nothing merged');
+
+      gate.resolve();
+      await pass;
+      assert.deepEqual(placedFor, [held]);
+    }
+  });
+});

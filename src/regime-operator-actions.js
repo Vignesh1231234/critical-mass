@@ -42,7 +42,7 @@ const createOperatorActions = ({
   exchange, pair, productId, baseCurrency, fundLabel, config, logger, callbacks,
   positionState, replacePositionState,
   fillLedger, riskManager, ladderCalculator, engineLocks,
-  pendingMergeTpOrders, dustWaitLoggedQty,
+  pendingMergeTpOrders, dustWaitLoggedQty, tpPlacementInFlight,
   getIsRunning, getAdapter, getOrderExecutor, getMarketState, getPriceIncrement, getCycleResetGeneration,
   lookupOrNull, captureEntryAdmission, getState, getStatus,
   // Live fill pipeline and TP placement
@@ -201,6 +201,13 @@ const createOperatorActions = ({
         return { success: false, message: 'No higher body to merge into (this is the highest)' };
       }
       target = candidates[0];
+    }
+
+    // A TP placement in flight for either body would land after the merge
+    // cleared (or removed) that body's TP — an orphaned sell (2026-11-21).
+    const placing = [source, target].find(b => tpPlacementInFlight?.has(b.id));
+    if (placing) {
+      return { success: false, busy: true, message: `A TP placement for body ${placing.id.slice(-8)} is in flight — try again` };
     }
 
     // Check both orders for partial fills before merging
