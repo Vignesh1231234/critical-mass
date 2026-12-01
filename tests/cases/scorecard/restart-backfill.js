@@ -107,6 +107,22 @@ describe('findUnsettledPredictions (issue #212E)', () => {
     assert.equal(oneMin.exitPrice, null);
   });
 
+  it('uses the first timestamp at or after the target and applies the lag boundary', () => {
+    const t0 = Date.parse('2026-01-01T00:00:00.000Z');
+    const targetTs = t0 + 60_000;
+    for (const offset of [0, 30_000, 60_001]) {
+      const records = [
+        pred(`base-${offset}`, new Date(t0).toISOString()),
+        pred(`mark-${offset}`, new Date(targetTs + offset).toISOString(), 123),
+      ];
+      const { elapsed } = findUnsettledPredictions(records, targetTs + offset + 120_000);
+      const oneMinute = elapsed.find(entry => entry.prediction.id === `base-${offset}` && entry.windowMs === 60_000);
+      assert.ok(oneMinute);
+      assert.equal(oneMinute.exitPrice, offset <= 60_000 ? 123 : null);
+      assert.equal(oneMinute.settlementTs, offset <= 60_000 ? targetTs + offset : null);
+    }
+  });
+
   it('ignores neutral predictions (they were never scheduled for evaluation live either)', () => {
     const t0 = '2026-01-01T00:00:00.000Z';
     const records = [pred('p1', t0, 100, 'neutral')];
