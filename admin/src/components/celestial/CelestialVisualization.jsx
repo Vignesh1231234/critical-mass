@@ -32,10 +32,11 @@ const CelestialCard = ({ celestial, pendingOrders = EMPTY_ORDERS, maxUsdcDeploye
   const [explicitMotionPaused, setExplicitMotionPaused] = useState(readStoredMotionPreference)
   const motionPaused = explicitMotionPaused ?? prefersReducedMotion
 
-  // Stop rendering frames while the canvas is off-screen or the tab is hidden.
-  // The motion toggle / reduced-motion still win: they never resume motion.
+  // Create the WebGL canvas the first time the card is seen, and stop rendering
+  // frames while it is off-screen or the tab is hidden. The motion toggle /
+  // reduced-motion still win: they never resume motion.
   const canvasBoxRef = useRef(null)
-  const { active: canvasActive } = useCanvasActive(canvasBoxRef)
+  const { active: canvasActive, everInView } = useCanvasActive(canvasBoxRef)
   const frameloop = motionPaused || !canvasActive ? 'demand' : 'always'
 
   const toggleMotionPaused = () => {
@@ -114,7 +115,7 @@ const CelestialCard = ({ celestial, pendingOrders = EMPTY_ORDERS, maxUsdcDeploye
           <div className="absolute inset-0 flex items-center justify-center text-gray-400 text-xs">
             No celestial bodies yet
           </div>
-        ) : (
+        ) : everInView && (
           <Suspense fallback={
             <div className="absolute inset-0 flex items-center justify-center text-gray-400 text-xs">
               Loading 3D scene...

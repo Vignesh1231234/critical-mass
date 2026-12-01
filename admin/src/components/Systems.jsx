@@ -43,6 +43,7 @@ const CAMERA_VIEWS = {
 }
 
 const NOOP = () => {}
+const CANVAS_BG = '#0f0f14'
 const SHOWCASE_CAMERA = { position: CAMERA_VIEWS.perspective.position, fov: 50, near: 0.1, far: 150 }
 const TIER_CAMERA = [0, 2, 4]
 const TIER_BODIES = Object.fromEntries(TIER_ORDER.map(tier => [tier, SHOWCASE_BODIES.find(body => body.tier === tier)]))
@@ -94,6 +95,40 @@ const SingleBodyScene = ({ body, controlsRef, paused }) => {
   )
 }
 
+const TIER_CARD_CAMERA = { position: TIER_CAMERA, fov: 40, near: 0.01, far: 50 }
+const TIER_CARD_GL = { antialias: false, alpha: false, powerPreference: 'low-power' }
+const TIER_CARD_DPR = [1, 1]
+
+/**
+ * A Body Types card's own rotating body. The canvas is created the first time
+ * the card is seen, renders frames only while it is on screen in a visible tab,
+ * and stays still under reduced motion.
+ */
+const TierPreview = ({ tier, body }) => {
+  const boxRef = useRef(null)
+  const { active, everInView } = useCanvasActive(boxRef)
+  const reducedMotion = useReducedMotion()
+  const paused = reducedMotion || !active
+
+  return (
+    <div ref={boxRef} role="img" aria-label={`${tier.replace('_', ' ')} body preview`} className="h-48" style={{ background: CANVAS_BG }}>
+      {everInView && (
+        <Canvas
+          dpr={TIER_CARD_DPR}
+          camera={TIER_CARD_CAMERA}
+          frameloop={paused ? 'demand' : 'always'}
+          gl={TIER_CARD_GL}
+          onCreated={({ gl }) => gl.setClearColor(CANVAS_BG)}
+        >
+          <Suspense fallback={null}>
+            <SingleBodyScene body={body} paused={paused} />
+          </Suspense>
+        </Canvas>
+      )}
+    </div>
+  )
+}
+
 const Systems = () => {
   const [{ view, revision }, setSelection] = useState({ view: 'perspective', revision: 0 })
   const controlsRef = useRef(null)
@@ -142,7 +177,7 @@ const Systems = () => {
             camera={SHOWCASE_CAMERA}
             frameloop={paused ? 'demand' : 'always'}
             gl={{ antialias: true, alpha: false }}
-            onCreated={({ gl }) => gl.setClearColor('#0f0f14')}
+            onCreated={({ gl }) => gl.setClearColor(CANVAS_BG)}
           >
             <Suspense fallback={null}>
               {selectedBody
@@ -172,6 +207,7 @@ const Systems = () => {
 
             return (
               <div key={tier} className="bg-gray-800 rounded-lg border border-gray-700 overflow-hidden" style={{ borderTop: `2px solid ${TIER_COLORS[tier]}` }}>
+                <TierPreview tier={tier} body={body} />
                 <div className="p-3 space-y-1">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">

@@ -1,5 +1,5 @@
 import Button from './ui/Button'
-import { memo, useState, useEffect, useEffectEvent, useCallback, useReducer, useRef } from 'react'
+import { lazy, memo, Suspense, useState, useEffect, useEffectEvent, useCallback, useReducer, useRef } from 'react'
 import { Link } from '../lib/router'
 import { getRealtimeClient } from '../lib/realtime'
 import { ExternalLink } from './icons'
@@ -12,7 +12,6 @@ import { REGIME_COLORS, HEALTH_COLORS } from './regime/regimeStyles'
 import { apiGet } from '../utils/apiClient'
 import { readRegimeStatus } from '../utils/readRegimeStatus'
 import { pairQuery } from '../utils/api'
-import { TIER_COLORS, TIER_EMOJIS, TIER_ORDER } from './celestial/celestialConstants'
 import { pnlColorClass, signedPrefix } from '../utils/pnlFormat.mjs'
 import { createFundStatusOwner, nextRegimeStatusSeq } from '../utils/regimeStatusSnapshot.mjs'
 
@@ -20,19 +19,8 @@ import { createFundStatusOwner, nextRegimeStatusSeq } from '../utils/regimeStatu
 const fundKey = (ex) => `${ex.name}::${ex.pair || ex.productId || ex.name || 'default'}`
 const STATUS_REFRESH_INTERVAL_MS = 1000
 
-function CelestialPreview({ bodies }) {
-  const counts = new Map()
-  for (const { tier } of bodies) counts.set(tier, (counts.get(tier) ?? 0) + 1)
-  return (
-    <div className="mb-3 flex flex-wrap gap-2 rounded-sm bg-gray-900 p-2 text-xs text-gray-300" aria-label="Celestial bodies by tier">
-      {TIER_ORDER.filter(tier => counts.has(tier)).map(tier => (
-        <span key={tier} className="rounded-full border px-2 py-1" style={{ borderColor: TIER_COLORS[tier] }}>
-          {TIER_EMOJIS[tier]} {tier.replace('_', ' ')} ×{counts.get(tier)}
-        </span>
-      ))}
-    </div>
-  )
-}
+// Three.js loads only when a fund card with celestial bodies renders.
+const CelestialVisualization = lazy(() => import('./celestial/CelestialVisualization'))
 
 const getEngineStatus = (isRunning, isDryRun, lifecycle, engineDown) => {
   if (lifecycle === 'closed') {
@@ -645,7 +633,16 @@ const FundCard = memo(function FundCard({ retryFund, ...card }) {
       </div>
 
       {card.celestial?.enabled && card.celestial.bodies?.length > 0 && (
-        <CelestialPreview bodies={card.celestial.bodies} />
+        // The card is a link; only the motion toggle inside takes pointer events.
+        <div className="pointer-events-none mb-3">
+          <Suspense fallback={<div className="bg-gray-900 rounded-sm p-2 text-xs text-gray-400">Loading...</div>}>
+            <CelestialVisualization
+              celestial={card.celestial}
+              maxUsdcDeployed={card.maxUsdcDeployed}
+              baseCurrency={card.baseCurrency}
+            />
+          </Suspense>
+        </div>
       )}
 
       {/* Live price */}

@@ -26,6 +26,9 @@ vi.mock('../src/utils/productId.mjs', () => ({ getBaseCurrency: () => 'BTC', get
 vi.mock('../src/components/AddFundModal', () => ({ default: () => null }))
 vi.mock('../src/components/ClosedFundCard', () => ({ default: () => null }))
 vi.mock('../src/components/icons', () => ({ ExternalLink: () => null }))
+vi.mock('../src/components/celestial/CelestialVisualization', () => ({
+  default: ({ celestial }) => <div data-testid="celestial-visualization" data-bodies={celestial.bodies.length} />,
+}))
 
 const exchangeList = [
   { name: 'coinbase', pair: 'BTC-USDC' },
@@ -230,6 +233,17 @@ it('weights total-return APY by deposits and separates the realized run rate fro
   expect(screen.getByText('82.0% (capped)')).toBeTruthy()
   expect(screen.getByText('Realized run rate: $730.00/yr')).toBeTruthy()
   expect(screen.getAllByText('if sold now')).toHaveLength(1)
+})
+
+it('shows each fund card\'s celestial system in 3D', async () => {
+  const withBodies = status(100, 0)
+  withBodies.celestial = { enabled: true, bodies: [{ id: 'a', tier: 'sun', costBasis: 60 }, { id: 'b', tier: 'planet', costBasis: 40 }] }
+  fetch.mockImplementation(async url => ({ ok: true, json: async () => url === '/api/exchanges'
+    ? { exchanges: [exchangeList[0]] } : { status: withBodies } }))
+  render(<Overview />)
+  const visualization = await screen.findByTestId('celestial-visualization')
+  expect(visualization.dataset.bodies).toBe('2')
+  expect(screen.queryByLabelText('Celestial bodies by tier')).toBeNull()
 })
 
 describe('Overview read failures', () => {
