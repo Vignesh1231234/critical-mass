@@ -1,0 +1,1 @@
+- Fixed entry orders retrying after a post-only rejection or immediate exchange cancellation when Entry Max Retries is set to zero.

@@ -187,6 +187,43 @@ describe('post-only rejection call paths', () => {
       assert.equal(bidAskCalls, 2);
     });
 
+    it('makes only the initial placement on a post-only rejection when entryMaxRetries is zero', async (t) => {
+      const clock = useVirtualClock(t);
+      let buyCalls = 0;
+      let bidAskCalls = 0;
+      const adapter = {
+        placeLimitBuy: async () => { buyCalls++; return { success: false, errorMessage: 'POST_ONLY_REJ' }; },
+        getBidAsk: async () => { bidAskCalls++; return { bid: 100000, ask: 100010 }; },
+      };
+      const exec = createOrderExecutor('coinbase', entryConfig({ entryMaxRetries: 0 }), adapter, 'BTC-USDC');
+      const result = await clock.run(exec.placeEntryBid(1000, 100000, 100010));
+      assert.equal(buyCalls, 1);
+      assert.equal(bidAskCalls, 0);
+      assert.equal(result.success, false);
+      assert.equal(result.errorMessage, 'POST_ONLY_REJ');
+    });
+
+    it('makes only the initial placement on immediate exchange cancellation when entryMaxRetries is zero', async (t) => {
+      const clock = useVirtualClock(t);
+      let buyCalls = 0;
+      let bidAskCalls = 0;
+      const adapter = {
+        placeLimitBuy: async () => { buyCalls++; return { success: true, orderId: `cancelled-entry-${buyCalls}` }; },
+        getBidAsk: async () => { bidAskCalls++; return { bid: 100000, ask: 100010 }; },
+        getOrder: async () => ({ status: 'CANCELLED', filledSize: 0 }),
+      };
+      const exec = createOrderExecutor('coinbase', entryConfig({ entryMaxRetries: 0 }), adapter, 'BTC-USDC');
+      try {
+        const result = await clock.run(exec.placeEntryBid(1000, 100000, 100010));
+        assert.equal(buyCalls, 1);
+        assert.equal(bidAskCalls, 0);
+        assert.equal(result.success, false);
+        assert.equal(result.errorMessage, 'Order immediately cancelled by exchange (post-only)');
+      } finally {
+        exec.clearTimers();
+      }
+    });
+
     it('does not retry a non-post-only failure', async () => {
       let buyCalls = 0;
       let bidAskCalls = 0;
