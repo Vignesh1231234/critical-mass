@@ -1,9 +1,13 @@
 import Button from './ui/Button'
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { EXCHANGE_ICONS, EXCHANGE_COLORS } from './exchangeStyles'
+import findFund from '../utils/findFund'
 
 // Get engine status for an exchange
 const getEngineStatus = (exchange) => {
+  if (exchange?.engineDown) {
+    return { label: 'Unreachable', color: 'bg-orange-700', textColor: 'text-orange-200' }
+  }
   // Lifecycle takes precedence over running/ready state.
   if (exchange?.lifecycle === 'draining') {
     return {
@@ -122,11 +126,9 @@ function ExchangeSelector({ currentExchange, currentPair, exchanges, onChange, o
   }, [isOpen, closeWithFocus])
 
   // Find the entry matching both exchange AND pair (multi-pair installs may
-  // have several entries per exchange). Falls back to the first entry on
-  // this exchange if no pair was passed.
-  const currentExchangeConfig = exchanges?.find(
-    (e) => e.name === currentExchange && (currentPair ? e.pair === currentPair : true)
-  ) || exchanges?.find((e) => e.name === currentExchange)
+  // have several entries per exchange). Without a pair, findFund selects the
+  // first entry on the exchange.
+  const currentExchangeConfig = findFund(exchanges ?? [], currentExchange, currentPair)
   const currentStatus = getEngineStatus(currentExchangeConfig)
   const displayPair = currentPair || currentExchangeConfig?.pair || currentExchangeConfig?.productId || 'Not configured'
 
@@ -160,8 +162,8 @@ function ExchangeSelector({ currentExchange, currentPair, exchanges, onChange, o
 
             {exchanges?.map(exchange => {
               const status = getEngineStatus(exchange)
-              const pairValue = exchange.pair || exchange.productId
-              const isSelected = exchange.name === currentExchange && pairValue === currentPair
+              const pairValue = exchange.pair ?? exchange.productId
+              const isSelected = exchange === currentExchangeConfig
               const key = `${exchange.name}::${pairValue}`
 
               return (

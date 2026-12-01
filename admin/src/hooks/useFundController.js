@@ -36,6 +36,13 @@ const getTabsForStrategy = (strategy) => {
 // Valid exchange names
 const VALID_EXCHANGES = ['coinbase', 'gemini', 'cryptocom']
 
+function applyFundState(funds, exchange, pair, patch) {
+  if (!exchange || !pair) return funds
+  const fund = findFund(funds, exchange, pair)
+  if (!fund || Object.entries(patch).every(([key, value]) => fund[key] === value)) return funds
+  return funds.map(entry => entry === fund ? { ...entry, ...patch } : entry)
+}
+
 // Fund list, summary, regime status, action fencing and lifecycle actions for the
 // fund shown by the current route. Everything is derived from `location`.
 export default function useFundController({ location, navigate, addToast, isGlobalRoute }) {
@@ -195,14 +202,23 @@ export default function useFundController({ location, navigate, addToast, isGlob
   // Get tabs based on current strategy
   const tabs = getTabsForStrategy(currentStrategy)
 
-  const exchangeRead = useRef(0)
+  const exchangeRead = useRef(null)
+
+  const patchFundState = (exchange, pair, patch) => {
+    // A list response already in flight may predate this update. Apply it to
+    // that response too, including events received during the initial load.
+    exchangeRead.current?.patches.push({ exchange, pair, patch })
+    setExchanges(funds => applyFundState(funds, exchange, pair, patch))
+  }
 
   // Only the latest request may replace the list. An older initial load can
   // still be in flight when Add Fund refreshes it after creation.
   const fetchExchanges = async () => {
-    const read = ++exchangeRead.current
+    const read = { patches: [] }
+    exchangeRead.current = read
     const result = await apiGet('/api/exchanges')
     if (read !== exchangeRead.current) return null
+    exchangeRead.current = null
     if (!result.ok) {
       setExchangesError(result.status >= 400 ? `Gateway returned ${result.status}` : result.error)
       return null
@@ -210,9 +226,11 @@ export default function useFundController({ location, navigate, addToast, isGlob
     const { exchanges: funds = [], simpleDcaEnabled = false } = result.data
     setExchangesError(null)
     setExchangesLoaded(true)
-    setExchanges(funds ?? [])
+    const updatedFunds = read.patches.reduce((entries, { exchange, pair, patch }) =>
+      applyFundState(entries, exchange, pair, patch), funds ?? [])
+    setExchanges(updatedFunds)
     setSimpleDcaEnabled(simpleDcaEnabled)
-    return funds ?? []
+    return updatedFunds
   }
 
   // Manual refresh/retry: surface a failure instead of staying silent.
@@ -284,7 +302,14 @@ export default function useFundController({ location, navigate, addToast, isGlob
     if (await fetchData()) fetchExchanges()
   }
 
-  // Fetch regime status (for header controls)
+  const updateRegimeControls = ({ regimeRunning, dryRun, lifecycle, engineDown }) => {
+    setStatusError(engineDown ? 'Engine unreachable' : null)
+    setRegimeRunning(engineDown ? null : regimeRunning)
+    setRegimeDryRun(engineDown ? null : dryRun)
+    setRegimeLifecycle(engineDown ? null : lifecycle)
+  }
+
+  // Fetch regime status (for header controls and the selected fund's badge).
   const fetchRegimeStatus = async (fresh = true) => {
     if (currentStrategy !== 'regime') return
     const reqFund = `${currentExchange}::${currentPair}`
@@ -303,7 +328,8 @@ export default function useFundController({ location, navigate, addToast, isGlob
       const result = await readRegimeStatus(url, { signal: controller.signal, fresh })
       if (!isCurrent()) return
       const data = result.data
-      if (!result.ok || typeof data?.status?.isRunning !== 'boolean') {
+      const engineDown = data?.engineDown === true || data?.status?.engineDown === true
+      if (!result.ok || (!engineDown && typeof data?.status?.isRunning !== 'boolean')) {
         setRegimeRunning(null)
         setRegimeDryRun(null)
         setRegimeLifecycle(null)
@@ -313,17 +339,16 @@ export default function useFundController({ location, navigate, addToast, isGlob
       // A lazy route may mount after the shell's transport has already settled.
       // Its first read may reuse this stamped response for the same route visit.
       if (!fresh) statusRequestRef.current.routeSnapshot = { url, pathname, result, expiresAt: Date.now() + 5000 }
-      if (data.engineDown === true || data.status.engineDown === true) {
-        setRegimeRunning(null)
-        setRegimeDryRun(null)
-        setRegimeLifecycle(null)
-        setStatusError('Engine unreachable')
-        return
-      }
-      setStatusError(null)
-      setRegimeRunning(data.status?.isRunning || false)
-      setRegimeDryRun(data.status?.isDryRun || false)
-      setRegimeLifecycle(data.status?.lifecycle?.lifecycle || 'active')
+      const patch = engineDown
+        ? { engineDown, regimeRunning: false }
+        : {
+            engineDown,
+            regimeRunning: data.status.isRunning,
+            dryRun: Boolean(data.status.isDryRun),
+            lifecycle: data.status.lifecycle?.lifecycle || 'active',
+          }
+      patchFundState(currentExchange, currentPair, patch)
+      updateRegimeControls(patch)
     } catch (err) {
       if (err?.name !== 'AbortError') throw err
     } finally {
@@ -339,7 +364,28 @@ export default function useFundController({ location, navigate, addToast, isGlob
       if (!isCurrentFundAction(actionGeneration)) return
       if (result.ok) {
         invalidateStatusRead()
-        setRegimeRunning(true)
+        if (result.data?.autoClosed) {
+          const patch = { regimeRunning: false, lifecycle: 'closed', engineDown: false }
+          patchFundState(currentExchange, currentPair, patch)
+          setStatusError(null)
+          setRegimeRunning(false)
+          setRegimeLifecycle('closed')
+          addToast({
+            type: 'info',
+            title: 'Fund closed automatically',
+            message: `${currentExchange}/${currentPair} had already drained when the engine started.`,
+          })
+          return
+        }
+        const status = result.data?.status
+        const patch = {
+          regimeRunning: true,
+          dryRun: status?.isDryRun ?? regimeDryRun ?? Boolean(urlFund?.dryRun),
+          lifecycle: status?.lifecycle?.lifecycle ?? regimeLifecycle ?? urlFund?.lifecycle ?? 'active',
+          engineDown: false,
+        }
+        patchFundState(currentExchange, currentPair, patch)
+        updateRegimeControls(patch)
         fetchRegimeStatus()
       } else {
         addToast({ type: 'error', title: 'Failed to start regime engine', message: describeMutationFailure(result) })
@@ -357,6 +403,8 @@ export default function useFundController({ location, navigate, addToast, isGlob
       if (!isCurrentFundAction(actionGeneration)) return
       if (result.ok) {
         invalidateStatusRead()
+        patchFundState(currentExchange, currentPair, { regimeRunning: false, engineDown: false })
+        setStatusError(null)
         setRegimeRunning(false)
       } else {
         addToast({ type: 'error', title: 'Failed to stop regime engine', message: describeMutationFailure(result) })
@@ -493,27 +541,27 @@ export default function useFundController({ location, navigate, addToast, isGlob
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pollRegime, currentExchange, currentPair, currentStrategy])
   useRegimeStateEvents({
-    exchange: currentExchange,
-    pair: currentPair,
-    enabled: pollRegime,
     onState: (state) => {
-      // An event can land between a fund switch and the hook re-subscribing.
-      if (committedFundRef.current !== `${state.exchange}::${state.pair || currentPair}`) return
+      if (typeof state?.exchange !== 'string' || typeof state.isRunning !== 'boolean') return
+      if (state.pair != null && typeof state.pair !== 'string') return
+      const engineDown = state.engineDown === true
+      const patch = {
+        engineDown,
+        regimeRunning: !engineDown && state.isRunning,
+        dryRun: Boolean(state.isDryRun),
+        lifecycle: state.lifecycle || 'active',
+      }
+      patchFundState(state.exchange, state.pair, patch)
+      if (!pollRegime || committedFundRef.current !== selectedFund) return
+      if (state.exchange.toLowerCase() !== currentExchange.toLowerCase()) return
+      if (state.pair && state.pair.toUpperCase() !== currentPair.toUpperCase()) return
       // The pushed state is newer than any read still in flight.
       invalidateStatusRead()
-      if (state.engineDown === true) {
-        setRegimeRunning(null)
-        setRegimeDryRun(null)
-        setRegimeLifecycle(null)
-        setStatusError('Engine unreachable')
-        return
-      }
-      setStatusError(null)
-      setRegimeRunning(state.isRunning)
-      setRegimeDryRun(Boolean(state.isDryRun))
-      setRegimeLifecycle(state.lifecycle || 'active')
+      updateRegimeControls(patch)
     },
-    onReconcile: fetchRegimeStatus,
+    onReconcile: () => {
+      if (pollRegime) fetchRegimeStatus()
+    },
   })
 
   // Build full path with exchange and pair prefix
