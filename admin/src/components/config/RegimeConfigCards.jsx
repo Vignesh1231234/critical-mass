@@ -282,7 +282,7 @@ export function TpAutoManagementCard({ regimeConfig, defaults, handleRegimeChang
           <div className="mt-2 text-xs text-gray-400">
             Auto-adjusts TP range every {fv('tpEvaluationCycles')} cycles or {fv('tpEvaluationMaxHours')}h.
             Requires {fv('tpMinSampleSize')} samples before first adjustment.
-            Holdback auto-set to half of TP Min.
+            The Holdback Ratio stays at the value configured in the Take-Profit card.
           </div>
         </>
       )}
