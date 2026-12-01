@@ -506,6 +506,8 @@ const createOperatorActions = ({
    */
   const setBodyTpPercent = async (bodyId, tpPct) => {
     if (!getIsRunning()) return { success: false, message: 'Engine not running' };
+    if (typeof bodyId !== 'string' || !bodyId.trim()) return { success: false, message: 'bodyId is required' };
+    if (!Number.isFinite(tpPct) || tpPct <= 0) return { success: false, message: 'tpPct must be a positive number' };
 
     const body = (positionState.celestialBodies || []).find(b => b.id === bodyId);
     if (!body) return { success: false, message: `Body ${bodyId.slice(-8)} not found` };
@@ -559,6 +561,10 @@ const createOperatorActions = ({
    * @returns {Promise<{success: boolean, message: string, status?: Object}>}
    */
   const setBodyTpPrice = async (bodyId, limitPrice) => {
+    if (!getIsRunning()) return { success: false, message: 'Engine not running' };
+    if (typeof bodyId !== 'string' || !bodyId.trim()) return { success: false, message: 'bodyId is required' };
+    if (!Number.isFinite(limitPrice) || limitPrice <= 0) return { success: false, message: 'limitPrice must be a positive number' };
+
     const body = (positionState.celestialBodies || []).find(b => b.id === bodyId);
     if (!body) return { success: false, message: `Body ${bodyId.slice(-8)} not found` };
     if (body.avgPrice <= 0) return { success: false, message: 'Body has no avg price' };
