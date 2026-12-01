@@ -46,6 +46,11 @@ describe('computeByHour buckets by prediction hour, not settlement hour (issue #
     assert.equal(byHour[5].total, 4);
     assert.equal(byHour[5].accuracy, null, 'below the 5-sample floor, accuracy stays null');
   });
+
+  it('accepts a correctness accessor without cloning outcomes', () => {
+    const outcomes = Array.from({ length: 5 }, () => ({ predictionTs: '2026-01-01T05:00:00.000Z', compositeCorrect: false, perpCorrect: true }));
+    assert.equal(computeByHour(outcomes, o => o.perpCorrect)[5].accuracy, 100);
+  });
 });
 
 // buildOutcomeRecord is the single point where predictionTs is stamped onto an

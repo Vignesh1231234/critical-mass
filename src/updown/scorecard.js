@@ -419,14 +419,10 @@ const findUnsettledPredictions = (records, now) => {
 
       let exitPrice = null
       let settlementTs = null
-      for (const p of priceTimeline) {
-        if (p.ts >= targetTs) {
-          if (p.ts - targetTs <= MAX_EVAL_LAG_MS) {
-            exitPrice = p.price
-            settlementTs = p.ts
-          }
-          break
-        }
+      const p = priceTimeline[firstPriceIndexAt(priceTimeline, targetTs)]
+      if (p && p.ts - targetTs <= MAX_EVAL_LAG_MS) {
+        exitPrice = p.price
+        settlementTs = p.ts
       }
       // Same lag limit live evaluation applies: no price within it means the window
       // is unrecoverable, so the caller journals an `expired` marker (never settled late).
@@ -569,17 +565,19 @@ const knockoutRecord = (contract, ts, price) => ({
  * records persisted before `predictionTs` existed (backward compat with old JSONL).
  *
  * @param {Array<Object>} outcomes - Evaluated outcome records (ring buffer or hydrated JSONL)
+ * @param {(outcome: Object) => (boolean|null|undefined)} [getCorrect] - Correctness accessor
  * @returns {Record<number, {correct: number, total: number, accuracy: number|null}>}
  */
-const computeByHour = (outcomes) => {
+const computeByHour = (outcomes, getCorrect = o => o.compositeCorrect) => {
   const byHour = {}
   for (const o of outcomes) {
     const bucketTs = o.predictionTs ?? o.ts
-    if (o.compositeCorrect == null || !bucketTs) continue
+    const correct = getCorrect(o)
+    if (correct == null || !bucketTs) continue
     const hour = new Date(bucketTs).getUTCHours()
     if (!byHour[hour]) byHour[hour] = { correct: 0, total: 0 }
     byHour[hour].total++
-    if (o.compositeCorrect) byHour[hour].correct++
+    if (correct) byHour[hour].correct++
   }
   for (const h of Object.keys(byHour)) {
     const d = byHour[h]
@@ -612,6 +610,8 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
   const substituteFlag = () => (isSubstituteLatest() ? { substitute: true } : {})
   /** @type {Array<Object>} Ring buffer of evaluated outcomes */
   const outcomeBuffer = []
+  let outcomeVersion = 0
+  let cachedOutcomeMetrics = null
 
   /** @type {Set<NodeJS.Timeout>} Pending evaluation timeouts */
   const pendingTimeouts = new Set()
@@ -754,6 +754,7 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
     if (outcomeBuffer.length > BUFFER_SIZE) {
       outcomeBuffer.splice(0, outcomeBuffer.length - BUFFER_SIZE)
     }
+    outcomeVersion++
 
     updateAdaptiveWeights()
 
@@ -774,6 +775,7 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
     if (outcomeBuffer.length > BUFFER_SIZE) {
       outcomeBuffer.splice(0, outcomeBuffer.length - BUFFER_SIZE)
     }
+    outcomeVersion++
     const now = Date.now()
     if (now - lastEmitTs >= EMIT_THROTTLE_MS) {
       lastEmitTs = now
@@ -1036,82 +1038,69 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
   }
 
   const getMetrics = () => {
-    const scored = outcomeBuffer.filter(o => !o.trainingOnly && o.compositeDirection !== 'down')
-    const evaluated = scored.filter(o => o.compositeCorrect != null)
-    const correct = evaluated.filter(o => o.compositeCorrect === true)
-    const incorrect = evaluated.filter(o => o.compositeCorrect === false)
-    const perpEvaluated = scored.filter(o => resolvePerpCorrect(o) != null)
-    const perpCorrectHits = perpEvaluated.filter(o => resolvePerpCorrect(o) === true)
-
-    // Streak (consecutive correct/incorrect from most recent)
-    const streak = computeOutcomeStreak(evaluated)
-
-    // Average BPS for correct/incorrect
-    const avgCorrectBps = correct.length > 0
-      ? Math.round(correct.reduce((s, o) => s + Math.abs(o.priceChangeBps), 0) / correct.length * 100) / 100
-      : 0
-    const avgIncorrectBps = incorrect.length > 0
-      ? Math.round(incorrect.reduce((s, o) => s + Math.abs(o.priceChangeBps), 0) / incorrect.length * 100) / 100
-      : 0
-
-    // By window
-    const byWindow = computeWindowMetrics(scored)
-
-    // By timeframe
-    const byTimeframe = computeTimeframeMetrics(scored)
-
-    // Published-call diagnostics retain the composite strength weighting.
-    const byIndicator = computeIndicatorMetrics(scored)
-
-    // Time-of-day multiplier in signal-engine assumes 50% = coin-flip. Options
-    // mode (flat = miss) sits well below 50% on 1m/5m, so every hour would
-    // clamp to the 0.90 floor. Perp correctness (flat = scratch) restores that
-    // 50% baseline — same switch already applied to byIndicator.
-    const byHour = computeByHour(scored.map(o => ({
-      ...o,
-      compositeCorrect: resolvePerpCorrect(o),
-    })))
-
-    // Contract-aware accuracy
-    const contractAware = computeContractMetrics(scored)
-
-    // Last prediction info
-    const lastPred = scored.length > 0 ? scored[scored.length - 1] : null
+    if (cachedOutcomeMetrics?.version !== outcomeVersion) {
+      const scored = outcomeBuffer.filter(o => !o.trainingOnly && o.compositeDirection !== 'down')
+      const evaluated = scored.filter(o => o.compositeCorrect != null)
+      const correct = evaluated.filter(o => o.compositeCorrect === true)
+      const incorrect = evaluated.filter(o => o.compositeCorrect === false)
+      const perpEvaluated = scored.filter(o => resolvePerpCorrect(o) != null)
+      const perpCorrectHits = perpEvaluated.filter(o => resolvePerpCorrect(o) === true)
+      const avgCorrectBps = correct.length > 0
+        ? Math.round(correct.reduce((s, o) => s + Math.abs(o.priceChangeBps), 0) / correct.length * 100) / 100
+        : 0
+      const avgIncorrectBps = incorrect.length > 0
+        ? Math.round(incorrect.reduce((s, o) => s + Math.abs(o.priceChangeBps), 0) / incorrect.length * 100) / 100
+        : 0
+      cachedOutcomeMetrics = {
+        version: outcomeVersion,
+        totalEvaluated: evaluated.length,
+        overall: {
+          accuracy: evaluated.length > 0 ? Math.round(correct.length / evaluated.length * 10000) / 100 : null,
+          correct: correct.length,
+          incorrect: incorrect.length,
+          streak: computeOutcomeStreak(evaluated),
+          avgCorrectBps,
+          avgIncorrectBps,
+        },
+        overallPerp: {
+          accuracy: perpEvaluated.length > 0 ? Math.round(perpCorrectHits.length / perpEvaluated.length * 10000) / 100 : null,
+          correct: perpCorrectHits.length,
+          incorrect: perpEvaluated.length - perpCorrectHits.length,
+          total: perpEvaluated.length,
+        },
+        byWindow: computeWindowMetrics(scored),
+        byTimeframe: computeTimeframeMetrics(scored),
+        byIndicator: computeIndicatorMetrics(scored),
+        // Keep records un-cloned while using perp correctness for time-of-day accuracy.
+        byHour: computeByHour(scored, resolvePerpCorrect),
+        contractAware: computeContractMetrics(scored),
+        lastPrediction: scored.length > 0 ? {
+          ts: scored[scored.length - 1].ts,
+          price: scored[scored.length - 1].entryPrice,
+          direction: scored[scored.length - 1].compositeDirection,
+          signalType: scored[scored.length - 1].compositeDirection,
+        } : null,
+      }
+    }
+    const outcomeMetrics = cachedOutcomeMetrics
 
     const perp = perpBook ? perpBook.snapshot(lastPriceFn()) : null
 
     return {
       totalPredictions,
-      totalEvaluated: evaluated.length,
+      totalEvaluated: outcomeMetrics.totalEvaluated,
       totalSkipped,
-      overall: {
-        accuracy: evaluated.length > 0 ? Math.round(correct.length / evaluated.length * 10000) / 100 : null,
-        correct: correct.length,
-        incorrect: incorrect.length,
-        streak,
-        avgCorrectBps,
-        avgIncorrectBps,
-      },
-      overallPerp: {
-        accuracy: perpEvaluated.length > 0 ? Math.round(perpCorrectHits.length / perpEvaluated.length * 10000) / 100 : null,
-        correct: perpCorrectHits.length,
-        incorrect: perpEvaluated.length - perpCorrectHits.length,
-        total: perpEvaluated.length,
-      },
+      overall: outcomeMetrics.overall,
+      overallPerp: outcomeMetrics.overallPerp,
       primaryWindows: PRIMARY_WINDOWS,
-      byWindow,
-      byTimeframe,
-      byIndicator,
-      byHour,
-      contractAware,
+      byWindow: outcomeMetrics.byWindow,
+      byTimeframe: outcomeMetrics.byTimeframe,
+      byIndicator: outcomeMetrics.byIndicator,
+      byHour: outcomeMetrics.byHour,
+      contractAware: outcomeMetrics.contractAware,
       adaptiveWeights,
       journal: { ...journal },
-      lastPrediction: lastPred ? {
-        ts: lastPred.ts,
-        price: lastPred.entryPrice,
-        direction: lastPred.compositeDirection,
-        signalType: lastPred.compositeDirection,
-      } : null,
+      lastPrediction: outcomeMetrics.lastPrediction,
       perp,
       timestamp: new Date().toISOString(),
     }
@@ -1138,6 +1127,7 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
     if (!existsSync(scorecardDir)) {
       if (running && generation === lifecycleGeneration) {
         outcomeBuffer.length = 0
+        outcomeVersion++
         totalPredictions = 0
         totalSkipped = 0
         adaptiveWeights = { ...BASE_WEIGHTS }
@@ -1258,6 +1248,7 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
     if (outcomeBuffer.length > BUFFER_SIZE) {
       outcomeBuffer.splice(0, outcomeBuffer.length - BUFFER_SIZE)
     }
+    outcomeVersion++
 
     totalPredictions = predictions
     totalSkipped = skipped
@@ -1421,6 +1412,7 @@ const createScorecard = ({ io, lastPriceFn, contractFn, recentTicksFn = () => []
     pendingContracts.clear()
     knockedOutContracts.clear()
     outcomeBuffer.length = 0
+    outcomeVersion++
     totalPredictions = 0
     totalSkipped = 0
     lastSampleTs = 0
