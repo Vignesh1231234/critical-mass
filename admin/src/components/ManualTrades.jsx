@@ -749,6 +749,7 @@ function ManualTrades({ exchange = 'coinbase', pair }) {
                 <input
                   id="import-note"
                   type="text"
+                  maxLength={500}
                   value={importNote}
                   onChange={(e) => setImportNote(e.target.value)}
                   placeholder="e.g. Manual rebalancing"
@@ -821,6 +822,7 @@ function ManualTrades({ exchange = 'coinbase', pair }) {
                       const isPaired = trade.tradeType === 'paired'
                       const anchorId = isBuyFirst ? trade.buyOrderId : trade.sellOrderId
                       const anchorSize = isBuyFirst ? trade.buySize : trade.sellSize
+                      const note = typeof trade.note === 'string' ? trade.note : ''
 
                       const pnl = trade.status === 'completed' && trade.buyPrice && trade.sellPrice
                         ? (trade.sellPrice - trade.buyPrice) * (trade.sellSize || trade.buySize)
@@ -854,8 +856,8 @@ function ManualTrades({ exchange = 'coinbase', pair }) {
                           <td className={`px-2 py-1 text-right font-medium ${pnl === null ? 'text-gray-400' : pnlColorClass(pnl)}`}>
                             {pnl !== null ? `${signedPrefix(pnl)}${formatCurrency(pnl)}` : '-'}
                           </td>
-                          <td className="px-2 py-1 text-gray-400 max-w-[120px] truncate" title={trade.note}>
-                            {trade.note || '-'}
+                          <td className="px-2 py-1 text-gray-400 max-w-[120px] truncate" title={note}>
+                            {note || '-'}
                           </td>
                           <td className="px-2 py-1">
                             {pendingImport && (

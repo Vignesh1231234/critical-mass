@@ -32,3 +32,13 @@ it('reports a rejected dismissal and keeps the order listed', async () => {
   expect(await screen.findByText(/Could not dismiss order sell-ord\.\.\.: Engine not running/)).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Dismiss' })).toBeTruthy()
 })
+
+it('renders the trade table when a stored note is invalid', async () => {
+  const trade = { id: 'trade-1', sellOrderId: 'sell-1', status: 'completed', note: { reason: 'rebalance' } }
+  vi.stubGlobal('fetch', vi.fn(async () => ok({ success: true, trades: [trade] })))
+  render(<ManualTrades exchange="coinbase" pair="BTC-USDC" />)
+  fireEvent.click(screen.getByRole('button', { name: /Manual Trades/ }))
+
+  const row = (await screen.findByRole('row', { name: /Completed.*sell-1/ })).closest('tr')
+  expect(row.cells[7].textContent).toBe('-')
+})
