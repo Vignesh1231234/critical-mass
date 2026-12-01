@@ -760,7 +760,7 @@ describe('long-term bias hot-reload', () => {
     config.longTermBiasEnabled = true;
     regime.updateConfig();
     assert.equal(history.mock.callCount(), 1, 'enable starts an immediate history refresh');
-    await regime.update();
+    await settle();
     assert.equal(regime.getState().longTermBias.cache.lookbackDays, 60);
     assert.equal(regime.getAutoSizeMult(0).active, true);
 
@@ -771,10 +771,10 @@ describe('long-term bias hot-reload', () => {
 
     config.longTermLookbackDays = 100;
     regime.updateConfig();
-    assert.equal(regime.getState().longTermBias, null, 'old bias is dropped as soon as the window changes');
+    assert.equal(regime.getState().longTermBias, null, 'old bias is dropped while the larger window loads');
     assert.equal(history.mock.callCount(), 2);
     assert.equal(history.mock.calls[1].arguments[1] - history.mock.calls[1].arguments[0], 100 * 86400);
-    await regime.update();
+    await settle();
     assert.equal(regime.getState().longTermBias.cache.lookbackDays, 100);
     assert.equal(regime.getState().longTermBias.cache.count, 100);
 
@@ -799,7 +799,6 @@ describe('long-term bias hot-reload', () => {
     config.longTermBiasEnabled = true;
     regime.updateConfig();
     // A full disk cache is used immediately, even while its refresh is pending.
-    await regime.update();
     assert.equal(regime.getState().longTermBias.cache.count, 60);
     await settle();
     const beforeStop = history.mock.callCount();

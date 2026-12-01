@@ -191,6 +191,7 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
   let score = 0;
   let emas = { h21: 0, h50: 0, h200: 0, d20: 0 };
   let lastUpdate = 0;
+  let lastObservedPrice = 0;
   let candleCounts = { hourly: 0, daily: 0 };
   let updateTimer = null;
   let scheduledIntervalMs = 0;
@@ -285,6 +286,7 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
 
     // Use provided price or latest candle close
     const price = currentPrice || hourlyCandles[hourlyCandles.length - 1].close;
+    lastObservedPrice = price;
 
     // Compute component scores
     const alignmentScore = scoreEMAAlignment(h21, h50, h200);
@@ -523,8 +525,21 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
 
     stopLongTermStore();
     longTermOptions = { lookbackDays, refreshIntervalMs };
-    longTermStore = createLongTermCandleStore(exchange, adapter, productId, longTermOptions);
-    longTermStore.start();
+    const store = createLongTermCandleStore(exchange, adapter, productId, longTermOptions);
+    longTermStore = store;
+    store.start();
+
+    // Use the latest observed price with the new window immediately and again
+    // when its first refresh settles. This avoids an extra macro candle poll.
+    const updateBias = () => {
+      if (store === longTermStore && lastObservedPrice > 0) {
+        longTermBias = computeDepressionScore(lastObservedPrice, store.getCandles());
+      }
+    };
+    if (store.getStats().health === 'full') updateBias();
+    store.refresh().then(updateBias).catch(err => {
+      logger.warn(`⚠️ [${exchange}] Long-term bias update failed: ${err.message}`, { error: err.message });
+    });
     logger.info(`🗓️ [${exchange}] Long-term bias store started (${lookbackDays}d window, refresh every ${(refreshIntervalMs / 60000).toFixed(0)}m)`, longTermOptions);
   };
 
@@ -576,6 +591,7 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
    */
   const stop = () => {
     lifecycle += 1;
+    lastObservedPrice = 0;
     advisory.reset();
     suggestion = null;
     if (updateTimer) {
