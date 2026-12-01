@@ -598,6 +598,7 @@ const createManualTradeStore = (exchange, pair) => {
   const markTpPlaced = (tradeId, bodyId) => {
     const trade = trades.get(tradeId);
     if (!trade) return null;
+    if (trade.status === STATUS.COMPLETED) return trade;
 
     const now = Date.now();
     trade.bodyId = bodyId;
@@ -613,6 +614,35 @@ const createManualTradeStore = (exchange, pair) => {
 
     persist();
     return trade;
+  };
+
+  /**
+   * Record a buy-first trade's closing TP fills and status in one write.
+   * @param {string} tradeId
+   * @param {Pick<ManualTrade, 'sellOrderId'|'sellPrice'|'sellSize'|'sellQuoteAmount'|'sellTimestamp'|'sellFillTradeIds'> & {message: string}} sellData
+   * @returns {ManualTrade|null}
+   */
+  const completeTpTrade = (tradeId, { message, ...sellData }) => {
+    const trade = trades.get(tradeId);
+    if (trade?.tradeType !== 'buy_first' || trade.status !== STATUS.TP_PENDING) return null;
+
+    const now = Date.now();
+    /** @type {ManualTrade} */
+    const completed = {
+      ...trade,
+      ...sellData,
+      status: STATUS.COMPLETED,
+      lastCheck: { at: now, error: null, message },
+      updatedAt: now,
+    };
+    trades.set(tradeId, completed);
+    try {
+      persist();
+    } catch (error) {
+      trades.set(tradeId, trade);
+      throw error;
+    }
+    return completed;
   };
 
   /**
@@ -924,6 +954,7 @@ const createManualTradeStore = (exchange, pair) => {
     recordRecoveryBuy,
     linkExistingBuy,
     settleRecoveryAttempt,
+    completeTpTrade,
     recordCheck,
     markTpPlaced,
     recordBodyIntent,
