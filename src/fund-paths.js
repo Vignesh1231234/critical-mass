@@ -17,6 +17,8 @@
 const fs = require('fs');
 const path = require('path');
 const { DATA_DIR } = require('./paths');
+const configReader = require('./config-reader');
+const { reportReloadFailure } = require('./config-reload-warning');
 
 /**
  * Get data directory for an exchange (exchange-level files only).
@@ -47,7 +49,7 @@ const fundOverrideKey = (exchange, pair) => `${exchange}\u0000${pair}`;
  * reads then mistake for "no data". Use getFundDataDir for write paths.
  *
  * If `pair` is omitted, falls back to the exchange's default pair via
- * config-utils.getDefaultPair.
+ * the shared config reader.
  *
  * @param {string} exchange
  * @param {string} [pair]
@@ -56,10 +58,7 @@ const fundOverrideKey = (exchange, pair) => `${exchange}\u0000${pair}`;
 const resolveFundDataDir = (exchange, pair) => {
   let resolvedPair = pair;
   if (!resolvedPair) {
-    // Lazy on purpose: config-utils → logger → fund-paths, so a top-level
-    // require here would be a circular import (partial export).
-    const configUtils = require('./config-utils');
-    resolvedPair = configUtils.getDefaultPair(exchange) || 'default';
+    resolvedPair = configReader.getDefaultPair(exchange, reportReloadFailure) || 'default';
   }
   // Resolve the exchange dir via module.exports so tests that patch
   // fundPaths.getExchangeDataDir continue to work. The parent dir gets mkdir'd as
@@ -140,7 +139,7 @@ const resolveFundPath = (exchangeDir, pair) => {
  * WRITE paths. For read-only path resolution, use resolveFundDataDir.
  *
  * If `pair` is omitted, falls back to the exchange's default pair via
- * config-utils.getDefaultPair (preserves backwards compat for callers that
+ * the shared config reader (preserves backwards compat for callers that
  * haven't been updated yet).
  *
  * @param {string} exchange - Exchange name
@@ -153,8 +152,7 @@ const getFundDataDir = (exchange, pair) => {
   const exchangeDir = module.exports.getExchangeDataDir(exchange);
   let resolvedPair = pair;
   if (!resolvedPair) {
-    const configUtils = require('./config-utils');
-    resolvedPair = configUtils.getDefaultPair(exchange) || 'default';
+    resolvedPair = configReader.getDefaultPair(exchange, reportReloadFailure) || 'default';
   }
   const dir = fundDataDirOverrides.get(fundOverrideKey(exchange, resolvedPair))
     || module.exports.resolveFundPath(exchangeDir, resolvedPair);
@@ -162,14 +160,15 @@ const getFundDataDir = (exchange, pair) => {
   return dir;
 };
 
+/** Per-fund files whose presence represents retained accounting state. */
+const FUND_STATE_FILENAMES = Object.freeze(['state.json', 'regime-state.json', 'fill-ledger.json']);
+
 /**
  * Per-fund file names. These files live under data/<exchange>/<pair>/ in the
  * multi-pair layout. The legacy layout had them at data/<exchange>/.
  */
 const PER_FUND_FILES = [
-  'state.json',
-  'regime-state.json',
-  'fill-ledger.json',
+  ...FUND_STATE_FILENAMES,
   'transactions.tsv',
   'chart-data-buffer.json',
   'optimizer-cache.json',
@@ -197,6 +196,7 @@ module.exports = {
   getFundDataDir,
   resolveFundPath,
   withFundDataDirOverride,
+  FUND_STATE_FILENAMES,
   PER_FUND_FILES,
   getExchangeKeysPath,
 };

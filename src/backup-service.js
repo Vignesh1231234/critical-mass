@@ -29,7 +29,8 @@ const { fsyncDir } = require('./fsync-dir');
 const { fsyncFile } = require('./durable-write');
 const { STAGE_PREFIX, ORIGINALS_PREFIX, JOURNAL_FILENAME, OWNER_PREFIX } = require('./restore-apply');
 const { LOCK_FILENAME: LEGACY_MIGRATION_LOCK } = require('./legacy-namespace-migration');
-const { buildConfigSnapshot, GLOBAL_DEFAULTS } = require('./config-utils');
+const { buildConfigSnapshot } = require('./config-snapshot');
+const { GLOBAL_DEFAULTS } = require('./config-utils');
 const {
   BACKUPS_DIR,
   ensureBackupsDir,

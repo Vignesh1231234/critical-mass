@@ -1,6 +1,7 @@
 // @ts-check
 const { describe, it, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
+const { validateRegimeConfig } = require('../src/config-validator');
 const fs = require('fs');
 const { supportConfigDescriptors } = require('./helpers/config-fs-descriptors');
 const path = require('path');
@@ -20,7 +21,6 @@ const {
   DEFAULT_AGGRESSIVENESS_PRESETS,
   isMultiExchangeConfig,
   normalizeToMultiExchange,
-  validateRegimeConfig,
   loadRawConfig,
   loadConfig,
   saveConfig,

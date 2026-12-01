@@ -211,7 +211,8 @@ describe('sanitizeRegimeConfig', () => {
 });
 
 describe('regime unknown-to-validated boundary (#495)', () => {
-  const { REGIME_DEFAULTS, validateRegimeConfig } = require('../src/config-utils');
+  const { REGIME_DEFAULTS } = require('../src/config-schema');
+  const { validateRegimeConfig } = require('../src/config-validator');
   const { validateAndSanitizeRegimeConfig } = require('../src/config-validator');
 
   for (const [key, defaultValue] of Object.entries(REGIME_DEFAULTS)) {
