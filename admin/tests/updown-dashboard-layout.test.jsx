@@ -1,8 +1,9 @@
 import React from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { BrowserRouter } from '../src/lib/router'
 import UpDownDashboard from '../src/components/updown/Dashboard.jsx'
+import { renderWithToasts } from './renderWithToasts'
 
 vi.mock('../src/lib/realtime', () => ({
   getRealtimeClient: () => ({ on() {}, off() {}, subscribe() {}, unsubscribe() {} }),
@@ -173,4 +174,79 @@ it('header shows source and gap', async () => {
   render(<BrowserRouter><UpDownDashboard /></BrowserRouter>)
   await screen.findByRole('link', { name: 'Analysis' })
   expect(screen.getByText('Crypto.com index +$10.00')).toBeTruthy()
+})
+
+describe('gateway restart confirmation', () => {
+  beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () {
+      this.open = false
+      this.dispatchEvent(new Event('close'))
+    }
+  })
+
+  afterEach(() => {
+    delete HTMLDialogElement.prototype.showModal
+    delete HTMLDialogElement.prototype.close
+  })
+
+  async function openRestartDialog(requestRestart) {
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => url === '/api/updown/restart'
+      ? requestRestart(init)
+      : { ok: true, status: 200, json: async () => ({ running: false, priceSource: 'coinbase' }) }))
+    renderWithToasts(<BrowserRouter><UpDownDashboard /></BrowserRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart server' }))
+    return screen.getByRole('dialog', { name: 'Restart the gateway?' })
+  }
+
+  it.each(['Cancel', 'backdrop'])('dismisses via %s without requesting a restart', async (dismissal) => {
+    const requestRestart = vi.fn()
+    const dialog = await openRestartDialog(requestRestart)
+    expect(requestRestart).not.toHaveBeenCalled()
+
+    fireEvent.click(dismissal === 'Cancel' ? within(dialog).getByRole('button', { name: 'Cancel' }) : dialog)
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(requestRestart).not.toHaveBeenCalled()
+  })
+
+  it('sends one POST on confirmation and reports acceptance after the pending state', async () => {
+    let acceptRestart
+    const requestRestart = vi.fn(() => new Promise(resolve => { acceptRestart = resolve }))
+    const dialog = await openRestartDialog(requestRestart)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart gateway' }))
+
+    expect(requestRestart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: 'POST' }))
+    const pending = within(dialog).getByRole('button', { name: 'Restarting...' })
+    const cancel = within(dialog).getByRole('button', { name: 'Cancel' })
+    expect(pending.disabled).toBe(true)
+    expect(cancel.disabled).toBe(true)
+    fireEvent.click(pending)
+    fireEvent.click(dialog)
+    expect(requestRestart).toHaveBeenCalledTimes(1)
+    expect(dialog.open).toBe(true)
+
+    acceptRestart({ ok: true, status: 202, json: async () => ({ success: true }) })
+
+    expect(await screen.findByText('Gateway restart requested — reconnecting shortly.')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('shows the failure in the dialog and allows a retry', async () => {
+    const requestRestart = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ success: false, error: 'PM2 did not respond' }) })
+      .mockResolvedValueOnce({ ok: true, status: 202, json: async () => ({ success: true }) })
+    const dialog = await openRestartDialog(requestRestart)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart gateway' }))
+
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('PM2 did not respond')
+    expect(within(dialog).getByRole('button', { name: 'Cancel' }).disabled).toBe(false)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart gateway' }))
+
+    expect(await screen.findByText('Gateway restart requested — reconnecting shortly.')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(requestRestart).toHaveBeenCalledTimes(2)
+  })
 })
