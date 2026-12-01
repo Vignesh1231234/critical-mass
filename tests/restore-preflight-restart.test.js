@@ -23,7 +23,7 @@ const { spawnSync } = require('child_process');
 const { performRestore } = require('../src/restore-coordinator');
 const maintenance = require('../src/restore-maintenance');
 const { ledgerOf } = require('./helpers/ledger-fixture');
-const { buildConfigSnapshot } = require('../src/config-utils');
+const { buildConfigSnapshot } = require('../src/config-snapshot');
 const {
   createBackup,
   createFundStateBackup,

@@ -20,9 +20,8 @@ const {
   buildConfigSnapshot,
   reconstructConfigOverride,
   diffSnapshotAgainstConfig,
-  invalidateConfigCache,
-  deepMerge,
-} = require('./config-utils');
+} = require('./config-snapshot');
+const { invalidateConfigCache, deepMerge } = require('./config-utils');
 const { normalizeExchangeTreeToPairs, normalizeLegacyRootToNamespace } = require('./migration');
 const {
   isConfigTempArtifact,
@@ -212,12 +211,12 @@ const inspectBackup = (filename, { paths: pathOverrides } = {}) => {
     // build has no concept of are listed here as a pre-restore warning instead
     // of blocking the whole restore.
     snapshotFieldRevision: Number.isInteger(envelope.snapshot?.fieldRevision) ? envelope.snapshot.fieldRevision : null,
-    droppedFields: rebuilt.droppedFields ?? [],
+    droppedFields: rebuilt.ok ? rebuilt.droppedFields : [],
     createdAt: envelope.createdAt,
     funds,
     removedFunds,
     ...layout,
-    ...(rebuilt.ok ? {} : { error: rebuilt.error }),
+    ...(rebuilt.ok === false ? { error: rebuilt.error } : {}),
   };
 };
 
@@ -282,7 +281,7 @@ const planRestoreConfig = ({ snapshot, destination, acceptFundRemoval, acknowled
     baseConfig: destination.base,
     destinationGlobal: destination.config.global,
   });
-  if (!rebuilt.ok) return { ok: false, code: 'config-snapshot-invalid', error: rebuilt.error };
+  if (rebuilt.ok === false) return { ok: false, code: 'config-snapshot-invalid', error: rebuilt.error };
   const removedFunds = diffSnapshotAgainstConfig({ snapshot, effectiveConfig: destination.config });
   const removedKeys = removedFunds.map(({ exchange, pair }) => `${exchange}/${pair}`);
   const removalAllowed = acknowledgedRemovedFunds === null

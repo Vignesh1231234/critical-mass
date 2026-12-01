@@ -50,6 +50,8 @@
  * @property {ConsolidateIntervalType} [consolidateInterval] - How often to run interval-based consolidation ('never', 'daily', 'weekly')
  * @property {'fixed' | 'fibonacci' | 'regime'} [dcaStrategy] - DCA strategy (default: 'fixed')
  * @property {number} [fibBaseAmount] - Base amount for Fibonacci multiplier (default: 10)
+ * @property {Partial<RegimeStrategyConfig>} [regime] - Stored strategy overrides
+ * @property {Record<string, Partial<ExchangeConfig>>} [pairs] - Fund blocks in the nested exchange layout
  */
 
 /**

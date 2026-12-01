@@ -7,7 +7,13 @@
 const { validateConfigUpdate } = require('./config-validation');
 const { DEFAULT_AGGRESSIVENESS_PRESETS, PRESET_FIELD_RULES, LEGACY_PRESET_FIELD_RULES } = require('./regime-preset-contract');
 const { BASE_SIZE_USDC_BOUNDS, MAX_USDC_DEPLOYED_MIN } = require('./regime-sizing-contract');
-const { REGIME_DEFAULTS, NOTIFICATION_DEFAULTS, BACKUP_INTERVAL_BOUNDS, SENTINEL_POLL_INTERVAL_BOUNDS, SENTINEL_MAX_ALERTS_BOUNDS, UPDOWN_PRICE_SOURCES } = require('./config-utils');
+const { REGIME_DEFAULTS } = require('./config-schema');
+const { NOTIFICATION_DEFAULTS } = require('./config-settings/notification');
+const { BACKUP_INTERVAL_BOUNDS } = require('./config-settings/backup');
+const { SENTINEL_POLL_INTERVAL_BOUNDS, SENTINEL_MAX_ALERTS_BOUNDS } = require('./config-settings/sentinel');
+const { UPDOWN_PRICE_SOURCES } = require('./config-settings/updown');
+
+/** @typedef {import('./types').RegimeStrategyConfig} RegimeStrategyConfig */
 
 const REGIME_ALLOWED_KEYS = new Set(Object.keys(REGIME_DEFAULTS));
 // Node schedules out-of-range timer delays at 1 ms.
@@ -275,7 +281,10 @@ const UPDOWN_CONFIG_SCHEMA = {
 
 // ── Notification config validation ───────────────────────────────
 const isIntegerInRange = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
-const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+const isPlainObject = (value) => isRecord(value)
   && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 const NOTIFICATION_UPDATE_KEYS = new Set(Object.keys(NOTIFICATION_DEFAULTS));
 const NOTIFICATION_EVENT_KEYS = new Set(Object.keys(NOTIFICATION_DEFAULTS.events));
@@ -370,13 +379,13 @@ const SENTINEL_KEYWORD_CATEGORIES = ['critical', 'warning', 'info'];
  */
 const validateSentinelConfigUpdate = (updates) => {
   const errors = [];
-  if (typeof updates !== 'object' || updates === null || Array.isArray(updates)) {
+  if (!isRecord(updates)) {
     return { errors: ['update must be an object'] };
   }
 
   if (updates.aiClassification !== undefined) {
     const ai = updates.aiClassification;
-    if (typeof ai !== 'object' || ai === null || Array.isArray(ai)) {
+    if (!isRecord(ai)) {
       errors.push('aiClassification: must be an object');
     } else {
       if (ai.enabled !== undefined && typeof ai.enabled !== 'boolean') {
@@ -410,7 +419,7 @@ const validateSentinelConfigUpdate = (updates) => {
 
   if (updates.keywords !== undefined) {
     const keywords = updates.keywords;
-    if (typeof keywords !== 'object' || keywords === null || Array.isArray(keywords)) {
+    if (!isRecord(keywords)) {
       errors.push('keywords: must be an object');
     } else {
       for (const category of SENTINEL_KEYWORD_CATEGORIES) {

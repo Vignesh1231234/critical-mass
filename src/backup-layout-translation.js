@@ -16,8 +16,7 @@ const { normalizeExchangeBlock } = require('./config-utils');
 const { isPerFundFile, legacyRootArtifactTarget, legacyRootArtifactCandidates, PAIR_MIGRATION_CONFLICT_FILES } = require('./migration');
 const { ROOT_COMPARE_MAX_BYTES, SPAWN_TIMEOUT_MS, unzipMember } = require('./backup-common');
 
-/** Per-fund state file names whose presence marks a fund as still holding data. */
-const FUND_STATE_FILENAMES = ['state.json', 'regime-state.json', 'fill-ledger.json'];
+const { FUND_STATE_FILENAMES } = require('./fund-paths');
 
 /**
  * Non-exchange top-level entries a layout scan must never treat as an exchange

@@ -18,17 +18,19 @@ const { spawnSync } = require('child_process');
 const { createBackup, restoreBackup, inspectBackup, MANIFEST_FILENAME } = require('../src/backup-service');
 const {
   buildConfigSnapshot,
-  normalizeToMultiExchange,
-  normalizeExchangeBlock,
-  deepMerge,
   CONFIG_SNAPSHOT_VERSION,
   CONFIG_SNAPSHOT_FIELD_REVISION,
   SNAPSHOT_FUND_KEYS,
   SNAPSHOT_REGIME_KEYS,
   SNAPSHOT_GLOBAL_KEYS,
+} = require('../src/config-snapshot');
+const {
+  normalizeToMultiExchange,
+  normalizeExchangeBlock,
+  deepMerge,
+  REGIME_DEFAULTS,
   GLOBAL_KEYS_EXCLUDED_FROM_FUND_CONFIG,
   GLOBAL_SECRET_KEYS,
-  REGIME_DEFAULTS,
 } = require('../src/config-utils');
 
 /** A source install whose ONLY fund lives in the machine-local base config. */
