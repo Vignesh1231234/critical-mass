@@ -1,6 +1,7 @@
 import Button from './ui/Button'
-import { memo, useState, useEffect, useEffectEvent, useCallback, useRef } from 'react'
+import { memo, useState, useEffect, useEffectEvent, useCallback, useReducer, useRef } from 'react'
 import { Link } from '../lib/router'
+import { getRealtimeClient } from '../lib/realtime'
 import { ExternalLink } from './icons'
 import { useMultiRegimeStatuses } from '../hooks/useTradeEvents'
 import { getBaseCurrency, getQuoteCurrency } from '../utils/productId.mjs'
@@ -62,6 +63,8 @@ function Overview({ funds, fundsLoaded, fundsError, refreshFunds, onAddFund }) {
   const { snapshots: wsSnapshots, statuses: wsStatuses } = useMultiRegimeStatuses()
   const ownersRef = useRef(new Map())
   const fallbackStatusesRef = useRef(new Map())
+  const pendingLifecycleReads = useRef(new Set())
+  const [lifecycleRevision, scheduleLifecycleRead] = useReducer(revision => revision + 1, 0)
 
   const getOrCreateOwner = useCallback((ex) => {
     const key = fundKey(ex)
@@ -214,6 +217,31 @@ function Overview({ funds, fundsLoaded, fundsError, refreshFunds, onAddFund }) {
       }
     }
   }, [wsSnapshots, wsStatuses, exchanges, getOrCreateOwner])
+
+  useEffect(() => {
+    const socket = getRealtimeClient()
+    const pending = pendingLifecycleReads.current
+    const handleState = (state) => {
+      if (state?.isRunning !== false || state.engineDown || !['closed', 'active'].includes(state.lifecycle)) return
+      const key = `${state.exchange}::${state.pair}`
+      if (!ownersRef.current.has(key)) return
+      pending.add(key)
+      scheduleLifecycleRead()
+    }
+    socket.on('regime:state', handleState)
+    return () => {
+      socket.off('regime:state', handleState)
+      pending.clear()
+    }
+  }, [])
+
+  // Read after accepting full snapshots from the same render so a queued
+  // draining snapshot cannot cancel the read for a subsequent auto-close.
+  useEffect(() => {
+    const pending = pendingLifecycleReads.current
+    for (const key of pending) ownersRef.current.get(key)?.probe()
+    pending.clear()
+  }, [lifecycleRevision])
 
   // Build card data from exchanges + statuses
   const cards = exchanges.map(ex => {
