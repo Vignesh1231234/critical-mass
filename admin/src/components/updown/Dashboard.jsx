@@ -284,7 +284,7 @@ export default function UpDownDashboard() {
             </div>
             <Link
               to="/updown/analysis"
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-gray-700 hover:bg-gray-600 rounded-sm text-xs text-gray-300 hover:text-white transition-colors"
+              className="flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 px-2.5 py-1.5 bg-gray-700 hover:bg-gray-600 rounded-sm text-xs text-gray-300 hover:text-white transition-colors"
               title="Scorecard Analysis"
             >
               <BarChart3 size={14} />
@@ -418,7 +418,7 @@ export default function UpDownDashboard() {
           />
           <UpDipPanel data={upDip.data} error={upDip.error} load={upDip.load} />
           <details className="bg-gray-800 rounded-lg border border-gray-700">
-            <summary className="min-h-10 px-4 py-2.5 cursor-pointer text-sm font-semibold">Scorecard &amp; perp paper book</summary>
+            <summary className="min-h-11 px-4 py-3 cursor-pointer text-sm font-semibold">Scorecard &amp; perp paper book</summary>
             <ScorecardPanel
               scorecard={socketScorecard || status?.scorecard}
               perp={rawIndicators?.perp || tick?.perp || status?.perp}

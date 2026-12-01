@@ -127,7 +127,7 @@ export default function AppQuoteForm({ last = null, onRecorded }) {
 
   return (
     <details className="text-xs mb-2">
-      <summary className="cursor-pointer text-gray-400">Record an app quote</summary>
+      <summary className="min-h-11 py-3.5 cursor-pointer text-gray-400">Record an app quote</summary>
       <div className="grid grid-cols-2 gap-1.5 mt-1.5">
         <p className="text-2xs text-gray-400 col-span-2">Enter the captured time to the second (from the screenshot), and import the app&apos;s order history after trading — they show which price the app uses.</p>
         <label className="text-2xs text-gray-400">Range<select {...field('range')}><option value="2000">$2,000</option><option value="500">$500</option></select></label>
