@@ -82,6 +82,8 @@ const SNAPSHOT_FUND_KEYS = Object.freeze([
 /** Regime (strategy) fields carried by a snapshot. */
 const SNAPSHOT_REGIME_KEYS = Object.freeze([
   ...Object.keys(REGIME_DEFAULTS),
+  // Keep v1 archives readable after removing this inactive setting from defaults.
+  'cancelRateLimitMs',
   // Recovery metadata is written atomically with corrected capital (#836).
   // Omitting it from a restored pending correction would apply its delta again.
   'appliedBuyCorrections',

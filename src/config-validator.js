@@ -68,7 +68,6 @@ const REGIME_FIELD_RULES = {
   entryOffsetUpBps: { type: 'number' },
   entryOffsetDownBps: { type: 'number' },
   entryMaxRetries: { type: 'number' },
-  cancelRateLimitMs: { type: 'number' },
   orderStaleMs: { type: 'number' },
   staleDataMs: { type: 'number' },
   staleOrdersMs: { type: 'number' },

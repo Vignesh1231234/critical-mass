@@ -58,7 +58,6 @@ export const CONFIG_FIELD_LABELS = {
   entryOffsetDownBps: 'Entry Offset Down (bps)',
   entryMaxRetries: 'Entry Max Retries',
   orderStaleMs: 'Order Stale Floor (ms)',
-  cancelRateLimitMs: 'Cancel Rate Limit (ms)',
   maxOpenOrders: 'Max Open Orders',
   tpUpdateThresholdPct: 'TP Update Threshold %',
   reconcileIntervalMs: 'Reconcile Interval (ms)',

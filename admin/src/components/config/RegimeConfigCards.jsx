@@ -337,7 +337,6 @@ export function OrderExecutionCard({ regimeConfig, defaults, handleRegimeChange,
         <FormInput label="Entry Offset Down (bps)" hint="Offset when momentum is DOWN (deeper to catch the dip)" value={fv('entryOffsetDownBps')} onChange={(v) => handleRegimeChange('entryOffsetDownBps', v)} type="number" />
         <FormInput label="Entry Max Retries" hint="Retry cancelled entries up to this many times" value={fv('entryMaxRetries')} onChange={(v) => handleRegimeChange('entryMaxRetries', v)} type="number" />
         <DurationInput label="Order Stale Floor" hint="Min entry timeout; actual scales with offset²/ATR², capped at Max Interval" value={fv('orderStaleMs')} onChange={(v) => handleRegimeChange('orderStaleMs', v)} />
-        <DurationInput label="Cancel Rate Limit" hint="Min wait between cancel API calls" value={fv('cancelRateLimitMs')} onChange={(v) => handleRegimeChange('cancelRateLimitMs', v)} />
         <FormInput label="Max Open Orders" hint="Max simultaneous entry orders allowed" value={fv('maxOpenOrders')} onChange={(v) => handleRegimeChange('maxOpenOrders', v)} type="number" />
         <FormInput label="TP Update Threshold %" hint="Min price change before updating TP order" value={fv('tpUpdateThresholdPct')} onChange={(v) => handleRegimeChange('tpUpdateThresholdPct', v)} type="number" />
         <DurationInput label="Reconcile Interval" hint="How often to sync local state with exchange" value={fv('reconcileIntervalMs')} onChange={(v) => handleRegimeChange('reconcileIntervalMs', v)} />

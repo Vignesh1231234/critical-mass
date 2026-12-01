@@ -22,11 +22,12 @@ describe('buildSavePayload (#1395)', () => {
     assert.deepEqual(buildSavePayload(draft, baseline), { dryRun: false, regime: { baseSizeUsdc: 0, ladder: [1, 3] } })
   })
 
-  it('sends keys new to the draft and never sends depth controls', () => {
+  it('sends keys new to the draft and omits inactive depth and cancel settings', () => {
     const draft = structuredClone(baseline)
     draft.regime.tpMult = 2
     draft.regime.minDepthUsdc = 99
     draft.regime.depthPauseMs = 5
+    draft.regime.cancelRateLimitMs = 500
     assert.deepEqual(buildSavePayload(draft, baseline), { regime: { tpMult: 2 } })
   })
 })
