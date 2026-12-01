@@ -395,11 +395,14 @@ describe('checkRestorePreconditions mirrors the applier refusals without extract
     fs.writeFileSync(path.join(backups, 'backup-corrupt.zip'), 'not a zip at all');
     assert.equal((await checkRestorePreconditions('backup-corrupt.zip', { paths: install.paths })).code, 'archive-corrupt');
 
-    const staging = path.join(root, 'manifest');
-    fs.mkdirSync(staging);
-    fs.writeFileSync(path.join(staging, MANIFEST_FILENAME), '{not json');
-    assert.equal(spawnSync('zip', ['-q', path.join(backups, 'backup-badmanifest.zip'), MANIFEST_FILENAME], { cwd: staging }).status, 0);
-    assert.equal((await checkRestorePreconditions('backup-badmanifest.zip', { paths: install.paths })).code, 'manifest-malformed');
+    const filename = 'backup-badmanifest.zip';
+    archiveWithMembers(path.join(backups, filename), [
+      { name: MANIFEST_FILENAME, content: '{not json' },
+      { name: 'coinbase/ETH-USDC/fill-ledger.json', content: '{}' },
+    ]);
+    const options = { paths: install.paths };
+    assert.equal((await checkRestorePreconditions(filename, options)).code, 'manifest-malformed');
+    assert.equal(restoreBackup(filename, options).code, 'manifest-malformed');
 
     assert.equal((await checkRestorePreconditions('backup-corrupt.zip', { paths: install.paths, legacyBaseConfig: /** @type {any} */ ('x') })).code, 'legacy-base-invalid');
     assert.equal((await checkRestorePreconditions('backup-missing.zip', { paths: install.paths })).error, 'Backup not found');

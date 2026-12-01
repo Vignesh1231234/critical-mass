@@ -18,7 +18,7 @@
   "src/adapters/cryptocom/api.js": 32,
   "src/adapters/gemini/api.js": 32,
   "src/backtest-engine.js": 7,
-  "src/backup-restore.js": 18,
+  "src/backup-restore.js": 7,
   "src/backup-service.js": 2,
   "src/buy-fill-correction.js": 4,
   "src/closed-trades.js": 16,

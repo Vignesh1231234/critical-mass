@@ -1,0 +1,1 @@
+- Share backup accounting validation and simplify restore staging while preserving restore checks and rollback behavior.
