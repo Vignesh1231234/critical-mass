@@ -199,9 +199,9 @@ describe('validateConfigUpdate', () => {
 
 describe('sanitizeRegimeConfig', () => {
   it('keeps canonical regime fields and reports stale keys', () => {
-    const result = sanitizeRegimeConfig({ enabled: true, baseSizeUsdc: 25, obsoleteField: 1 });
+    const result = sanitizeRegimeConfig({ enabled: true, baseSizeUsdc: 25, cancelRateLimitMs: 500, obsoleteField: 1 });
     assert.deepStrictEqual(result.value, { enabled: true, baseSizeUsdc: 25 });
-    assert.deepStrictEqual(result.droppedKeys, ['obsoleteField']);
+    assert.deepStrictEqual(result.droppedKeys, ['cancelRateLimitMs', 'obsoleteField']);
   });
 
   it('returns an empty sanitized object for non-object input', () => {
@@ -249,8 +249,8 @@ describe('regime unknown-to-validated boundary (#495)', () => {
     }]) {
       assert.deepEqual(validateAndSanitizeRegimeConfig(value).value, value);
     }
-    assert.deepEqual(validateAndSanitizeRegimeConfig({ maxDrawdownPercent: 20, obsolete: {} }),
-      { valid: true, errors: [], value: { maxDrawdownPercent: 20 }, droppedKeys: ['obsolete'] });
+    assert.deepEqual(validateAndSanitizeRegimeConfig({ maxDrawdownPercent: 20, cancelRateLimitMs: -1, obsolete: {} }),
+      { valid: true, errors: [], value: { maxDrawdownPercent: 20 }, droppedKeys: ['cancelRateLimitMs', 'obsolete'] });
   });
 
   it('accepts the example regime and all built-in preset values merged with defaults', () => {
@@ -290,7 +290,6 @@ describe('regime unknown-to-validated boundary (#495)', () => {
     ['reconcileIntervalMs', 5_000, timerMax, true],
     ['fillDriftSweepMs', 60_000, timerMax, true],
     ['longTermUpdateIntervalMs', 60_000, timerMax, true],
-    ['cancelRateLimitMs', 0, timerMax, true],
     ...['staleDataMs', 'staleOrdersMs', 'maxLatencyMs', 'safeRecoveryMs', 'wsConnectGraceMs',
       'spreadPauseMs', 'depthPauseMs', 'flashCooldownMs'].map(field => [field, 1, timerMax, true]),
     ['maxOpenOrders', 1, 1000, true],

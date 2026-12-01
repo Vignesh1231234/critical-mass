@@ -12,9 +12,9 @@ export const buildSavePayload = (draft, baseline) => {
   const { regime, ...fund } = draft
   const payload = changedFields(fund, baseline)
   if (regime) {
-    // Depth protection has no production market-data input yet. Keep legacy
-    // values in the draft/readback, but never send them as active UI edits.
-    const { minDepthUsdc, depthPauseMs, ...editableRegime } = changedFields(regime, baseline?.regime)
+    // Keep legacy values in readback and omit them from active edits. Depth
+    // protection lacks production market data, and cancel throttling was removed.
+    const { minDepthUsdc, depthPauseMs, cancelRateLimitMs, ...editableRegime } = changedFields(regime, baseline?.regime)
     if (Object.keys(editableRegime).length) payload.regime = editableRegime
   }
   return payload

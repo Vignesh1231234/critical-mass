@@ -804,6 +804,22 @@ describe('backup config portability — newer-build archives (#567)', () => {
     assert.equal(snapshot.fieldRevision, CONFIG_SNAPSHOT_FIELD_REVISION);
   });
 
+  it('restores a v1 archive containing the retired cancel rate limit', async () => {
+    const source = makeInstall('source', SOURCE_BASE);
+    const created = await createBackup({ paths: source.paths });
+    remanifest(source, created.filename, (config) => {
+      config.exchanges.coinbase.pairs['ETH-USDC'].regime.cancelRateLimitMs = 1000;
+    });
+
+    const dest = makeInstall('dest', DEST_BASE);
+    transferArchive(source, dest, created.filename);
+    const result = restoreBackup(created.filename, { paths: dest.paths, acceptFundRemoval: true });
+
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.configRestored, true);
+    assert.deepEqual(fundIdentities(dest), ['coinbase/ETH-USDC']);
+  });
+
   it('restores a higher-revision archive, dropping and reporting the fields it does not know', async () => {
     const source = makeInstall('source', SOURCE_BASE);
     const created = await createBackup({ paths: source.paths });

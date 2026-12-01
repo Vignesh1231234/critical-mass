@@ -667,7 +667,6 @@
  * @property {number} entryOffsetUpBps - Offset when momentum is UP, smaller to get fills before price rises (default: 5)
  * @property {number} entryOffsetDownBps - Offset when momentum is DOWN, larger to catch falling price (default: 15)
  * @property {number} entryMaxRetries - Max retries for post-only rejections in fast markets (default: 3)
- * @property {number} cancelRateLimitMs - Min time between cancels (default: 1000)
  * @property {number} orderStaleMs - Floor for the ATR-adaptive stale entry timeout: actual per-order timeout scales with (offsetBps/ATRbps)², clamped to [orderStaleMs, maxIntervalMs] (default: 30000)
  *
  * System Health Parameters

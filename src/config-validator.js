@@ -67,7 +67,6 @@ const REGIME_FIELD_RULES = {
   maxDrawdownPercent: { type: 'number', min: 0, max: 100, exclusiveMin: true },
   drawdownResetHours: { type: 'number', min: 0, max: 720 },
   entryMaxRetries: { type: 'number', min: 0, max: 20, integer: true },
-  cancelRateLimitMs: { type: 'number', min: 0, max: MAX_TIMER_DELAY_MS, integer: true },
   staleDataMs: POSITIVE_TIMER_RULE,
   staleOrdersMs: POSITIVE_TIMER_RULE,
   maxRestErrors: { type: 'number', min: 1, max: 100, integer: true },
