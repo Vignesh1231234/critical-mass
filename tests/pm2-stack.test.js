@@ -30,26 +30,8 @@ function fakeTools(scenario, initial) {
     const args = rawArgs.filter(arg => arg !== '--silent');
     calls.push([command, ...args]);
     assert.equal(command, 'pm2', `unexpected command ${command}`);
-    for (const app of state.filter(app => app.name === 'pm2-logrotate')) {
-      app.pm2_env.version ||= scenario === 'rotation-v3' ? '3.0.0' : '3.0.1';
-      if (scenario === 'rotation-configured' || scenario === 'rotation-drift') {
-        app.pm2_env.env ||= { max_size: '20M', retain: scenario === 'rotation-drift' ? 9 : 5, compress: true, rotateInterval: '0 0 * * *' };
-      }
-      if (scenario.startsWith('rotation-stopped') && !app.restarted) { app.pid = 0; app.pm2_env.status = 'stopped'; }
-    }
     if (args[0] === 'jlist') return exit(0, scenario === 'bad-inventory' ? 'secret-fixture-value\n' : `${JSON.stringify(state)}\n`);
-    if (scenario === 'rotation-offline' && args[0] === 'install') return exit(2);
     if (scenario === 'stop-failure' && args[0] === 'stop') return exit(2);
-    if (args[0] === 'install') {
-      state = state.filter(app => app.name !== 'pm2-logrotate');
-      const pm_id = Math.max(-1, ...state.map(app => app.pm_id)) + 1;
-      state.push({ name: 'pm2-logrotate', pm_id, pid: pm_id + 100, pm2_env: { status: 'online', version: '3.0.1' } });
-    }
-    if (args[0] === 'restart') {
-      if (scenario === 'rotation-stopped-restart-failure') return exit(2);
-      const app = state.find(app => app.name === args[1]);
-      app.pid = app.pm_id + 100; app.pm2_env.status = 'online'; app.restarted = true;
-    }
     if (args[0] === 'stop') {
       for (const app of state.filter(app => args.slice(1).includes(String(app.pm_id)))) {
         if (scenario === 'gateway-still-running' && app.name === 'critical-mass') continue;
@@ -70,10 +52,9 @@ function fakeTools(scenario, initial) {
 }
 
 /** Drive main() in-process against the fake tools, reporting what the CLI would: exit status and stderr. */
-async function run(t, action = 'start', scenario = '', initial = names) {
+async function run(action = 'start', scenario = '', initial = names) {
   const tools = fakeTools(scenario, initial);
   let stderr = '';
-  t.mock.method(console, 'warn', (...args) => { stderr += `${args.join(' ')}\n`; });
   let status = 0;
   const checked = [];
   const probe = async (port) => {
@@ -109,26 +90,11 @@ async function runReal(t, command = 'start', scenario = '', initial = names) {
     const log = 'calls.jsonl';
     fs.appendFileSync(log, JSON.stringify(['pm2', ...args]) + '\\n');
     let state = JSON.parse(fs.readFileSync('state.json'));
-    for (const app of state.filter(app => app.name === 'pm2-logrotate')) {
-      app.pm2_env.version ||= scenario === 'rotation-v3' ? '3.0.0' : '2.7.0';
-      if (scenario.startsWith('rotation-stopped') && !app.restarted) { app.pid = 0; app.pm2_env.status = 'stopped'; }
-    }
     if (args[0] === 'jlist') {
       if (scenario === 'bad-inventory') { console.log('secret-fixture-value'); process.exit(0); }
       console.log(JSON.stringify(state)); process.exit(0);
     }
-    if (scenario === 'rotation-offline' && args[0] === 'install') { console.error('secret-fixture-value'); process.exit(2); }
     if (scenario === 'stop-failure' && args[0] === 'stop') process.exit(2);
-    if (args[0] === 'install') {
-      state = state.filter(app => app.name !== 'pm2-logrotate');
-      const pm_id = Math.max(-1, ...state.map(app => app.pm_id)) + 1;
-      state.push({ name:'pm2-logrotate',pm_id,pid:pm_id+100,pm2_env:{status:'online',version:'3.0.1'} });
-    }
-    if (args[0] === 'restart') {
-      if (scenario === 'rotation-stopped-restart-failure') process.exit(2);
-      const app = state.find(app => app.name === args[1]);
-      app.pid=app.pm_id+100; app.pm2_env.status='online'; app.restarted=true;
-    }
     if (args[0] === 'stop') {
       for (const app of state.filter(app => args.slice(1).includes(String(app.pm_id)))) {
         if (scenario === 'gateway-still-running' && app.name === 'critical-mass') continue;
@@ -179,8 +145,8 @@ async function runReal(t, command = 'start', scenario = '', initial = names) {
   return { ...result, calls, state: JSON.parse(fs.readFileSync(path.join(root, 'state.json'))) };
 }
 
-test('npm start confirms gateway stop before engines, recreates in dependency order, and saves only this stack', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const result = await run(t);
+test('npm start confirms gateway stop before engines, recreates in dependency order, and saves only this stack', { timeout: TEST_TIMEOUT_MS }, async () => {
+  const result = await run();
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.calls.filter(call => call[0] === 'pm2' && call[1] !== 'jlist'), [
     ['pm2', 'stop', '0'],
@@ -188,8 +154,6 @@ test('npm start confirms gateway stop before engines, recreates in dependency or
     ['pm2', 'delete', '0', '1', '2', '3', '4'],
     ['pm2', 'start', 'ecosystem.config.cjs', '--only', names.slice(1, 4).join(',')],
     ['pm2', 'start', 'ecosystem.config.cjs', '--only', names[0]],
-    ['pm2', 'install', 'pm2-logrotate@3.0.1'],
-    ...[['max_size', '20M'], ['retain', '5'], ['compress', 'true'], ['rotateInterval', '0 0 * * *']].map(([key, value]) => ['pm2', 'set', `pm2-logrotate:${key}`, value]),
     ['pm2', 'save'],
   ]);
   assert.equal(result.state.find(app => app.name === 'unrelated-app').pid, 105);
@@ -197,9 +161,9 @@ test('npm start confirms gateway stop before engines, recreates in dependency or
   assert.ok(result.state.every(app => app.name !== 'critical-mass-ui'));
 });
 
-test('fresh and partial native installations start without treating absent processes as a stop failure', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('fresh and partial native installations start without treating absent processes as a stop failure', { timeout: TEST_TIMEOUT_MS }, async () => {
   for (const initial of [[], ['critical-mass-gemini']]) {
-    const result = await run(t, 'start', '', initial);
+    const result = await run('start', '', initial);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.state.filter(app => names.includes(app.name)).length, 4);
   }
@@ -218,28 +182,28 @@ test('each distinct advertised PM2 action uses ordered stop; stop preserves regi
   }
 });
 
-test('npm scripts map to the stack script actions and the in-process runner sees the same ordered stop', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('npm scripts map to the stack script actions and the in-process runner sees the same ordered stop', { timeout: TEST_TIMEOUT_MS }, async () => {
   for (const command of ['start', 'pm2:start', 'pm2:restart']) assert.equal(commands[command], 'node scripts/pm2-stack.js start');
   assert.equal(commands['pm2:stop'], 'node scripts/pm2-stack.js stop');
   for (const action of ['start', 'stop']) {
-    const mutations = (await run(t, action)).calls.filter(call => call[0] === 'pm2' && call[1] !== 'jlist');
+    const mutations = (await run(action)).calls.filter(call => call[0] === 'pm2' && call[1] !== 'jlist');
     assert.deepEqual(mutations.slice(0, 2), [['pm2', 'stop', '0'], ['pm2', 'stop', '1', '2', '3', '4']]);
     if (action === 'stop') assert.equal(mutations.length, 2);
   }
 });
 
-test('failed or unconfirmed gateway stop leaves engines running and never deletes or starts', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('failed or unconfirmed gateway stop leaves engines running and never deletes or starts', { timeout: TEST_TIMEOUT_MS }, async () => {
   for (const scenario of ['stop-failure', 'gateway-still-running']) {
-    const result = await run(t, 'start', scenario);
+    const result = await run('start', scenario);
     assert.equal(result.status, 1, result.stderr);
     assert.deepEqual(result.calls.filter(call => call[0] === 'pm2' && call[1] !== 'jlist'), [['pm2', 'stop', '0']]);
     assert.ok(result.state.filter(app => names.slice(1, 4).includes(app.name)).every(app => app.pid > 0));
   }
 });
 
-test('unreadable inventory and invalid port configuration fail before any process mutation', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('unreadable inventory and invalid port configuration fail before any process mutation', { timeout: TEST_TIMEOUT_MS }, async () => {
   for (const scenario of ['bad-inventory', 'invalid-port']) {
-    const result = await run(t, 'start', scenario);
+    const result = await run('start', scenario);
     assert.equal(result.status, 1, result.stderr);
     assert.equal(result.calls.some(call => call[0] === 'pm2' && call[1] !== 'jlist'), false);
     assert.equal(result.stderr.includes('secret-fixture-value'), false);
@@ -253,9 +217,9 @@ test('unreadable inventory leaks no inventory output through a real process', { 
   assert.equal((result.stdout + result.stderr).includes('secret-fixture-value'), false);
 });
 
-test('occupied ports or failed starts cannot save a broken process list', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('occupied ports or failed starts cannot save a broken process list', { timeout: TEST_TIMEOUT_MS }, async () => {
   for (const scenario of ['occupied-port', 'engine-start-failure', 'errored-start']) {
-    const result = await run(t, 'start', scenario);
+    const result = await run('start', scenario);
     assert.equal(result.status, 1, result.stderr);
     assert.equal(result.calls.some(call => call[1] === 'save'), false);
     if (scenario === 'occupied-port') assert.equal(result.calls.some(call => call[1] === 'start'), false);
@@ -263,42 +227,13 @@ test('occupied ports or failed starts cannot save a broken process list', { time
   }
 });
 
-test('log rotation skips an installed module and reasserts bounded settings', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const result = await run(t, 'start', '', [...names, 'pm2-logrotate']);
+test('native start leaves a legacy PM2 log rotation module untouched', async () => {
+  const result = await run('start', '', [...names, 'pm2-logrotate']);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.calls.some(call => call[1] === 'install'), false);
-  assert.equal(result.calls.filter(call => call[1] === 'set').length, 4);
-  assert.equal(result.state.find(app => app.name === 'pm2-logrotate').pid, 105);
-});
-
-test('offline rotation installation warns without failing', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const result = await run(t, 'start', 'rotation-offline');
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /log rotation could not be configured/);
-  assert.equal(result.calls.some(call => call[1] === 'save'), true);
-});
-
-test('offline rotation installation leaks no captured output through a real process', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const result = await runReal(t, 'start', 'rotation-offline');
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /log rotation could not be configured/);
-  assert.equal((result.stdout + result.stderr).includes('secret-fixture-value'), false);
-  assert.equal(result.calls.some(call => call[1] === 'save'), true);
-});
-
-test('log rotation repairs stopped modules and migrates the broken compression release', { timeout: TEST_TIMEOUT_MS }, async t => {
-  for (const scenario of ['rotation-stopped', 'rotation-v3', 'rotation-stopped-restart-failure']) {
-    const result = await run(t, 'start', scenario, [...names, 'pm2-logrotate']);
-    assert.equal(result.status, 0, result.stderr);
-    if (scenario === 'rotation-v3') {
-      assert.equal(result.calls.some(call => call[1] === 'install'), true);
-      assert.equal(result.state.find(app => app.name === 'pm2-logrotate').pm2_env.version, '3.0.1');
-    } else {
-      assert.equal(result.calls.some(call => call[1] === 'restart' && call[2] === 'pm2-logrotate'), true);
-      if (scenario.endsWith('failure')) assert.match(result.stderr, /log rotation could not be configured/);
-      else assert.equal(result.state.find(app => app.name === 'pm2-logrotate').pm2_env.status, 'online');
-    }
-  }
+  assert.equal(result.calls.some(call => ['install', 'set', 'restart'].includes(call[1])), false);
+  assert.deepEqual(result.state.find(app => app.name === 'pm2-logrotate'), {
+    name: 'pm2-logrotate', pm_id: 5, pid: 105, pm2_env: { status: 'online' },
+  });
 });
 
 test('the Node port probe detects a live listener and releases an available port', async () => {
@@ -311,14 +246,4 @@ test('the Node port probe detects a live listener and releases an available port
     await new Promise(resolve => listener.close(resolve));
   }
   await checkPort(0);
-});
-
-test('an online log rotation module only receives settings that changed', async t => {
-  for (const scenario of ['rotation-configured', 'rotation-drift']) {
-    const result = await run(t, 'start', scenario, [...names, 'pm2-logrotate']);
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.calls.filter(call => ['set', 'restart', 'install'].includes(call[1])),
-      scenario === 'rotation-drift' ? [['pm2', 'set', 'pm2-logrotate:retain', '5']] : []);
-    assert.equal(result.calls.filter(call => call[1] === 'jlist').length, scenario === 'rotation-drift' ? 7 : 6);
-  }
 });

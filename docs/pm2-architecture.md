@@ -287,24 +287,26 @@ when an exchange or transport hangs.
 
 ## Process log rotation
 
-Native `npm run pm2:start` ensures `pm2-logrotate` (3.0.1 on first install)
-only after the application processes are online. Version 3.0.1 fixes compression
-with PMX boolean configuration casting, concurrent rotations and archive retention.
-Existing modules are reused except the broken 3.0.0 release, which is replaced
-with 3.0.1. Stopped or errored modules are restarted and checked online.
-Every start reapplies `max_size=20M`, `retain=5`, `compress=true` and
-`rotateInterval="0 0 * * *"` (daily, local timezone). Installation/configuration
-failure warns without failing startup; retry startup when network access is
-available. Rotation is a PM2-wide module and also covers other managed apps.
+The gateway checks the ecosystem's eight PM2 stdout and stderr logs every
+30 seconds on native, Docker and Umbrel deployments. It also checks
+`$PM2_HOME/pm2.log` when that environment variable is set. Docker sets
+`PM2_HOME=/opt/pm2-home` and gives UID 1000 write access. Keep this image-owned
+home outside the persistent `data/` and `logs/` mounts.
 
-Docker and Umbrel images lock the module with PM2 under `/opt/pm2` and register
-it and its settings in `/opt/pm2-home`, owned by UID 1000 and selected by
-`PM2_HOME`. `pm2-runtime` starts the module from this home alongside the stack. Startup requires no module download.
-Keep this image-owned home outside the persistent `data/` and `logs/` mounts.
-PM2 rotates the files in the mounted logs directory, keeping five compressed
-archives per log. The default size check runs every 30 seconds, so a burst can
-exceed 20 MiB before the next check; retention is a per-file bound, not a hard
-filesystem quota. Ordered gateway/engine shutdown is unchanged.
+Each non-empty file rotates at 20 MiB or on the first check after local
+midnight. The gateway publishes a timestamped gzip archive beside the log
+before truncating the live file in place, and keeps five archives per file.
+If the writer changes the file during compression, rotation retries on a
+later check. Copy-truncate still has a small race between the final check and
+truncation. Log bursts can exceed 20 MiB between checks. Missing logs warn
+once per absence, and other I/O errors warn without interrupting the gateway. Checking
+starts after listener bind and stops at the start of gateway shutdown.
+
+Native upgrades no longer install or configure PM2 modules. If this installation
+previously installed `pm2-logrotate`, retire it before starting the upgraded
+gateway so two rotators do not touch the same files. On a dedicated PM2 daemon,
+run `pm2 uninstall pm2-logrotate` with the same PM2 user and home. For a shared
+daemon, coordinate other apps' log rotation before removing the global module.
 
 Fund `Hour:` diagnostics share the persisted hourly event gate. Repeated
 negative-PnL placement skips log once per body at the same TP price; changing

@@ -2,7 +2,7 @@
 /**
  * The gateway owns every HTTP listener before it starts anything with side
  * effects: engine IPC connections, the UpDown/Sentinel writers, the notifier,
- * the backup and DCA schedulers and the immediate DCA check. A second gateway
+ * the log rotator, the backup and DCA schedulers and the immediate DCA check. A second gateway
  * on the same port (`node server.js` or `npm run dev` beside the PM2 process)
  * must therefore exit on EADDRINUSE without having touched state, placed a buy
  * or sent a notification — the gateway-side counterpart of the engines'
@@ -60,6 +60,7 @@ const runStartBlock = ({ stopping = false, host, allowRemote = true } = {}) => {
     cryptocomCandles: { start: recorder('cryptocomCandles.start') },
     upDipPaper: { start: recorder('upDipPaper.start') },
     upDipShadow: { start: recorder('upDipShadow.start') },
+    logRotator: { start: recorder('logRotator.start') },
     rescheduleBackupTimer: recorder('rescheduleBackupTimer'),
     getGlobalConfig: () => ({ schedulerInterval: 30000 }),
     checkAndRunIntervalTrade: recorder('checkAndRunIntervalTrade'),
@@ -85,7 +86,7 @@ describe('gateway startup order', () => {
     assert.deepEqual(exits, []);
     assert.equal(started[0], 'notifier.start', 'the notifier subscribes before any producer can emit');
     for (const name of ['ipc.connect:coinbase', 'ipc.connect:gemini', 'candleCache.seedAll', 'updown.start', 'sentinel.start', 'arbitrage.start', 'btcFeed.start', 'upDipCandles.start', 'cryptocomCandles.start',
-      'upDipPaper.start', 'upDipShadow.start', 'rescheduleBackupTimer', 'interval:30000', 'checkAndRunIntervalTrade']) {
+      'upDipPaper.start', 'upDipShadow.start', 'logRotator.start', 'rescheduleBackupTimer', 'interval:30000', 'checkAndRunIntervalTrade']) {
       assert.ok(started.includes(name), `${name} starts after the bind`);
     }
     assert.ok(started.indexOf('upDipCandles.start') < started.indexOf('upDipPaper.start'));
