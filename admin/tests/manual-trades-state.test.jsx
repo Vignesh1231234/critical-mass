@@ -32,3 +32,28 @@ it('reports a rejected dismissal and keeps the order listed', async () => {
   expect(await screen.findByText(/Could not dismiss order sell-ord\.\.\.: Engine not running/)).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Dismiss' })).toBeTruthy()
 })
+
+it('allows keyboard activation of a match selection and enables pair import', async () => {
+  const buyOrder = { ...order, orderId: 'buy-order-1234567890', side: 'buy' }
+  vi.stubGlobal('fetch', vi.fn(async url => {
+    if (url.includes('/manual-trades')) return ok({ success: true, trades: [] })
+    return ok({ success: true, unaccountedOrders: [buyOrder, order] })
+  }))
+  render(<ManualTrades exchange="coinbase" pair="BTC-USDC" />)
+  fireEvent.click(screen.getByRole('button', { name: /Manual Trades/ }))
+  fireEvent.change(screen.getByLabelText('Start Date for Unaccounted Fills'), { target: { value: '2026-09-01' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Fetch' }))
+  fireEvent.click(await screen.findAllByRole('button', { name: 'Import' }).then(buttons => buttons[0]))
+  fireEvent.click(screen.getByRole('button', { name: /Pair with Match/ }))
+
+  const importPair = screen.getByRole('button', { name: 'Select a match' })
+  expect(importPair.disabled).toBe(true)
+  const selectMatch = screen.getByRole('button', { name: 'Select order sell-order-1234567890' })
+  selectMatch.focus()
+  // Native buttons dispatch click when activated by Enter or Space; detail: 0
+  // models that keyboard-generated activation in this jsdom test.
+  fireEvent.click(selectMatch, { detail: 0 })
+
+  expect(selectMatch.getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('button', { name: 'Import Pair' }).disabled).toBe(false)
+})
