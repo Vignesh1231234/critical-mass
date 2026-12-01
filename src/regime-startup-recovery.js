@@ -1146,8 +1146,8 @@ const createStartupRecovery = ({
   };
 
   /** Whether the listing shows an open sell carrying this fund's tag that the fund does not track. */
-  const hasOwnUntrackedSell = (orders) => {
-    const tracked = trackedSellIds();
+  const hasOwnUntrackedSell = (orders, alsoTracked = new Set()) => {
+    const tracked = new Set([...trackedSellIds(), ...alsoTracked]);
     return orders.some(o => String(o?.side || '').toUpperCase() === 'SELL' && !tracked.has(o.orderId)
       && o.size > 0 && isEngineClientOrderId(o.clientOrderId, exchange, pair));
   };
@@ -1160,24 +1160,25 @@ const createStartupRecovery = ({
    * sentinel, holding the bodies that were without a TP when the pass began.
    * A pass that succeeds removes the sentinel. Never throws.
    * @param {import('./types').OpenOrder[] & {incomplete?: boolean}} openOrders
+   * @param {Set<string>} [trackedBeforeListing] - Sell ids the fund tracked when the listing was requested
    * @returns {Promise<boolean>}
    */
-  const runRectificationPass = async (openOrders) => {
+  const runRectificationPass = async (openOrders, trackedBeforeListing = new Set()) => {
     const withoutTp = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0).map(b => b.id);
     if (openOrders.incomplete) {
       // Deviation (conservative): a visible own orphan in a truncated listing
       // is unclassified; without the sentinel, the missing-TP pass would place
       // a second sell for the body it may belong to.
-      if (hasOwnUntrackedSell(openOrders)) orphanGate.addUnknown('open-order listing incomplete', withoutTp);
+      if (hasOwnUntrackedSell(openOrders, trackedBeforeListing)) orphanGate.addUnknown('open-order listing incomplete', withoutTp);
       logger.warn(
         `⚠️ [${exchange}] Open-order listing for ${productId} is incomplete — orphaned-order rectification skipped (nothing adopted or cancelled); the reconcile tick re-runs it`,
         { listed: openOrders.length, heldBodyIds: orphanGate.entries().filter(e => orphanGate.isUnknown(e.orderId)).flatMap(e => e.matchedBodyIds) }
       );
       return false;
     }
-    const ownOrphan = hasOwnUntrackedSell(openOrders);
+    const ownOrphan = hasOwnUntrackedSell(openOrders, trackedBeforeListing);
     try {
-      await planAndRectifyUntrackedSells(openOrders);
+      await planAndRectifyUntrackedSells(openOrders, trackedBeforeListing);
       orphanGate.removeUnknown('a rectification pass re-planned every orphan');
       return true;
     } catch (err) {
@@ -1231,11 +1232,20 @@ const createStartupRecovery = ({
       return;
     }
     const { failures } = rectifyRetry;
+    // A TP the fund tracks now can fill (or be cancelled for a re-place)
+    // while the listing and the pass are awaited, and leave tracking with its
+    // order still in the listing. It is the fund's own, never an orphan.
+    const trackedBeforeListing = trackedSellIds();
+    const gateBefore = JSON.stringify(orphanGate.entries());
     const openOrders = await getAdapter().getOpenOrders(productId).catch((err) => {
       logger.warn(`⚠️ [${exchange}] Orphaned-order rectification re-run could not list open orders: ${err.message}`, { error: err.message });
       return null;
     });
-    if (Array.isArray(openOrders) && await runRectificationPass(openOrders)) {
+    const done = Array.isArray(openOrders) && await runRectificationPass(openOrders, trackedBeforeListing);
+    // An adoption saves itself; a gate-only change (entry added or removed,
+    // maxExecuted raised) must reach disk too.
+    if (JSON.stringify(orphanGate.entries()) !== gateBefore) saveLiveState();
+    if (done) {
       rectifyRetry = null;
       logger.info(`🚦 [${exchange}] Orphaned-order rectification re-run on ${productId} completed`);
       return;
@@ -1258,7 +1268,7 @@ const createStartupRecovery = ({
     }
   };
 
-  const planAndRectifyUntrackedSells = async (exchangeOpenOrders) => {
+  const planAndRectifyUntrackedSells = async (exchangeOpenOrders, trackedBeforeListing = new Set()) => {
     // Orders a persisted placement intent may still own belong to the
     // placement reconciler (it knows the intended body). An unreadable intent
     // file could hide any of them, so then every tagged order waits.
@@ -1293,7 +1303,7 @@ const createStartupRecovery = ({
     });
     const plan = planUntrackedSellRectification({
       orders,
-      trackedOrderIds: trackedSellIds(),
+      trackedOrderIds: new Set([...trackedSellIds(), ...trackedBeforeListing]),
       bodies: positionState.celestialBodies || [],
       exchange,
       pair,

@@ -394,4 +394,57 @@ describe('orphan rectification never fails the fund\'s start, and heals itself (
     await ticks(api, RECTIFY_RETRY_BASE_TICKS);
     assert.equal(positionState.orphanGate, undefined);
   });
+
+  it('round 6 (M1): a TP the fund tracked when the re-run listed open orders is never treated as an orphan, even if it fills before planning', async () => {
+    const warnings = [];
+    let sizingBroken = true;
+    let armed = false;
+    const cancels = [];
+    const tag = createEngineClientOrderId('coinbase', TEST_PAIR);
+    const ownTp = { orderId: 'tp-f', side: 'SELL', status: 'OPEN', size: 0.01, originalSize: 0.01, price: 101, filledSize: 0, clientOrderId: tag };
+    const { api, positionState } = make({
+      logger: { ...noopLogger, warn: (m) => warnings.push(m) },
+      sizeBodyTpAt: (body) => { if (sizingBroken) throw new Error('sizing exploded'); return { sellQty: body.assetQty, holdbackQty: 0, fullQtyFallback: false }; },
+      loadLiveState: () => { positionState.celestialBodies = [bodyE(), bodyF()]; return true; },
+    }, { adapter: {
+      getOpenOrders: async () => {
+        const listing = [ownOrphan(), ownTp];
+        // Body F's TP fills and is booked between the listing and planning.
+        if (armed) positionState.celestialBodies = positionState.celestialBodies.filter(b => b.id !== 'body-ffffffff');
+        return listing;
+      },
+      cancelOrder: async (orderId) => { cancels.push(orderId); return { success: true }; },
+      getOrder: async (orderId) => (orderId === 'tp-f' ? { status: 'FILLED', filledSize: 0.01 } : { status: cancels.includes(orderId) ? 'CANCELLED' : 'OPEN', filledSize: 0 }),
+    } });
+    await api.restoreAll();
+    assert.ok(positionState.orphanGate, 'the startup pass failed and left the sentinel');
+    sizingBroken = false;
+    armed = true;
+    warnings.length = 0;
+    await ticks(api, RECTIFY_RETRY_BASE_TICKS);
+    assert.ok(!cancels.includes('tp-f'), 'the booked TP was not cancelled as an orphan');
+    assert.ok(!warnings.some(w => w.includes('tp-f')), warnings.join('\n'));
+    assert.ok(!(positionState.orphanGate?.orders || {})['tp-f'], 'and not gated');
+    assert.ok(cancels.includes('orphan-throw-1'), 'the real orphan is still handled');
+  });
+
+  it('round 6 (M4): a re-run that changes only the gate saves live state', async () => {
+    // Startup sees an incomplete listing showing an own orphan: the sentinel
+    // is added and a re-run is owed. The re-run's listing no longer shows a
+    // tagged sell, so its pass adopts nothing and only removes the sentinel.
+    let complete = false;
+    const { api, calls, positionState } = make({
+      loadLiveState: () => { positionState.celestialBodies = [bodyE()]; return true; },
+    }, { adapter: {
+      getOpenOrders: async () => (complete ? [ownOrphan({ clientOrderId: 'manual-1' })] : truncated([ownOrphan()])),
+    } });
+    await api.restoreAll();
+    assert.ok(positionState.orphanGate, 'the sentinel holds the body');
+    complete = true;
+    const saves = () => calls.filter(c => c === 'saveLiveState').length;
+    const before = saves();
+    await ticks(api, RECTIFY_RETRY_BASE_TICKS);
+    assert.equal(positionState.orphanGate, undefined, 'the re-run removed the sentinel');
+    assert.equal(saves(), before + 1, 'and persisted it');
+  });
 });

@@ -655,7 +655,18 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   // Orphan gate (persisted in positionState.orphanGate; see src/orphan-gate.js):
   // no TP, TP replacement or merge for a body a gated orphan may be selling.
   const orphanGate = createOrphanGate({ positionState, logger, exchange, productId, baseCurrency });
-  const recheckOrphanGate = () => orphanGate.recheck({
+  const recheckOrphanGate = async () => {
+    const before = JSON.stringify(orphanGate.entries());
+    try {
+      await recheckOrphanGateOnce();
+    } finally {
+      // Entries released, or maxExecuted raised, must reach disk now, not at
+      // the next periodic save. saveLiveState is declared below; this only
+      // runs from a reconcile tick.
+      if (JSON.stringify(orphanGate.entries()) !== before) saveLiveState();
+    }
+  };
+  const recheckOrphanGateOnce = () => orphanGate.recheck({
     getOrder: (orderId) => adapter.getOrder(orderId),
     getOpenOrders: () => adapter.getOpenOrders(productId),
     // A still-live orphan's cancel is retried with the executor's confirmed

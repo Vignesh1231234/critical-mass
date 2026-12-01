@@ -755,6 +755,23 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.equal(gateOf(ctx.eng)[orphan.orderId].maxExecuted, 0.003, 'the high-water mark still says it sold');
   });
 
+  it('round 6 (M4): a reconcile tick that releases a gate entry persists the change', async () => {
+    const { loadFundRegimeState } = require('../src/regime-state-store');
+    const pair = nextPair();
+    const orphan = sell(pair, { size: 0.123, originalSize: 0.123 }); // sized for no body
+    let gone = false;
+    const { eng } = await startWith(pair, [], {
+      openOrders: () => (gone ? [] : [orphan]),
+      cancelOrder: async () => ({ success: false }),
+      getOrder: async () => ({ status: gone ? 'CANCELLED' : 'OPEN', filledSize: 0 }),
+    });
+    assert.ok(loadFundRegimeState('coinbase', pair).position.orphanGate, 'saved gated at startup');
+    gone = true;
+    await eng._test.reconcileTick();
+    assert.deepEqual(gateOf(eng), {});
+    assert.equal(loadFundRegimeState('coinbase', pair).position.orphanGate, undefined, 'the release reached disk');
+  });
+
   it('E: while the gate is closed, rebuildTP reports it instead of claiming success, and the hourly summary lists it', async (t) => {
     const { size, price } = await plannedTpFor(twin('probe-e'));
     const pair = nextPair();
