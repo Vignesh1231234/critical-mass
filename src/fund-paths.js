@@ -18,6 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const { DATA_DIR } = require('./paths');
 const configReader = require('./config-reader');
+const { reportReloadFailure } = require('./config-reload-warning');
 
 /**
  * Get data directory for an exchange (exchange-level files only).
@@ -57,7 +58,7 @@ const fundOverrideKey = (exchange, pair) => `${exchange}\u0000${pair}`;
 const resolveFundDataDir = (exchange, pair) => {
   let resolvedPair = pair;
   if (!resolvedPair) {
-    resolvedPair = configReader.getDefaultPair(exchange) || 'default';
+    resolvedPair = configReader.getDefaultPair(exchange, reportReloadFailure) || 'default';
   }
   // Resolve the exchange dir via module.exports so tests that patch
   // fundPaths.getExchangeDataDir continue to work. The parent dir gets mkdir'd as
@@ -151,7 +152,7 @@ const getFundDataDir = (exchange, pair) => {
   const exchangeDir = module.exports.getExchangeDataDir(exchange);
   let resolvedPair = pair;
   if (!resolvedPair) {
-    resolvedPair = configReader.getDefaultPair(exchange) || 'default';
+    resolvedPair = configReader.getDefaultPair(exchange, reportReloadFailure) || 'default';
   }
   const dir = fundDataDirOverrides.get(fundOverrideKey(exchange, resolvedPair))
     || module.exports.resolveFundPath(exchangeDir, resolvedPair);

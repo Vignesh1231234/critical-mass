@@ -20,7 +20,8 @@ const { jsonReadError } = require('./json-diagnostics');
 const { normalizeConfig: normalizeIntervalConfig } = require('./interval-utils');
 const pathsModule = require('./paths');
 const { reconcileBaseConfig, withConfigWriteLock, readConfigObject } = require('./config-base-drift');
-const { createContextLogger } = require('./logger');
+const { createContextLogger } = require('./console-logger');
+const { reportReloadFailure } = require('./config-reload-warning');
 const { getRetainedFundStateConflict } = require('./fund-state-conflict');
 const configReader = require('./config-reader');
 const { validateRegimeConfig } = require('./config-validator');
@@ -61,19 +62,6 @@ const {
 } = require('./config-schema');
 
 const configLogger = createContextLogger({ module: 'config-utils' });
-
-/**
- * @param {ReturnType<typeof jsonReadError>} diagnostic
- * @param {string} configFile
- */
-const reportReloadFailure = (diagnostic, configFile) => {
-  configLogger.warn(`⚠️ [config] reload failed (${diagnostic.message}) — STILL USING LAST-GOOD CONFIG; repair ${configFile}`, {
-    error: diagnostic.message,
-    code: diagnostic.code,
-    configFile,
-    usingLastGoodConfig: true,
-  });
-};
 
 const loadRawConfig = () => configReader.loadRawConfig({ onReloadFailed: reportReloadFailure });
 

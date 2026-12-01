@@ -112,8 +112,12 @@ describe('fund-paths getExchangeDataDir seam (issue #1973)', () => {
 
     fs.writeFileSync(configFile, '{');
     fs.utimesSync(configFile, new Date(), new Date(Date.now() + 2000));
+    const warn = t.mock.method(console, 'warn', () => {});
     assert.equal(fundPaths.getFundDataDir('coinbase'), expected);
+    assert.equal(getDefaultPair('coinbase'), 'ETH-USDC');
     assert.equal(fs.existsSync(expected), true);
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(warn.mock.calls[0].arguments[0], /reload failed.*user config/);
   });
 
   it('getExchangeKeysPath is the exchange keys file under the data root', () => {
