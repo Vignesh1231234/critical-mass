@@ -26,13 +26,9 @@ RUN npm install --global npm@12.2.2 \
 ENV PATH="/opt/pm2/node_modules/.bin:${PATH}"
 # PM2 otherwise calls version.pm2.io daily with TLS verification disabled
 ENV PM2_DISABLE_VERSION_CHECK=1
-# Register the locked rotation module in PM2's usual module layout.
-# pm2-runtime needs a writable PM2 home, but the package stays under /opt/pm2.
+# pm2-runtime needs a writable PM2 home.
 ENV PM2_HOME=/opt/pm2-home
-COPY --chown=1000:1000 docker/pm2/module_conf.json /opt/pm2-home/module_conf.json
-RUN mkdir -p "$PM2_HOME/modules/pm2-logrotate/node_modules" \
-    && ln -s /opt/pm2/node_modules/pm2-logrotate "$PM2_HOME/modules/pm2-logrotate/node_modules/pm2-logrotate" \
-    && chown -R 1000:1000 "$PM2_HOME"
+RUN mkdir -p "$PM2_HOME" && chown 1000:1000 "$PM2_HOME"
 
 # zip/unzip are used by src/backup-service.js for archive create/restore
 RUN apk add --no-cache zip unzip 'zlib>=1.4-r0'

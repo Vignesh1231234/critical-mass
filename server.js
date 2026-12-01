@@ -74,7 +74,8 @@ const { createOperatorAuth } = require('./src/operator-auth');
 const { isLoopbackHost, resolveListenHosts, createCorsMiddleware, createSecurityHeadersMiddleware, bindGatewayListeners, watchTailscaleListeners } = require('./src/gateway-listen');
 const { registerProcessGuards } = require('./src/process-guard');
 const { resolveIpcPort } = require('./src/ipc-port-defaults');
-const { PORTS } = require('./ecosystem.config.cjs');
+const { PORTS, apps: pm2Apps } = require('./ecosystem.config.cjs');
+const { createLogRotator, getPm2LogPaths } = require('./src/log-rotator');
 const { createGatewayShutdown, closeGatewayListeners } = require('./src/gateway-shutdown');
 
 // A backup restore that a crash interrupted leaves data/ as a mix of
@@ -152,10 +153,12 @@ const notifier = createNotifier({ onStatsChanged: () => io.emit('notifications:s
 // Callbacks resolve their owners only when shutdown is requested, after startup.
 let schedulerTimer = null;
 let tailscaleWatcher = null;
+const logRotator = createLogRotator({ files: getPm2LogPaths(pm2Apps), warn: message => log('WARN', message) });
 const gatewayShutdown = createGatewayShutdown({
   cancelSchedules: () => {
     clearInterval(schedulerTimer);
     schedulerTimer = null;
+    gatewayShutdown.track(logRotator.stop());
     backupScheduler.stop();
     tailscaleWatcher?.stop();
     candleCache.stop();
@@ -748,6 +751,8 @@ const startGatewayServices = () => {
   cryptocomCandles.start();
   upDipPaper.start();
   upDipShadow.start();
+
+  logRotator.start();
 
   // Start backup scheduler
   rescheduleBackupTimer();
