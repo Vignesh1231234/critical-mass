@@ -1,0 +1,1 @@
+- Improved text contrast on UpDown badges, charts, and actions. The selected price source now stays readable and keyboard focusable.
