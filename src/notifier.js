@@ -64,7 +64,6 @@ const EVENT_EMOJI = {
   buy_filled: '🛒',
   buy_placed: '🛒',
   buy_placing: '🛒',
-  entry_filled: '📥',
   entry_placed: '📥',
   entry_triggered: '📥',
   tp_filled: '💰',

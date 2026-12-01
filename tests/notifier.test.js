@@ -356,7 +356,7 @@ describe('createNotifier() integration (fs-mocked config, stubbed fetch)', () =>
 
     emit('buy_filled', 'first');
     emit('tp_filled', 'second');
-    emit('entry_filled', 'third');
+    emit('buy_filled', 'third');
     assert.equal(calls.length, 0, 'nothing sent before the rate-limit window elapses');
 
     t.mock.timers.tick(RUNNING_CONFIG.rateLimitMs);
