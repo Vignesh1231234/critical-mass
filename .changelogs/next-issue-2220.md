@@ -1,0 +1,1 @@
+- Gemini candle fetch failures and malformed success responses now surface as errors, while valid empty candle arrays remain supported.
