@@ -117,6 +117,23 @@ describe('OperatorLogin session expiry', () => {
     expect(reconnectRealtimeClient).toHaveBeenCalledTimes(1)
   })
 
+  it('resumes realtime when the post-401 session probe finds the session still valid', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(sessionResponse({ required: true, authenticated: true }))
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ error: 'Sign in required' }) })
+      .mockResolvedValueOnce(sessionResponse({ required: true, authenticated: true }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { apiGet } = await import('../src/utils/apiClient')
+    render(<OperatorLogin><p>Private controls</p></OperatorLogin>)
+    await screen.findByText('Private controls')
+    expect(reconnectRealtimeClient).not.toHaveBeenCalled()
+    await apiGet('/api/anything')
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await screen.findByText('Private controls')
+    expect(pauseRealtimeClient).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(reconnectRealtimeClient).toHaveBeenCalledTimes(1))
+  })
+
   it('re-probes session after unauthorized and displays the current bootstrap requirements', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(sessionResponse({ required: true, authenticated: true }))

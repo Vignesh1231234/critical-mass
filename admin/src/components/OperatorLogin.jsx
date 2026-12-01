@@ -15,12 +15,16 @@ export default function OperatorLogin({ children }) {
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
   const sessionProbeRef = useRef(null)
+  // True while this component holds realtime paused. A probe that finds the
+  // session still valid must resume it, or live updates stop until a reload.
+  const realtimePausedRef = useRef(false)
 
   // Keep authentication as an application boundary after the initial session
   // check. If a session expires or a password change revokes it, the mounted
   // SPA must return to sign-in instead of merely showing API errors while
   // continuing to render privileged controls.
   useEffect(() => onUnauthorized(() => {
+    realtimePausedRef.current = true
     pauseRealtimeClient()
     setError('')
     checkSession()
@@ -41,9 +45,14 @@ export default function OperatorLogin({ children }) {
       setBootstrapRequired(Boolean(session.bootstrapRequired))
       setBootstrapSecretRequired(Boolean(session.bootstrapSecretRequired))
       if (session.required && !session.authenticated) {
+        realtimePausedRef.current = true
         pauseRealtimeClient()
         setStatus('anonymous')
       } else {
+        if (realtimePausedRef.current) {
+          realtimePausedRef.current = false
+          reconnectRealtimeClient()
+        }
         setStatus('authenticated')
       }
     } catch {
@@ -97,6 +106,7 @@ export default function OperatorLogin({ children }) {
     setBootstrapSecret('')
     setRequired(true)
     setBootstrapRequired(false)
+    realtimePausedRef.current = false
     reconnectRealtimeClient()
     setStatus('authenticated')
   }
