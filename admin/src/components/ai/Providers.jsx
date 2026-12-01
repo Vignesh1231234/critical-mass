@@ -63,6 +63,7 @@ export default function AIProviders() {
   const [deleteProvider, setDeleteProvider] = useState(null)
   const [testResults, setTestResults] = useState({})
   const [runs, setRuns] = useState([])
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false)
   const [showRunner, setShowRunner] = useState(false)
   const [runPrompt, setRunPrompt] = useState('')
   const [runningId, setRunningId] = useState(null)
@@ -139,17 +140,18 @@ export default function AIProviders() {
     const loadedRuns = Array.isArray(runsRes.data.runs) ? runsRes.data.runs : []
     setRuns(loadedRuns)
     setRunsError('')
-    await reconcileRuns(loadedRuns)
+    await reconcileRuns(loadedRuns, generation)
   }
 
   // Server-side runs outlive the page. Classify every unfinished record, and on
   // the first load re-attach to the newest live (else interrupted) one so its
   // progress, output and Stop are visible again without creating a second run.
-  const reconcileRuns = async (loadedRuns) => {
+  const reconcileRuns = async (loadedRuns, generation) => {
     const unfinished = loadedRuns.filter(run => !run.endTime)
     const entries = await Promise.all(unfinished.map(async run => [run.id, await classifyRun(run)]))
+    if (generation !== loadGenerationRef.current || !mountedRef.current) return
     setRunStatuses(Object.fromEntries(entries))
-    if (reconciledRef.current || !mountedRef.current) return
+    if (reconciledRef.current) return
     reconciledRef.current = true
     // An explicit operator choice made while classification was pending wins.
     if (operatorRunActionRef.current) return
@@ -177,7 +179,7 @@ export default function AIProviders() {
       requireAccepted(await request())
       onSuccess?.()
     } catch (error) {
-      notify('error', error.message || 'The provider change could not be saved. Please try again.')
+      notify('error', error.message || 'The change could not be saved. Please try again.')
       onFailure?.(error)
     } finally {
       mutationLocks.current.delete(key)
@@ -240,6 +242,18 @@ export default function AIProviders() {
     }
     setRunPrompt(result.data)
     setShowRunner(true)
+  }
+
+  const handleDeleteRun = (runId) => runMutation(
+    `delete-run:${runId}`,
+    () => apiDelete(`/api/runs/${runId}`, { allowEmpty: true }),
+    loadData,
+    loadData,
+  )
+
+  const handleClearHistory = async () => {
+    requireAccepted(await apiDelete('/api/runs?filter=all'))
+    await loadData()
   }
 
   const handleLoadSamples = async () => {
@@ -613,6 +627,16 @@ export default function AIProviders() {
       </div>
 
       {/* Recent Runs */}
+      {confirmClearHistory && (
+        <DestructiveConfirmation
+          title="Clear run history?"
+          confirmLabel="Clear history"
+          onConfirm={handleClearHistory}
+          onClose={() => setConfirmClearHistory(false)}
+        >
+          This permanently deletes saved prompts and responses for all finished and interrupted runs. Active runs will continue.
+        </DestructiveConfirmation>
+      )}
       {runsError && (
         <div role="alert" className="mt-8 flex flex-col sm:flex-row sm:items-center gap-2 text-sm text-red-400">
           <span>{runs.length > 0 ? `${runsError} Showing the last loaded runs.` : runsError}</span>
@@ -621,9 +645,14 @@ export default function AIProviders() {
           </Button>
         </div>
       )}
-      {runs.length > 0 && (
-        <div className="mt-8">
-          <h2 className="text-xl font-bold text-white mb-4">Recent Runs</h2>
+      <div className="mt-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 className="text-xl font-bold text-white">Recent Runs</h2>
+          <Button variant="soft-danger" size="compact" onClick={() => setConfirmClearHistory(true)}>
+            Clear History
+          </Button>
+        </div>
+        {runs.length > 0 && (
           <div className="space-y-2">
             {runs.map(run => {
               const status = run.endTime ? 'done' : runStatuses[run.id]
@@ -679,13 +708,24 @@ export default function AIProviders() {
                         Rerun
                       </Button>
                     )}
+                    {(status === 'done' || status === 'interrupted') && (
+                      <Button
+                        variant="soft-danger"
+                        size="compact"
+                        aria-label="Delete run"
+                        onClick={() => handleDeleteRun(run.id)}
+                        disabled={mutationPending[`delete-run:${run.id}`]}
+                      >
+                        Delete
+                      </Button>
+                    )}
                   </div>
                 </div>
               )
             })}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Provider Form Modal */}
       {showForm && (

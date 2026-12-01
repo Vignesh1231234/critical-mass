@@ -39,12 +39,13 @@ const completionText = (payload) => {
  *   dataDir: string,
  *   providers: ReturnType<typeof import('./provider-store').createProviderStore>,
  *   maxConcurrentRuns?: number,
+ *   maxRuns?: number,
  *   trackBackgroundWork?: (work: Promise<void>) => unknown,
  *   onRunCompleted?: (metadata: any) => void,
  *   onRunFailed?: (metadata: any) => void,
  * }} options
  */
-const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, trackBackgroundWork = () => {}, onRunCompleted = () => {}, onRunFailed = () => {} }) => {
+const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, maxRuns = 100, trackBackgroundWork = () => {}, onRunCompleted = () => {}, onRunFailed = () => {} }) => {
   const runsPath = path.join(dataDir, 'runs');
   /** @type {Map<string, { controller: AbortController, reason: string | null, done: Promise<void> }>} */
   const active = new Map();
@@ -58,6 +59,36 @@ const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, trackBac
   const readMetadata = (runId) => {
     const content = readRunFile(runId, 'metadata.json');
     return content === null ? null : JSON.parse(content);
+  };
+
+  const listRunIds = () => fs.existsSync(runsPath)
+    ? fs.readdirSync(runsPath, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && isValidRunId(entry.name))
+      .map((entry) => entry.name)
+    : [];
+  const readRecordedRun = (runId) => {
+    try {
+      const metadata = readMetadata(runId);
+      // A record naming another path is ignored.
+      return metadata?.id === runId ? metadata : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Make room before writing the next run. In-flight runs count toward the
+  // limit but are exempt from deletion until they finish.
+  const pruneForNewRun = () => {
+    const runIds = listRunIds();
+    const excess = runIds.length + 1 - maxRuns;
+    if (excess <= 0) return;
+    const candidates = runIds.filter((id) => !active.has(id)).map((id) => {
+      const startedAt = Date.parse(readRecordedRun(id)?.startTime);
+      // Partial and unreadable records can still contain stored prompts.
+      return { id, startedAt: Number.isFinite(startedAt) ? startedAt : fs.statSync(runDir(id)).mtimeMs };
+    });
+    candidates.sort((a, b) => a.startedAt - b.startedAt);
+    for (const { id } of candidates.slice(0, excess)) fs.rmSync(runDir(id), { recursive: true, force: true });
   };
 
   /** Stream (or read) the completion; resolves to the text it produced. */
@@ -176,6 +207,7 @@ const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, trackBac
         error: null,
         outputSize: 0,
       };
+      pruneForNewRun();
       fs.mkdirSync(runDir(runId), { recursive: true });
       writeRunFile(runId, 'prompt.txt', prompt);
       writeRunFile(runId, 'output.txt', '');
@@ -213,15 +245,8 @@ const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, trackBac
 
     /** Newest first; unreadable records are skipped rather than failing the list. */
     list({ limit = 50, offset = 0, source = 'all' } = {}) {
-      const runs = fs.existsSync(runsPath)
-        ? fs.readdirSync(runsPath, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory() && isValidRunId(entry.name))
-          .map((entry) => { try { return { name: entry.name, metadata: readMetadata(entry.name) }; } catch { return null; } })
-          // The directory name is the identity; a record naming another path is ignored.
-          .filter((record) => record !== null && record.metadata?.id === record.name)
-          .map((record) => record.metadata)
-          .filter((metadata) => source === 'all' || (metadata.source || 'devtools') === source)
-        : [];
+      const runs = listRunIds().map(readRecordedRun)
+        .filter((metadata) => metadata && (source === 'all' || (metadata.source || 'devtools') === source));
       runs.sort((a, b) => Date.parse(b.startTime) - Date.parse(a.startTime));
       return { total: runs.length, runs: runs.slice(offset, offset + limit) };
     },
@@ -231,6 +256,12 @@ const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, trackBac
       if (!isValidRunId(runId) || !fs.existsSync(runDir(runId))) return false;
       fs.rmSync(runDir(runId), { recursive: true, force: true });
       return true;
+    },
+
+    removeAll() {
+      const inactive = listRunIds().filter((id) => !active.has(id));
+      for (const id of inactive) fs.rmSync(runDir(id), { recursive: true, force: true });
+      return inactive.length;
     },
 
     removeFailed() {

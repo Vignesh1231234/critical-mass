@@ -270,6 +270,38 @@ exec "${realZip}" "$@"
     assert.notEqual(result.error, 'Unknown unzip error');
   });
 
+  it('excludes AI runs from new archives and skips run entries when restoring older archives', async (t) => {
+    const runsDir = path.join(DATA_DIR, 'runs');
+    t.after(() => fs.rmSync(runsDir, { recursive: true, force: true }));
+    const archivedRun = path.join('runs', 'old-run', 'prompt.txt');
+    fs.mkdirSync(path.join(runsDir, 'old-run'), { recursive: true });
+    fs.writeFileSync(path.join(DATA_DIR, archivedRun), 'old prompt');
+
+    const backup = await createBackup();
+    assert.equal(backup.success, true, backup.error);
+    createdBackups.push(backup.filename);
+    const archivePath = path.join(BACKUP_DIR, backup.filename);
+    const entries = listZipEntries(archivePath);
+    assert.ok(entries.includes(path.basename(TEST_FILE)));
+    assert.equal(entries.some((entry) => entry === 'runs' || entry.startsWith('runs/')), false);
+
+    // Add run files to simulate a backup created before the exclusion.
+    const zipped = spawnSync('zip', ['-q', archivePath, archivedRun], { cwd: DATA_DIR });
+    assert.equal(zipped.status, 0, zipped.stderr.toString());
+    assert.ok(listZipEntries(archivePath).includes(archivedRun));
+    fs.rmSync(runsDir, { recursive: true, force: true });
+    const liveRun = path.join(runsDir, 'local-run', 'output.txt');
+    fs.mkdirSync(path.dirname(liveRun), { recursive: true });
+    fs.writeFileSync(liveRun, 'local output');
+    cleanupTestFile();
+
+    const restored = restoreBackup(backup.filename);
+    assert.equal(restored.success, true, restored.error);
+    assert.equal(fs.existsSync(TEST_FILE), true);
+    assert.equal(fs.existsSync(path.join(DATA_DIR, archivedRun)), false);
+    assert.equal(fs.readFileSync(liveRun, 'utf8'), 'local output');
+  });
+
   it('restores files from a real archive and cleans up the temp dir via fs.rmSync', async () => {
     const created = await createBackup();
     assert.equal(created.success, true);

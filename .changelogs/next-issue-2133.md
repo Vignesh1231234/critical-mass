@@ -1,0 +1,1 @@
+- AI prompt history keeps the 100 newest runs by default. Delete individual runs or clear saved history from AI Providers while active runs keep running. Portable backups now exclude AI prompts and responses, and restoring older backups skips their AI run history.

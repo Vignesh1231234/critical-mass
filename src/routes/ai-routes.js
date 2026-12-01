@@ -27,14 +27,15 @@ const DEFAULT_RUN_LIST_LIMIT = 50;
 /**
  * @param {import('express').Express} app
  * @param {{ DATA_DIR: string, trackBackgroundWork?: (work: Promise<void>) => unknown }} sharedDeps
- * @param {{ allowedOrigins?: Set<string>, fetchImpl?: typeof fetch, maxConcurrentRuns?: number }} [options] - injectable for tests
+ * @param {{ allowedOrigins?: Set<string>, fetchImpl?: typeof fetch, maxConcurrentRuns?: number, maxRuns?: number }} [options] - injectable for tests
  */
-module.exports = (app, { DATA_DIR, trackBackgroundWork }, { allowedOrigins = parseAllowedOrigins(), fetchImpl, maxConcurrentRuns = 3 } = {}) => {
+module.exports = (app, { DATA_DIR, trackBackgroundWork }, { allowedOrigins = parseAllowedOrigins(), fetchImpl, maxConcurrentRuns = 3, maxRuns } = {}) => {
   const providers = createProviderStore({ dataDir: DATA_DIR, allowedOrigins, fetchImpl });
   const runs = createRunRecorder({
     dataDir: DATA_DIR,
     providers,
     maxConcurrentRuns,
+    maxRuns,
     trackBackgroundWork,
     onRunCompleted: (metadata) => {
       aiRoutesLogger.info(`ℹ️ [${ts()}] 🤖 AI run completed: ${metadata.providerName}/${metadata.model} (${(metadata.duration / 1000).toFixed(1)}s)`, {
@@ -122,8 +123,9 @@ module.exports = (app, { DATA_DIR, trackBackgroundWork }, { allowedOrigins = par
   });
 
   app.delete('/api/runs', (req, res) => {
-    if (req.query.filter !== 'failed') return res.status(400).json({ success: false, error: 'Only filter=failed is supported for bulk delete' });
-    return res.json({ deletedCount: runs.removeFailed() });
+    if (req.query.filter === 'failed') return res.json({ deletedCount: runs.removeFailed() });
+    if (req.query.filter === 'all') return res.json({ deletedCount: runs.removeAll() });
+    return res.status(400).json({ success: false, error: 'Use filter=failed or filter=all for bulk delete' });
   });
 
   app.get('/api/runs/:runId', withRunId((req, res) => {
