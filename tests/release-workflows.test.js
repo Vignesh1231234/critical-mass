@@ -79,15 +79,15 @@ test('release runs only after CI succeeds on a main push, from the CI run head_s
 
 test('CI keeps the required check name and cancels only superseded pull request runs', () => {
   assert.match(ciWorkflow, /\nconcurrency:\n  group: ci-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.sha \}\}\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}\n/);
-  assert.match(ciWorkflow, /  build:[\s\S]*?name: build \(26\.x\)[\s\S]*?needs: \[backend-tests, admin, typecheck\]\n    if: \$\{\{ always\(\) \}\}/);
-  assert.equal((ciWorkflow.match(/node-version: 26\.x/g) || []).length, 3);
+  assert.match(ciWorkflow, /  build:[\s\S]*?name: build \(26\.x\)[\s\S]*?needs: \[backend-tests, admin\]\n    if: \$\{\{ always\(\) \}\}/);
+  assert.equal((ciWorkflow.match(/node-version: 26\.x/g) || []).length, 2);
   assert.match(ciWorkflow, /  admin:[\s\S]*?cache-dependency-path: admin\/package-lock\.json/);
   const backendJob = ciWorkflow.match(/^  backend-tests:\n([\s\S]*?)(?=^  admin:)/m)?.[1];
   assert.ok(backendJob);
   assert.match(backendJob, /cache-dependency-path: package-lock\.json/);
-  assert.match(backendJob, /run: npm ci\n\n      - name: Run backend tests\n        run: npm test/);
+  assert.match(backendJob, /run: npm ci\n\n      - name: Typecheck\n        run: npm run typecheck -- --strict-ratchet\n\n      - name: Run backend tests\n        run: npm test/);
   assert.doesNotMatch(backendJob, /admin\/package-lock\.json|npm ci --prefix admin/);
-  assert.match(ciWorkflow, /  typecheck:[\s\S]*?cache-dependency-path: package-lock\.json/);
+  assert.doesNotMatch(ciWorkflow, /^  typecheck:/m);
   assert.doesNotMatch(ciWorkflow, /matrix:|\[skip ci\]|\bdev\b/);
   assert.match(releaseDocs, /workflow_run/);
 });
@@ -119,7 +119,9 @@ function workflowScript(workflow, step) {
 
 test('the required CI check fails for a non-success result in any dependency', () => {
   const script = workflowScript(ciWorkflow, 'Require all CI jobs to succeed');
-  const success = { BACKEND: 'success', ADMIN: 'success', TYPECHECK: 'success' };
+  assert.match(ciWorkflow, /BACKEND: \$\{\{ needs\.backend-tests\.result \}\}/);
+  assert.match(ciWorkflow, /ADMIN: \$\{\{ needs\.admin\.result \}\}/);
+  const success = { BACKEND: 'success', ADMIN: 'success' };
   const run = (env) => execFileSync('bash', ['-c', script], { env, stdio: 'pipe' });
   assert.doesNotThrow(() => run(success));
   for (const job of Object.keys(success)) {
