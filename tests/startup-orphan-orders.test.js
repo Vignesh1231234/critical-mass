@@ -720,6 +720,41 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.deepEqual(events, [['cancelOrder', orphan.orderId]]);
   });
 
+  it('round 5: an executed orphan whose price is not its body\'s planned TP price is cancelled, not adopted, and its candidate is gated', async () => {
+    const probe = await startWith(nextPair(), [makeBody()]);
+    const plan = probe.eng._test.planBodyTp(makeBody(), { overrideTpPct: 4 });
+    const size = Math.floor(plan.sellQty * 1e8 + 1e-6) / 1e8;
+    // Control: unfilled, the same order is adopted on its size alone.
+    const controlPair = nextPair();
+    const control = sell(controlPair, { size, originalSize: size, price: plan.tpPrice });
+    const adopted = await startWith(controlPair, [makeBody()], { openOrders: () => [control] });
+    assert.equal(adopted.bodies[0].tpOrderId, control.orderId);
+
+    const pair = nextPair();
+    const orphan = sell(pair, { size: size - 0.001, originalSize: size, filledSize: 0.001, price: plan.tpPrice, status: 'PARTIALLY_FILLED' });
+    const { events, bodies, eng } = await startWith(pair, [makeBody()], {
+      openOrders: () => [orphan],
+      getOrder: async (orderId) => (orderId === orphan.orderId ? { status: 'CANCELLED', filledSize: 0.001 } : { status: 'OPEN', filledSize: 0 }),
+    });
+    assert.notEqual(bodies[0].tpOrderId, orphan.orderId, 'not adopted');
+    assert.deepEqual(events, [['cancelOrder', orphan.orderId]], 'cancelled; no TP for the body it may have sold');
+    assert.deepEqual(gateOf(eng)[orphan.orderId].matchedBodyIds, [BODY_ID]);
+    assert.equal(gateOf(eng)[orphan.orderId].maxExecuted, 0.001);
+  });
+
+  it('round 5: a gated order still open at restart is cancelled against its persisted maxExecuted — a sale the listing omits keeps the entry', async () => {
+    const { size, price } = await plannedTpFor(twin('probe-mx'));
+    const pair = nextPair();
+    const orphan = sell(pair, { size, originalSize: size, price }); // the listing reports no fill
+    const ctx = makeEngine(pair, { openOrders: () => [orphan] });
+    const pos = ctx.eng._getPositionState();
+    pos.celestialBodies = [twin('twin-a'), twin('twin-b')];
+    pos.orphanGate = { orders: { [orphan.orderId]: { matchedBodyIds: ['twin-a', 'twin-b'], maxExecuted: 0.003, reason: 'cancel not confirmed', since: 1 } } };
+    assert.equal((await captureLogs(() => ctx.eng.start())).result.success, true);
+    assert.deepEqual(ctx.events, [['cancelOrder', orphan.orderId]], 'cancelled, and no TP placed for either candidate');
+    assert.equal(gateOf(ctx.eng)[orphan.orderId].maxExecuted, 0.003, 'the high-water mark still says it sold');
+  });
+
   it('E: while the gate is closed, rebuildTP reports it instead of claiming success, and the hourly summary lists it', async (t) => {
     const { size, price } = await plannedTpFor(twin('probe-e'));
     const pair = nextPair();

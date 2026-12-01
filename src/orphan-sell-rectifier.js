@@ -18,7 +18,12 @@
  *      order's size matched (ambiguity, or a second orphan for one body), so
  *      the caller can name them if the cancel leaves the orphan gate closed.
  *   3. Engine tag but already partially filled: matched by its ORIGINAL size
- *      exactly like case 1 → ADOPT. The normal partial-sell path then books
+ *      exactly like case 1, AND its price must equal the owner's planned TP
+ *      price (within half a price tick, i.e. the same after rounding) → ADOPT.
+ *      A sale already executed is booked onto that body, so size alone is not
+ *      enough evidence. Otherwise → CANCEL, flagged `priceMismatch` so the
+ *      caller gates the size candidates its sale may have reduced. The normal
+ *      partial-sell path then books
  *      the tranche that executed before adoption (it freezes the order, books
  *      its trade-level fills once at the prorated cost and re-places a TP for
  *      the remainder — proven against the real executor poll in
@@ -42,7 +47,7 @@ const { isEngineClientOrderId } = require('./engine-client-order-id');
 /**
  * @typedef {import('./types').OpenOrder} OpenOrder
  * @typedef {{order: OpenOrder, body: Object}} OrphanAdoption
- * @typedef {{order: OpenOrder, matchedBodies: Object[], partial: boolean}} OrphanCancel
+ * @typedef {{order: OpenOrder, matchedBodies: Object[], partial: boolean, priceMismatch?: boolean}} OrphanCancel
  * @typedef {{adopt: OrphanAdoption[], cancel: OrphanCancel[], foreign: OpenOrder[], pending: OpenOrder[]}} OrphanSellPlan
  */
 
@@ -127,6 +132,10 @@ const planUntrackedSellRectification = ({
     if (sized.length > 1) {
       const priced = sized.filter(m => priceDiff(m.body, order) <= priceTolerance);
       owner = priced.length === 1 ? priced[0] : null;
+    }
+    if (owner && partial && !(priceDiff(owner.body, order) <= priceTolerance)) {
+      plan.cancel.push({ order, matchedBodies, partial, priceMismatch: true });
+      continue;
     }
     if (!owner || isAdoptionBlocked(owner.body, order)) {
       plan.cancel.push({ order, matchedBodies, partial });

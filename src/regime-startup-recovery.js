@@ -1091,9 +1091,12 @@ const createStartupRecovery = ({
    * more than one candidate body, or an order already gated with candidates
    * (such an entry never auto-releases). A sale by an order sized for no body
    * reduces no body's quantity, so a confirmed cancel of it gates nothing.
-   * @param {{order: import('./types').OpenOrder, matchedBodies: Object[], partial: boolean}} entry
+   * An executed orphan refused adoption for its price (`priceMismatch`) gates
+   * every size candidate. The executed quantity includes the gate entry's
+   * persisted high-water mark, which a listing or cancel response may omit.
+   * @param {{order: import('./types').OpenOrder, matchedBodies: Object[], partial: boolean, priceMismatch?: boolean}} entry
    */
-  const cancelOrphanEngineOrder = async ({ order, matchedBodies, partial }) => {
+  const cancelOrphanEngineOrder = async ({ order, matchedBodies, partial, priceMismatch = false }) => {
     const id8 = order.orderId.slice(0, 8);
     const context = { orderId: order.orderId, clientOrderId: order.clientOrderId, size: order.size, price: order.price };
     const matchedBodyIds = matchedBodies.map(b => b.id);
@@ -1110,11 +1113,11 @@ const createStartupRecovery = ({
       );
       return;
     }
-    const executed = Math.max(Number(result.filledSize) || 0, Number(order.filledSize) || 0);
+    const executed = Math.max(Number(result.filledSize) || 0, Number(order.filledSize) || 0, orphanGate.get(order.orderId)?.maxExecuted || 0);
     if (executed > 0 || outcome === 'filled') {
       const candidates = new Set([...(orphanGate.get(order.orderId)?.matchedBodyIds || []), ...matchedBodyIds]);
-      if (candidates.size > 1 || (orphanGate.get(order.orderId) && candidates.size > 0)) {
-        orphanGate.add(order.orderId, { matchedBodyIds, executed, reason: 'executed while no body owned it' });
+      if (candidates.size > 1 || (candidates.size > 0 && (priceMismatch || orphanGate.get(order.orderId)))) {
+        orphanGate.add(order.orderId, { matchedBodyIds, executed, reason: priceMismatch ? 'executed at a price that is not its body\'s planned TP' : 'executed while no body owned it' });
       } else {
         orphanGate.remove(order.orderId, `cancel confirmed; its ${executed} ${baseCurrency} sale is attributed to no single body`);
       }
@@ -1281,8 +1284,14 @@ const createStartupRecovery = ({
       skip: (entry) => openIds.has(entry.orderId),
     });
 
+    // A gated order's persisted high-water mark counts as executed even when
+    // the listing omits it, so the executed-orphan rules apply to it.
+    const orders = exchangeOpenOrders.map(o => {
+      const known = orphanGate.get(o.orderId)?.maxExecuted || 0;
+      return known > (Number(o.filledSize) || 0) ? { ...o, filledSize: known } : o;
+    });
     const plan = planUntrackedSellRectification({
-      orders: exchangeOpenOrders,
+      orders,
       trackedOrderIds: trackedSellIds(),
       bodies: positionState.celestialBodies || [],
       exchange,

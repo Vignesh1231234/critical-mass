@@ -33,13 +33,13 @@ describe('planUntrackedSellRectification', () => {
     assert.deepEqual(result, { adopt: [], cancel: [], foreign: [], pending: [] });
   });
 
-  it('classifies untagged and other funds\' sells as foreign; a partially filled tagged sell is adopted when its ORIGINAL size matches a body', () => {
+  it('classifies untagged and other funds\' sells as foreign; a partially filled tagged sell is adopted when its ORIGINAL size and its price match a body', () => {
     const result = plan([
       sell('untagged', { clientOrderId: crypto.randomUUID() }),
       sell('missing', { clientOrderId: undefined }),
       sell('other-fund', { clientOrderId: createEngineClientOrderId(EXCHANGE, 'ETH-USDC') }),
       sell('partial', { filledSize: 0.002, size: 0.008 }),
-    ], [body('b1')]);
+    ], [body('b1')], { plannedTpPrice: () => 100 });
     assert.deepEqual(ids(result.foreign), ['untagged', 'missing', 'other-fund']);
     assert.deepEqual(result.adopt.map(a => [a.order.orderId, a.body.id]), [['partial', 'b1']]);
     assert.deepEqual(result.cancel, []);
@@ -135,5 +135,19 @@ describe('planUntrackedSellRectification', () => {
     assert.deepEqual(result.adopt, []);
     assert.deepEqual(ids(result.cancel), ['o1']);
   });
-});
 
+  it('round 5: an executed orphan is adopted only at its body\'s planned TP price; otherwise it is cancelled and flagged so its size candidates are gated', () => {
+    const executed = sell('exec', { filledSize: 0.002, size: 0.008, price: 100 });
+    const atPlan = plan([executed], [body('b1')], { plannedTpPrice: () => 100.004 });
+    assert.deepEqual(atPlan.adopt.map(a => a.order.orderId), ['exec'], 'same price after rounding (within half a tick)');
+
+    for (const plannedTpPrice of [() => 101, () => null]) {
+      const off = plan([executed], [body('b1')], { plannedTpPrice });
+      assert.deepEqual(off.adopt, []);
+      assert.deepEqual(off.cancel.map(c => [c.order.orderId, c.partial, c.priceMismatch, c.matchedBodies.map(b => b.id)]), [['exec', true, true, ['b1']]]);
+    }
+
+    const unfilled = plan([sell('plain', { price: 100 })], [body('b1')], { plannedTpPrice: () => 101 });
+    assert.deepEqual(unfilled.adopt.map(a => a.order.orderId), ['plain'], 'an unfilled orphan still needs only its size');
+  });
+});
