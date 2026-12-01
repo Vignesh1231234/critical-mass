@@ -384,7 +384,7 @@ const createOrderExecutor = (exchange, config, adapter, productId, callbacks = {
         staleTimerByOrder.delete(result.orderId);
         staleTimers.delete(timer);
 
-        const maxRetries = config.entryMaxRetries || 3;
+        const maxRetries = config.entryMaxRetries ?? 3;
         if (retryCount < maxRetries) {
           logger.info(`🔄 [${exchange}] Retrying with fresh prices (retry ${retryCount + 1}/${maxRetries})`, {
             orderId: result.orderId,
@@ -413,7 +413,7 @@ const createOrderExecutor = (exchange, config, adapter, productId, callbacks = {
     }
 
     // Retry on post-only rejection if we have retries remaining
-    const maxRetries = config.entryMaxRetries || 3;
+    const maxRetries = config.entryMaxRetries ?? 3;
     if (retryCount < maxRetries && isPostOnlyRejection(result.errorMessage)) {
       logger.info(`🔄 [${exchange}] Post-only rejected (market moved), fetching fresh prices (retry ${retryCount + 1}/${maxRetries})`, {
         orderType: 'entry',
