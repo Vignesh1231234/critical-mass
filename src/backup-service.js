@@ -246,38 +246,43 @@ const compareArchivesNewestFirst = (a, b) =>
   || b.mtimeMs - a.mtimeMs
   || b.filename.localeCompare(a.filename);
 
+/** Enumerate regular backup archives sorted newest-first. */
+const listArchiveCandidates = (backupsDir = BACKUPS_DIR) => {
+  ensureBackupsDir(backupsDir);
+  const candidates = [];
+  for (const filename of fs.readdirSync(backupsDir)) {
+    if (!filename.startsWith('backup-') || !filename.endsWith('.zip')) continue;
+    const filePath = path.join(backupsDir, filename);
+    let stats;
+    try {
+      stats = fs.lstatSync(filePath);
+    } catch (_error) {
+      // An archive can disappear between readdir and lstat.
+      continue;
+    }
+    if (!stats.isFile()) continue;
+    candidates.push({ filename, filePath, stats, createdAtMs: archiveCreatedAtMs(filename, stats), mtimeMs: stats.mtimeMs });
+  }
+  return candidates.sort(compareArchivesNewestFirst);
+};
+
 /**
  * List all backups sorted newest-first
  * @returns {Promise<Array<{ filename: string, createdAt: string, sizeBytes: number }>>}
  */
 const listBackups = async () => {
-  ensureBackupsDir();
-
-  const liveKeys = new Set();
-  const candidates = [];
-  for (const filename of fs.readdirSync(BACKUPS_DIR)) {
-    if (!filename.startsWith('backup-') || !filename.endsWith('.zip')) continue;
-    const filePath = path.join(BACKUPS_DIR, filename);
-    try {
-      const stats = fs.lstatSync(filePath);
-      if (!stats.isFile()) continue;
-      liveKeys.add(archiveValidityKey(filePath, stats));
-      candidates.push({ filename, filePath, stats });
-    } catch (_error) {
-      // Removed between readdir and lstat.
-    }
-  }
+  const candidates = listArchiveCandidates();
+  const liveKeys = new Set(candidates.map(({ filePath, stats }) => archiveValidityKey(filePath, stats)));
   pruneArchiveValidityCache(liveKeys);
 
   const backups = [];
   // One archive at a time: a cold listing after a restart must not fan out an
   // unzip -tq per retained archive at once.
-  for (const { filename, filePath, stats } of candidates) {
+  for (const { filename, filePath, stats, createdAtMs } of candidates) {
     if (!(await isArchiveListableAsync(filePath, stats))) continue;
-    const createdAtMs = archiveCreatedAtMs(filename, stats);
-    backups.push({ filename, createdAtMs, mtimeMs: stats.mtimeMs, createdAt: new Date(createdAtMs).toISOString(), sizeBytes: stats.size });
+    backups.push({ filename, createdAt: new Date(createdAtMs).toISOString(), sizeBytes: stats.size });
   }
-  return backups.sort(compareArchivesNewestFirst).map(({ filename, createdAt, sizeBytes }) => ({ filename, createdAt, sizeBytes }));
+  return backups;
 };
 
 /**
@@ -332,16 +337,7 @@ const pruneBackups = async (maxBackups) => {
  * @returns {Promise<number | null>}
  */
 const getNewestBackupTimeAsync = async () => {
-  ensureBackupsDir();
-  const candidates = [];
-  for (const filename of fs.readdirSync(BACKUPS_DIR)) {
-    if (!filename.startsWith('backup-') || !filename.endsWith('.zip')) continue;
-    const filePath = path.join(BACKUPS_DIR, filename);
-    const stats = fs.lstatSync(filePath);
-    if (stats.isFile()) candidates.push({ filename, filePath, stats, createdAtMs: archiveCreatedAtMs(filename, stats), mtimeMs: stats.mtimeMs });
-  }
-  candidates.sort(compareArchivesNewestFirst);
-  for (const { filePath, stats, createdAtMs } of candidates) {
+  for (const { filePath, stats, createdAtMs } of listArchiveCandidates()) {
     if (await isArchiveListableAsync(filePath, stats)) return Math.round(createdAtMs);
   }
   return null;

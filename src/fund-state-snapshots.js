@@ -281,15 +281,12 @@ const validateFundStateSnapshot = (snapshotDir, snapshotId, stagedManifest) => {
           throw new Error(`Snapshot contains an unsupported or duplicate state file for ${identity}`);
         }
         filenames.add(name);
-        if (name === PLACEMENT_INTENTS_FILENAME) {
-          const file = `${identity}/${name}`;
-          assertPlacementIntentRows(parsePlacementIntentsDocument(checkPath([fund.exchange, fund.pair, name], false, true), file), file);
-        } else if (classifyPayloadPath(`${fund.exchange}/${fund.pair}/${name}`) === 'manual-trades'
-          || classifyPayloadPath(`${fund.exchange}/${fund.pair}/${name}`) === 'corrective-buys') {
-          // Recovery-buy ownership sidecars: unreadable content would make
-          // startup cancel the open recovery buy they name.
-          const file = `${identity}/${name}`;
-          const checked = validatePersistedPayload(file, checkPath([fund.exchange, fund.pair, name], false, true));
+        const file = `${identity}/${name}`;
+        // Snapshot manifests identify their own funds, including names that the
+        // archive-wide path classifier reserves for non-fund data.
+        const kind = classifyPayloadPath(file) ?? (name === PLACEMENT_INTENTS_FILENAME ? 'placement-intents' : null);
+        if (kind === 'placement-intents' || kind === 'manual-trades' || kind === 'corrective-buys') {
+          const checked = validatePersistedPayload(file, checkPath([fund.exchange, fund.pair, name], false, true), kind);
           if (!checked.ok) throw new Error(checked.error);
         } else {
           checkPath([fund.exchange, fund.pair, name]);
@@ -542,22 +539,39 @@ const checkPlacementIntentEvidence = (manifest, acceptMissingPlacementIntents) =
     }
 );
 
+/** @typedef {{paths?: {dataDir?: string, baseConfigFile?: string}, acceptMissingPlacementIntents?: boolean}} FundStateRestoreOptions */
+
 /**
- * The checks `restoreFundStateBackup` makes before staging, run on their own so
- * a restore that would refuse does so before any engine is stopped (#1384).
  * @param {string} snapshotId
  * @param {string} exchange
  * @param {string} pair
- * @param {{paths?: {dataDir?: string, baseConfigFile?: string}, acceptMissingPlacementIntents?: boolean}} [options]
- * @returns {{ok: true} | {ok: false, error: string, code?: string}}
+ * @param {FundStateRestoreOptions} [options]
+ * @returns {{ok: true, paths: ReturnType<typeof resolvePaths>, resolved: Extract<ReturnType<typeof resolveFundStateSnapshot>, {ok: true}>} | {ok: false, error: string, code?: string}}
  */
-const checkFundStateRestorePreconditions = (snapshotId, exchange, pair, { paths: pathOverrides, acceptMissingPlacementIntents = false } = {}) => {
+const prepareFundStateRestore = (snapshotId, exchange, pair, { paths: pathOverrides, acceptMissingPlacementIntents = false } = {}) => {
   const paths = resolvePaths(pathOverrides);
   const resolved = resolveFundStateSnapshot(snapshotId, exchange, pair, paths);
-  if (!resolved.ok) return { ok: false, error: resolved.error };
+  if (!resolved.ok) return resolved;
+  // The destination journal would otherwise roll its import forward over the
+  // restored generation (#1809).
   const pending = fundsWithPendingDcaImport(paths.dataDir, [{ exchange, pair }]);
   if (pending.length > 0) return { ok: false, ...pendingDcaImportRefusal(pending, 'No files were changed.') };
-  return checkPlacementIntentEvidence(resolved.manifest, acceptMissingPlacementIntents);
+  const evidence = checkPlacementIntentEvidence(resolved.manifest, acceptMissingPlacementIntents);
+  if (!evidence.ok) return evidence;
+  return { ok: true, paths, resolved };
+};
+
+/**
+ * Run the restore's pre-staging checks before any engine is stopped (#1384).
+ * @param {string} snapshotId
+ * @param {string} exchange
+ * @param {string} pair
+ * @param {FundStateRestoreOptions} [options]
+ * @returns {{ok: true} | {ok: false, error: string, code?: string}}
+ */
+const checkFundStateRestorePreconditions = (snapshotId, exchange, pair, options) => {
+  const prepared = prepareFundStateRestore(snapshotId, exchange, pair, options);
+  return prepared.ok ? { ok: true } : prepared;
 };
 
 /**
@@ -602,19 +616,16 @@ const stageMergedPlacementIntents = (stageDir, dataDir) => {
  * @param {string} snapshotId
  * @param {string} exchange
  * @param {string} pair
- * @param {{paths?: {dataDir?: string, baseConfigFile?: string}, logger?: Object, acceptMissingPlacementIntents?: boolean}} [options]
+ * @param {FundStateRestoreOptions & {logger?: Object}} [options]
  * @returns {{success: boolean, filesRestored?: number, error?: string, code?: string, rolledBack?: boolean, recovery?: Object, warnings?: Array<string>}}
  */
-const restoreFundStateBackup = (snapshotId, exchange, pair, { paths: pathOverrides, logger = SILENT_LOGGER, acceptMissingPlacementIntents = false } = {}) => {
-  const paths = resolvePaths(pathOverrides);
-  const resolved = resolveFundStateSnapshot(snapshotId, exchange, pair, paths);
-  if (!resolved.ok) return { success: false, error: resolved.error };
-  // Repeated here: the restore would otherwise leave the destination's journal
-  // to roll its import forward over the restored generation (#1809).
-  const pending = fundsWithPendingDcaImport(paths.dataDir, [{ exchange, pair }]);
-  if (pending.length > 0) return { success: false, ...pendingDcaImportRefusal(pending, 'No files were changed.') };
-  const evidence = checkPlacementIntentEvidence(resolved.manifest, acceptMissingPlacementIntents);
-  if (!evidence.ok) return { success: false, code: evidence.code, error: evidence.error };
+const restoreFundStateBackup = (snapshotId, exchange, pair, { logger = SILENT_LOGGER, ...options } = {}) => {
+  const prepared = prepareFundStateRestore(snapshotId, exchange, pair, options);
+  if (!prepared.ok) {
+    const { error, code } = prepared;
+    return code === undefined ? { success: false, error } : { success: false, error, code };
+  }
+  const { paths, resolved } = prepared;
   const { snapshotDir } = resolved;
 
   const stageDir = fs.mkdtempSync(path.join(paths.dataDir, STAGE_PREFIX));
@@ -633,8 +644,6 @@ const restoreFundStateBackup = (snapshotId, exchange, pair, { paths: pathOverrid
         fs.copyFileSync(source, target);
       }
     }
-    const sourceValidated = validateFundStateSnapshot(snapshotDir, snapshotId);
-    if (!sourceValidated.ok) throw new Error(sourceValidated.error);
     const validated = validateFundStateSnapshot(stageDir, snapshotId, {
       ...resolved.manifest,
       funds: [{ exchange, pair, files: resolved.files }],
