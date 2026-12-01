@@ -12,8 +12,9 @@ const {
 
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 const watchdogMs = Number(/const SHUTDOWN_WATCHDOG_MS = (\d+);/.exec(read('engines/exchange-engine.js'))[1]);
+const compose = read('docker-compose.yml');
 const graceMs = (() => {
-  const m = /stop_grace_period:\s*(\d+)(s|m)/.exec(read('docker-compose.yml'));
+  const m = /stop_grace_period:\s*(\d+)(s|m)/.exec(compose);
   return Number(m[1]) * (m[2] === 'm' ? 60000 : 1000);
 })();
 const deadlineFor = (app) => (app.name === 'critical-mass' ? SHUTDOWN_TIMEOUT_MS : watchdogMs);
@@ -65,4 +66,15 @@ describe('PM2 kill_timeout ordering', () => {
       assert.ok(graceMs > app.kill_timeout);
     });
   }
+});
+
+describe('Docker Compose container logs', () => {
+  it('rotates the critical-mass service JSON logs at 10 MiB and keeps five files', () => {
+    const service = /^  critical-mass:\r?\n(?:^(?:    .*)?\r?\n)*/m.exec(compose);
+    assert.ok(service, 'critical-mass service must be configured');
+    assert.match(
+      service[0],
+      /^    logging:\r?\n      driver: json-file\r?\n      options:\r?\n        max-size: "10m"\r?\n        max-file: "5"\r?$/m,
+    );
+  });
 });
