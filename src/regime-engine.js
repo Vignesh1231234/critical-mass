@@ -58,7 +58,7 @@ const { createPlacementReconciler } = require('./regime-placement-reconciler');
 const { createStartupRecovery } = require('./regime-startup-recovery');
 const { createOperatorActions } = require('./regime-operator-actions');
 const { createReconcileLoop } = require('./regime-reconcile');
-const { createTpHolds } = require('./tp-holds');
+const { createOrphanGate } = require('./orphan-gate');
 const { createEntryEvaluator, CAP_ALERT_LABELS } = require('./regime-entry');
 const { createTpPlacement } = require('./regime-tp-placement');
 const celestialHierarchy = require('./celestial-hierarchy');
@@ -652,12 +652,12 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   const recentlyProcessedSellFills = createTtlStore(FILL_DEDUP_TTL_MS); // Dedup guard: prevents sell orders from being processed twice across WS/reconcile/polling
   const recentlyProcessedBuyFills = createTtlStore(FILL_DEDUP_TTL_MS); // Dedup guard: prevents buy orders from being processed twice across WS/polling (would duplicate the body at full size)
   const tpPlacementInFlight = new Set(); // Dedup guard: prevents concurrent placeBodyTp calls for the same body
-  // Bodies whose TP is held while an orphan sized for them may still be live
-  // (persisted in positionState.tpHolds; see src/tp-holds.js).
-  const tpHolds = createTpHolds({ positionState, logger, exchange, productId, baseCurrency });
-  const recheckTpHolds = () => tpHolds.recheck({
-    bodies: positionState.celestialBodies || [],
-    getOrderStatus: (orderId) => lookupOrNull('getOrder', orderId, adapter.getOrder(orderId)),
+  // Fund-level orphan gate (persisted in positionState.orphanGate; see
+  // src/orphan-gate.js): while closed, no TP for a body without one, no merges.
+  const orphanGate = createOrphanGate({ positionState, logger, exchange, productId, baseCurrency });
+  const recheckOrphanGate = () => orphanGate.recheck({
+    getOrder: (orderId) => adapter.getOrder(orderId),
+    getOpenOrders: () => adapter.getOpenOrders(productId),
   });
 
   // Transition-only logging guards (#187). These states persist across many
@@ -1749,8 +1749,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     const baseIncrement = parseFloat(productDetails.baseIncrement) || 0.00000001;
 
     const feeRate = config.feeRate ?? DEFAULT_FEE_RATE_PER_SIDE;
-    // A held body is never merged (its orphan may still be live).
-    const dust = bodies.find(b => !tpHolds.has(b.id) && isStrandedDustBody(b, baseMinSize, baseIncrement, {
+    if (orphanGate.isClosed()) return; // a merge needs a new TP; skipped, not failed
+    const dust = bodies.find(b => isStrandedDustBody(b, baseMinSize, baseIncrement, {
       effectiveMaxTpPct: config.tpMaxPercent * (celestialHierarchy.getTierConfig(b.tier)?.tpMaxScale || 1),
       feeRate,
     }));
@@ -1760,7 +1760,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     let target = null;
     let bestDist = Infinity;
     for (const b of bodies) {
-      if (b.id === dust.id || tpHolds.has(b.id)) continue;
+      if (b.id === dust.id) continue;
       const dist = Math.abs((b.avgPrice || 0) - (dust.avgPrice || 0));
       if (dist < bestDist) { bestDist = dist; target = b; }
     }
@@ -2051,7 +2051,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     exchange, baseCurrency, isDryRun, config, logger,
     positionState, fillLedger, regimeDetector, positionSizer,
     getMacroRegime: () => macroRegime,
-    tpPlacementInFlight, dustWaitLoggedQty, tpHolds,
+    tpPlacementInFlight, dustWaitLoggedQty, orphanGate,
     getAdapter: () => adapter,
     getOrderExecutor: () => orderExecutor,
     getMarketState: () => marketState,
@@ -2332,8 +2332,8 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
       `atr=${fmtPrice(marketState.atr1m)} vol=${marketState.realizedVol.toFixed(2)}%`
     );
 
-    if (tpHolds.list().length > 0) {
-      logger.warn(`🔒 [${exchange}] TP held for ${tpHolds.list().length} body(ies) while orphaned orders sized for them may be live: ${tpHolds.describe()}`);
+    if (orphanGate.isClosed()) {
+      logger.warn(`🚧 [${exchange}] Orphan gate closed (${orphanGate.entries().length} order(s)) — no TP for a body without one, no merges: ${orphanGate.describe()}`);
     }
 
     const drawdown = (riskManager.getState().currentDrawdownPercent || 0).toFixed(1);
@@ -2574,7 +2574,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     lookupOrNull, restoredEntryStaleMs, stampKnownFilledSize,
     handleOrderFill, knownTpCancelExecution, bookTpCancelExecution,
     cancelBodyTpForReplace, placeBodyTp,
-    reconcilePendingPlacements, completeOwedCycleReset, recheckTpHolds,
+    reconcilePendingPlacements, completeOwedCycleReset, recheckOrphanGate,
     saveLiveState,
   });
 
@@ -2592,7 +2592,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     lookupOrNull, restoredEntryStaleMs, calculateDynamicTpPercent,
     handleOrderFill, knownTpCancelExecution, bookTpCancelExecution, catchUpTerminalEntry,
     cancelBodyTpForReplace, placeBodyTp, placeTakeProfitOrder,
-    planBodyTp, sizeBodyTpAt, linkBodyBuysToTp, tpHolds,
+    planBodyTp, sizeBodyTpAt, linkBodyBuysToTp, orphanGate,
     recoverUnbookedOwnedEntryTranches, sealLegacyClosure,
     loadLiveState, saveLiveState, refreshRealizedFromCyclePairs,
     syncActiveCycleIdAfterRecalc, resyncLiveCycleCountersAfterRecalc,
@@ -2852,7 +2852,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     exchange, pair, productId, baseCurrency, fundLabel, config, logger, callbacks,
     positionState, replacePositionState,
     fillLedger, riskManager, ladderCalculator, engineLocks,
-    pendingMergeTpOrders, dustWaitLoggedQty, tpPlacementInFlight, tpHolds,
+    pendingMergeTpOrders, dustWaitLoggedQty, tpPlacementInFlight, orphanGate,
     getIsRunning: () => isRunning,
     getAdapter: () => adapter,
     getOrderExecutor: () => orderExecutor,
@@ -3081,7 +3081,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
       ensureTakeProfitPlaced,
       planBodyTp,
       placeBodyTp,
-      recheckTpHolds,
+      recheckOrphanGate,
       refreshDrawdownGuard,
       getOrderExecutor: () => orderExecutor,
       resetCycle: () => resetCycle(),

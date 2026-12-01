@@ -36,7 +36,7 @@ const makeHarness = (assetQty, baseMinSize = '0.29') => {
     getProductDetails: () => ({ baseMinSize, baseIncrement: '0.01' }),
     getPriceIncrement: () => 0.01, calculateDynamicTpPercent: () => 1,
     tpPlacementInFlight: inFlight, dustWaitLoggedQty: new Map(), negativePnlLoggedPrice: new WeakMap(),
-    tpHolds: { has: () => false }, heldLogged: new Map(),
+    orphanGate: { isClosed: () => false, describe: () => '' }, gateLoggedFor: null,
     exchange: 'test', baseCurrency: 'TEST', fmtPrice: String,
     isDryRun: false, saveLiveStateGuarded: () => true,
     logger: { info: message => logs.push(message), warn() {} },

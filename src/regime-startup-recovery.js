@@ -33,8 +33,7 @@ const { planUntrackedSellRectification, placedSizeOf } = require('./orphan-sell-
 const { DEFAULT_FEE_RATE_PER_SIDE } = require('../shared/fee-defaults.mjs');
 const { describePlacementIntents } = require('./placement-intent-storage');
 const { classifyBodyTpCancellation } = require('./cancellation-result');
-const { isEngineClientOrderId } = require('./engine-client-order-id');
-const { createTpHolds } = require('./tp-holds');
+const { createOrphanGate } = require('./orphan-gate');
 
 /**
  * @param {Object} deps
@@ -50,10 +49,10 @@ const createStartupRecovery = ({
   handleOrderFill, knownTpCancelExecution, bookTpCancelExecution, catchUpTerminalEntry,
   cancelBodyTpForReplace, placeBodyTp, placeTakeProfitOrder,
   planBodyTp, sizeBodyTpAt, linkBodyBuysToTp,
-  // Persisted TP holds (src/tp-holds.js): bodies whose TP must not be placed
-  // while an orphan sized for them may still be live. The engine passes the
-  // instance it shares with TP placement and the reconcile loop.
-  tpHolds = createTpHolds({ positionState, logger, exchange, productId, baseCurrency }),
+  // The fund-level orphan gate (src/orphan-gate.js). The engine passes the
+  // instance it shares with TP placement, the operator actions and the
+  // reconcile loop.
+  orphanGate = createOrphanGate({ positionState, logger, exchange, productId, baseCurrency }),
   recoverUnbookedOwnedEntryTranches, sealLegacyClosure,
   // State persistence (regime-state-persistence)
   loadLiveState, saveLiveState, refreshRealizedFromCyclePairs,
@@ -1066,52 +1065,46 @@ const createStartupRecovery = ({
     );
   };
 
-  /**
-   * Hold a body's TP: an orphan sized for it may still be live, so a second
-   * TP could sell the same asset twice. Persisted; released once the order is
-   * confirmed terminal with nothing executed (tp-holds.js).
-   * @param {Object} body
-   * @param {string|null} orderId - The orphan (null: unknown)
-   * @param {string} reason
-   */
-  const holdBodyTp = (body, orderId, reason) => {
-    if (!body.tpOrderId) tpHolds.hold(body.id, orderId, reason);
-  };
   const bodyIds = (bodies) => bodies.map(b => b.id.slice(-8)).join(', ');
 
   /**
    * Cancel an orphaned engine order no body owns, confirmed to a terminal
    * status through the executor's bounded safeCancelOrder. An unconfirmed
-   * cancel stays for the next startup, and the bodies the orphan was sized
-   * for get no replacement TP meanwhile. Anything that executed while no body
-   * owned the order is reported with its quantity, never booked.
+   * cancel closes the orphan gate (the order may still be live). A sale found
+   * in the cancel window is reported with its quantity, never booked; when it
+   * cannot be attributed to exactly one body — or the order was already
+   * gated — the gate stays closed on it (maxExecuted > 0 never releases).
    * @param {{order: import('./types').OpenOrder, matchedBodies: Object[], partial: boolean}} entry
    */
   const cancelOrphanEngineOrder = async ({ order, matchedBodies, partial }) => {
     const id8 = order.orderId.slice(0, 8);
     const context = { orderId: order.orderId, clientOrderId: order.clientOrderId, size: order.size, price: order.price };
+    const matchedBodyIds = matchedBodies.map(b => b.id);
     const executor = getOrderExecutor();
     const result = typeof executor.safeCancelOrder === 'function'
       ? await executor.safeCancelOrder(order.orderId)
       : { cancelled: false, filled: false, filledSize: 0 };
     const outcome = classifyBodyTpCancellation(result);
     if (outcome === 'unresolved') {
-      for (const body of matchedBodies) holdBodyTp(body, order.orderId, 'orphan cancel unresolved');
+      orphanGate.add(order.orderId, { matchedBodyIds, executed: order.filledSize, reason: 'cancel not confirmed' });
       logger.warn(
-        `⚠️ [${exchange}] Failed to cancel orphaned engine order ${id8} on ${productId}: cancel not confirmed — leaving it for the next startup${matchedBodies.length ? `; no TP is placed for body ${bodyIds(matchedBodies)} until then` : ''}`,
-        { ...context, error: 'cancel not confirmed', heldBodyIds: matchedBodies.map(b => b.id) }
+        `⚠️ [${exchange}] Failed to cancel orphaned engine order ${id8} on ${productId}: cancel not confirmed — leaving it for the next startup; the orphan gate stays closed until it is resolved`,
+        { ...context, error: 'cancel not confirmed', matchedBodyIds }
       );
       return;
     }
     const executed = Math.max(Number(result.filledSize) || 0, Number(order.filledSize) || 0);
     if (executed > 0 || outcome === 'filled') {
+      if (orphanGate.get(order.orderId) || matchedBodies.length !== 1) {
+        orphanGate.add(order.orderId, { matchedBodyIds, executed, reason: 'executed while no body owned it' });
+      }
       logger.warn(
         `⚠️ [${exchange}] Orphaned engine order ${id8} on ${productId} ${outcome === 'filled' ? 'filled before its cancel took' : `${partial ? 'remainder ' : ''}cancelled`} — ${executed} ${baseCurrency} executed while no body owned it (not booked); manual review required`,
-        { ...context, outcome, executedSize: executed }
+        { ...context, outcome, executedSize: executed, matchedBodyIds }
       );
       return;
     }
-    tpHolds.releaseOrder(order.orderId, 'its cancel is confirmed with nothing executed');
+    orphanGate.remove(order.orderId, 'its cancel is confirmed with nothing executed');
     logger.info(
       `🧹 [${exchange}] Cancelled orphaned engine order ${id8} on ${productId}: ${order.size} ${baseCurrency} @ ${fmtPrice(order.price)} (no body owns it)`,
       context
@@ -1126,43 +1119,35 @@ const createStartupRecovery = ({
    * engine order placed before tagging — is left alone, because acting on it
    * could sell assets that are not this engine's. Runs before
    * placeMissingBodyTakeProfits so a body whose orphan was cancelled is given
-   * a correctly sized TP there. Never throws: a failure is logged, and the
-   * bodies it may concern are held rather than given a possibly-second TP.
+   * a correctly sized TP there. Never throws: a failure closes the orphan
+   * gate (src/orphan-gate.js) rather than risk a second TP.
    * @param {import('./types').OpenOrder[]} exchangeOpenOrders
    */
   const rectifyUntrackedExchangeSells = async (exchangeOpenOrders) => {
     try {
       await planAndRectifyUntrackedSells(exchangeOpenOrders);
     } catch (err) {
-      // Without a plan we cannot tell which bodies an orphan of ours was
-      // sized for, so while any of this fund's sells is untracked, no TP-less
-      // body gets a TP this run.
-      let ownOrphan;
-      try {
-        const tracked = new Set([positionState.activeTpOrderId, ...(positionState.celestialBodies || []).map(b => b.tpOrderId)]);
-        ownOrphan = exchangeOpenOrders.some(o => !tracked.has(o.orderId) && isEngineClientOrderId(o.clientOrderId, exchange, pair));
-      } catch {
-        ownOrphan = true;
-      }
-      const held = ownOrphan ? (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0) : [];
-      for (const body of held) holdBodyTp(body, null, 'orphan rectification failed');
+      // Unclassified orphans: a sentinel keeps the gate closed until the next
+      // startup re-plans them.
+      orphanGate.addUnknown(`rectification failed: ${err.message}`);
       logger.warn(
-        `⚠️ [${exchange}] Orphaned-order rectification failed: ${err.message} — startup continues${held.length ? `; no TP is placed for body ${bodyIds(held)} this run` : ''}`,
-        { error: err.message, heldBodyIds: held.map(b => b.id) }
+        `⚠️ [${exchange}] Orphaned-order rectification failed: ${err.message} — startup continues with the orphan gate closed until the next startup`,
+        { error: err.message }
       );
     }
   };
 
-  /** One adopt or cancel; a failure is contained to its own order. */
+  /** One adopt or cancel; a failure is contained to its own order (and gates it). */
   const containOrphanAction = async (order, bodies, run) => {
     try {
       await run();
     } catch (err) {
-      const held = bodies.filter(b => b.tpOrderId !== order.orderId);
-      for (const body of held) holdBodyTp(body, order.orderId, 'orphan action failed');
+      if (!bodies.some(b => b.tpOrderId === order.orderId)) {
+        orphanGate.add(order.orderId, { matchedBodyIds: bodies.map(b => b.id), executed: order.filledSize, reason: `rectification failed: ${err.message}` });
+      }
       logger.warn(
-        `⚠️ [${exchange}] Could not rectify orphaned engine order ${order.orderId.slice(0, 8)} on ${productId}: ${err.message} — leaving it for the next startup${held.length ? `; no TP is placed for body ${bodyIds(held)} until then` : ''}`,
-        { orderId: order.orderId, clientOrderId: order.clientOrderId, error: err.message, heldBodyIds: held.map(b => b.id) }
+        `⚠️ [${exchange}] Could not rectify orphaned engine order ${order.orderId.slice(0, 8)} on ${productId}: ${err.message} — leaving it for the next startup`,
+        { orderId: order.orderId, clientOrderId: order.clientOrderId, error: err.message }
       );
     }
   };
@@ -1185,18 +1170,18 @@ const createStartupRecovery = ({
     }
     const intentFor = (order) => intentByOrder.get(order.clientOrderId) || intentByOrder.get(order.orderId);
     // A body an unresolved intent was placing a TP for is reserved for the
-    // order that intent names: no heuristic match may take it.
+    // order that intent names, and a body another gated order may be selling
+    // is not free either: nothing is adopted onto them.
     const reservedBodyIds = new Set(intents.map(i => i.bodyId).filter(Boolean));
-    const isAdoptionBlocked = (body) => reservedBodyIds.has(body.id) || tpHolds.has(body.id);
+    const isAdoptionBlocked = (body, order) => reservedBodyIds.has(body.id) || orphanGate.isCandidate(body.id, order.orderId);
 
-    // Holds from an earlier run whose order is no longer open: re-check that
-    // order (released only when terminal with nothing executed). An order
-    // still open is re-planned below like any other orphan.
+    // Gated orders that are no longer open: re-check them now (an order still
+    // open is re-planned below like any other orphan).
     const openIds = new Set(exchangeOpenOrders.map(o => o.orderId));
-    await tpHolds.recheck({
-      bodies: positionState.celestialBodies || [],
-      getOrderStatus: (orderId) => lookupOrNull('getOrder', orderId, getAdapter().getOrder(orderId)),
-      skip: (held) => openIds.has(held.orderId),
+    await orphanGate.recheck({
+      getOrder: (orderId) => getAdapter().getOrder(orderId),
+      getOpenOrders: async () => exchangeOpenOrders,
+      skip: (entry) => openIds.has(entry.orderId),
     });
 
     const plan = planUntrackedSellRectification({
@@ -1226,22 +1211,25 @@ const createStartupRecovery = ({
         { orderId: order.orderId, clientOrderId: order.clientOrderId ?? null, size: order.size, price: order.price }
       );
     }
-    // Cancels (and the holds an unconfirmed one creates) resolve first, so
-    // no order is adopted onto a body a competing orphan may still sell.
+    // Cancels (and the gate entries an unconfirmed one adds) resolve first,
+    // so no order is adopted onto a body a competing orphan may still sell.
     for (const entry of plan.cancel) {
       await containOrphanAction(entry.order, entry.matchedBodies, () => cancelOrphanEngineOrder(entry));
     }
     let adopted = 0;
     for (const { body, order } of plan.adopt) {
-      if (isAdoptionBlocked(body)) {
+      if (isAdoptionBlocked(body, order)) {
+        // Left live and unowned: it is gated too.
+        orphanGate.add(order.orderId, { matchedBodyIds: [body.id], executed: order.filledSize, reason: 'adoption blocked by another gated orphan' });
         logger.warn(
-          `⚠️ [${exchange}] Not adopting orphaned engine TP ${order.orderId.slice(0, 8)} for body ${body.id.slice(-8)}: the body's TP is held while another orphan sized for it may be live — leaving the order for the next startup`,
-          { orderId: order.orderId, clientOrderId: order.clientOrderId, bodyId: body.id, hold: tpHolds.get(body.id) }
+          `⚠️ [${exchange}] Not adopting orphaned engine TP ${order.orderId.slice(0, 8)} for body ${body.id.slice(-8)}: another orphan sized for that body may still be live — leaving the order for the next startup`,
+          { orderId: order.orderId, clientOrderId: order.clientOrderId, bodyId: body.id }
         );
         continue;
       }
       await containOrphanAction(order, [body], () => {
         adoptOrphanBodyTp(body, order);
+        orphanGate.remove(order.orderId, `adopted by body ${body.id.slice(-8)}`);
         adopted++;
       });
     }
@@ -1251,8 +1239,14 @@ const createStartupRecovery = ({
   const placeMissingBodyTakeProfits = async () => {
     // Ensure all celestial bodies have TP orders
     // (covers bodies with null tpOrderId from saved state, e.g. after a cancelled TP wasn't re-placed)
-    const bodiesNeedingTp = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0
-      && !tpHolds.has(b.id));
+    const bodiesNeedingTp = (positionState.celestialBodies || []).filter(b => !b.tpOrderId && b.assetQty > 0);
+    if (bodiesNeedingTp.length > 0 && orphanGate.isClosed()) {
+      logger.warn(
+        `🚧 [${exchange}] ${bodiesNeedingTp.length} celestial bodies need TP orders, but the orphan gate is closed — none placed: ${orphanGate.describe()}`,
+        { bodyIds: bodiesNeedingTp.map(b => b.id) }
+      );
+      return;
+    }
     if (bodiesNeedingTp.length > 0) {
       logger.info(`🔧 [${exchange}] ${bodiesNeedingTp.length} celestial bodies need TP orders`);
       for (const body of bodiesNeedingTp) {
@@ -1336,11 +1330,10 @@ const createStartupRecovery = ({
     let hasSavedState;
     try {
       hasSavedState = loadLiveState();
-      // A hold with no known orphan (a failed rectification pass) is re-planned
-      // from scratch below; the rest are re-checked against their order.
-      for (const held of tpHolds.list()) {
-        if (!held.orderId) tpHolds.release(held.bodyId, 're-planned at startup');
-      }
+      // Round-2 per-body holds become gate entries; sentinels (orphans a
+      // failed pass could not classify) are re-planned from scratch below.
+      orphanGate.migrateLegacyHolds();
+      orphanGate.clearUnknown();
       fillLedger.resumeBuyCorrections();
       fillLedger.resumeSellCorrections();
     } catch (err) {

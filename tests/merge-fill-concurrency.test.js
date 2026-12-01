@@ -1382,64 +1382,64 @@ describe('TP safety net — long deferral warning (review round 1, M5)', () => {
   });
 });
 
-// A TP hold (an orphan sized for the body may still be live) must not be
-// sidestepped: not by a direct placement, and not by merging the body away.
-describe('TP holds are enforced everywhere (review round 2, A)', () => {
-  const hold = (eng, bodyId) => {
-    eng._getPositionState().tpHolds = { [bodyId]: { orderId: 'orphan-held-1', reason: 'orphan cancel unresolved', since: Date.now() } };
+// The fund-level orphan gate (review round 3): while any orphan may still be
+// live, no TP is placed for a body without one and nothing is merged — a
+// merge needs a new TP for the merged body. Bodies with a TP keep it.
+describe('the orphan gate is enforced everywhere (review rounds 2-3, A)', () => {
+  const closeGate = (eng) => {
+    eng._getPositionState().orphanGate = { orders: { 'orphan-gated-1': { matchedBodyIds: [], maxExecuted: 0, reason: 'cancel unconfirmed', since: Date.now() } } };
   };
 
-  it('placeBodyTp refuses a held body', async () => {
+  it('placeBodyTp refuses a body without a TP; a body that has one keeps it', async () => {
     const placed = [];
+    const cancelled = [];
     const eng = makeEngine({
-      bodies: [makeBody('held-direct', 50000, 0.01, null)],
-      executor: { placeBodyTpOrder: async (_q, _p, bodyId) => { placed.push(bodyId); return { success: true, orderId: 'tp-x' }; } },
+      bodies: [makeBody('gated-none', 50000, 0.01, null), makeBody('gated-has', 51000, 0.01, 'tp-gated-has')],
+      executor: {
+        placeBodyTpOrder: async (_q, _p, bodyId) => { placed.push(bodyId); return { success: true, orderId: 'tp-x' }; },
+        cancelBodyTpOrder: async (bodyId) => { cancelled.push(bodyId); return { cancelled: true }; },
+      },
     });
-    hold(eng, 'held-direct');
-    const body = eng._getPositionState().celestialBodies[0];
-    assert.equal(await eng._test.placeBodyTp(body), false);
+    closeGate(eng);
+    const [none, hasTp] = eng._getPositionState().celestialBodies;
+    assert.equal(await eng._test.placeBodyTp(none), false);
     await eng._test.ensureTakeProfitPlaced();
     assert.deepEqual(placed, []);
-    assert.equal(body.tpOrderId, null);
+    assert.deepEqual(cancelled, [], 'existing TPs are untouched');
+    assert.equal(none.tpOrderId, null);
+    assert.equal(hasTp.tpOrderId, 'tp-gated-has');
   });
 
-  for (const which of ['source', 'target']) {
-    it(`a manual roll-up is refused while its ${which} is held`, async () => {
-      const eng = makeEngine({
-        bodies: [makeBody('roll-src', 50000, 0.01, which === 'source' ? null : 'tp-roll-src'), makeBody('roll-tgt', 51000, 0.02, which === 'target' ? null : 'tp-roll-tgt')],
-      });
-      hold(eng, which === 'source' ? 'roll-src' : 'roll-tgt');
-      const result = await eng.manualMergeBody('roll-src', { targetId: 'roll-tgt' });
-      assert.equal(result.success, false);
-      assert.match(result.message, /TP is held/);
-      assert.equal(eng._getPositionState().celestialBodies.length, 2);
+  it('a manual roll-up is refused while the gate is closed (the merged body would need a new TP)', async () => {
+    const eng = makeEngine({
+      bodies: [makeBody('roll-src', 50000, 0.01, 'tp-roll-src'), makeBody('roll-tgt', 51000, 0.02, null)],
     });
-  }
+    closeGate(eng);
+    const result = await eng.manualMergeBody('roll-src', { targetId: 'roll-tgt' });
+    assert.equal(result.success, false);
+    assert.match(result.message, /orphan gate/i);
+    assert.equal(eng._getPositionState().celestialBodies.length, 2);
+    assert.equal(eng._getPositionState().celestialBodies[0].tpOrderId, 'tp-roll-src', 'nothing was cancelled');
+  });
 
-  it('Collapse All is refused while any body is held', async () => {
+  it('Collapse All is refused while the gate is closed', async () => {
     const eng = makeEngine({
       bodies: [makeBody('col-a', 50000, 0.01, 'tp-col-a'), makeBody('col-b', 51000, 0.02, null), makeBody('col-c', 52000, 0.02, 'tp-col-c')],
     });
-    hold(eng, 'col-b');
+    closeGate(eng);
     const result = await eng.rollupAllBodies();
     assert.equal(result.success, false);
-    assert.match(result.message, /held/);
+    assert.match(result.message, /orphan gate/i);
     assert.equal(eng._getPositionState().celestialBodies.length, 3);
   });
 
-  it('dust consolidation skips a held dust body and never merges into a held body', async () => {
-    const merges = [];
+  it('dust consolidation is skipped while the gate is closed, without a failure cooldown', async () => {
     const eng = makeEngine({
-      bodies: [makeBody('dust-held', 50000, 0.00005, null), makeBody('dust-tgt-held', 50001, 0.02, null)],
-      executor: { cancelBodyTpOrder: async (bodyId) => { merges.push(bodyId); return { cancelled: true }; } },
+      bodies: [makeBody('dust-gated', 50000, 0.00005, null), makeBody('dust-tgt', 50001, 0.02, null)],
     });
-    hold(eng, 'dust-held');
+    closeGate(eng);
     await eng._test.consolidateDustBodies();
-    assert.equal(eng._getPositionState().celestialBodies.length, 2, 'held dust is not merged');
-
-    eng._getPositionState().tpHolds = { 'dust-tgt-held': { orderId: 'o', reason: 'r', since: 0 } };
-    await eng._test.consolidateDustBodies();
-    assert.equal(eng._getPositionState().celestialBodies.length, 2, 'nothing merges into a held body');
+    assert.equal(eng._getPositionState().celestialBodies.length, 2);
     assert.equal(eng._test.getFlags().dustMergeRetryAfter, 0, 'skipped, not a failure cooldown');
   });
 });

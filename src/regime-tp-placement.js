@@ -47,9 +47,9 @@ const createTpPlacement = ({
   positionState, fillLedger, regimeDetector, getMacroRegime, positionSizer,
   // Placement guard and log throttle owned by the engine
   tpPlacementInFlight, dustWaitLoggedQty,
-  // TP holds (src/tp-holds.js): an orphan sized for the body may still be
-  // live, so placeBodyTp places none for it until the hold is released.
-  tpHolds = { has: () => false },
+  // The fund-level orphan gate (src/orphan-gate.js): while it is closed no TP
+  // is placed for a body that lacks one.
+  orphanGate = { isClosed: () => false, describe: () => '' },
   getAdapter, getOrderExecutor, getMarketState, getPriceIncrement, getProductDetails,
   lookupOrNull,
   // Live fill pipeline
@@ -58,7 +58,7 @@ const createTpPlacement = ({
   saveLiveStateGuarded,
 }) => {
   const negativePnlLoggedPrice = new WeakMap(); // body -> last rejected TP price; no persisted state
-  const heldLogged = new Map(); // bodyId -> orphan order id last logged as holding its TP
+  let gateLoggedFor = null; // gate description last logged by placeBodyTp
 
   /**
    * Calculate base dynamic TP percentage (without tier adjustments)
@@ -243,13 +243,15 @@ const createTpPlacement = ({
       return false;
     }
 
-    if (tpHolds.has(body.id)) {
-      if (heldLogged.get(body.id) !== tpHolds.get?.(body.id)?.orderId) {
-        heldLogged.set(body.id, tpHolds.get?.(body.id)?.orderId);
-        logger.warn(`⚠️ [${exchange}] Body ${body.id.slice(-8)} TP is held (an orphaned order sized for it may still be live) — not placing a second TP`, { bodyId: body.id, hold: tpHolds.get?.(body.id) ?? null });
+    if (orphanGate.isClosed()) {
+      const gate = orphanGate.describe();
+      if (gateLoggedFor !== gate) {
+        gateLoggedFor = gate;
+        logger.warn(`🚧 [${exchange}] Orphan gate closed — not placing a TP for body ${body.id.slice(-8)} (or any body without one): ${gate}`, { bodyId: body.id });
       }
       return false;
     }
+    gateLoggedFor = null;
 
     // Prevent concurrent TP placement for the same body (race between fill handler and safety-net loop)
     if (tpPlacementInFlight.has(body.id)) {
@@ -455,7 +457,9 @@ const createTpPlacement = ({
       return;
     }
 
-    // Legacy path for untracked core position
+    // Legacy path for untracked core position. A gated orphan may be selling
+    // this very position, so no legacy TP is (re)placed while the gate is closed.
+    if (orphanGate.isClosed()) return;
     const tpPrice = calculateDynamicTP();
 
     const { sellQty, holdbackQty, profitAssetValue } = positionSizer.calculateTakeProfitSize(

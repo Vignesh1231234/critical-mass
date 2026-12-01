@@ -47,8 +47,8 @@ const createReconcileLoop = ({
   cancelBodyTpForReplace, placeBodyTp,
   // Steps a pass runs before it dispatches its own
   reconcilePendingPlacements, completeOwedCycleReset,
-  // Re-check TP holds (tp-holds.js) so a hold is released once its orphan ends
-  recheckTpHolds = async () => {},
+  // Re-check the orphan gate (orphan-gate.js) so an entry leaves once its order ends unfilled
+  recheckOrphanGate = async () => {},
   // State persistence (regime-state-persistence)
   saveLiveState,
 }) => {
@@ -541,8 +541,8 @@ const createReconcileLoop = ({
       fillLedger.resumeBuyCorrections();
       fillLedger.resumeSellCorrections();
       await reconcilePendingPlacements();
-      await recheckTpHolds().catch((err) => {
-        logger.warn(`⚠️ [${exchange}] TP hold re-check failed (will retry next reconcile): ${err.message}`, { error: err.message });
+      await recheckOrphanGate().catch((err) => {
+        logger.warn(`⚠️ [${exchange}] Orphan gate re-check failed (will retry next reconcile): ${err.message}`, { error: err.message });
       });
       await completeOwedCycleReset().catch((err) => {
         logger.error(`❌ [${exchange}] Owed cycle reset failed (will retry next reconcile): ${err.message}`, { error: err.message });

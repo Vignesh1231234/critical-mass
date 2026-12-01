@@ -292,18 +292,18 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.ok(!lines.some(([level, line]) => level === 'warn' && line.includes('was not placed by this fund')), 'info, not a warning');
   });
 
-  it('cancels the remainder of a partially filled tagged orphan no body matches, warning with the executed quantity', async () => {
+  it('cancels the remainder of a partially filled tagged orphan no body matches, warning with the executed quantity and gating the fund', async () => {
     const pair = nextPair();
     const orphan = sell(pair, { size: 0.003, originalSize: 0.005, filledSize: 0.002, status: 'PARTIALLY_FILLED' });
-    const { events, lines } = await startWith(pair, [makeBody()], {
+    const { eng, events, lines } = await startWith(pair, [makeBody()], {
       openOrders: () => [orphan],
       getOrder: async () => ({ status: 'CANCELLED', filledSize: 0.002 }),
     });
 
-    assert.deepEqual(events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder'], 'remainder cancelled, then the body gets its own TP');
-    assert.equal(events[0][1], orphan.orderId);
+    assert.deepEqual(events, [['cancelOrder', orphan.orderId]], 'remainder cancelled; its unbooked sale cannot be attributed, so the gate closes and no TP is placed');
     assert.ok(has(lines, 'warn', `${orphan.orderId.slice(0, 8)}`));
     assert.ok(has(lines, 'warn', '0.002 BTC executed'), JSON.stringify(lines.filter(l => l[0] === 'warn')));
+    assert.equal(eng._getPositionState().orphanGate.orders[orphan.orderId].maxExecuted, 0.002);
   });
 
   it('a partially filled tagged orphan sized for a body (by its original size) is adopted — the normal partial path books it', async () => {
@@ -346,12 +346,13 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
   it('a fill discovered while cancelling an orphan is reported with the executed quantity', async () => {
     const pair = nextPair();
     const orphan = sell(pair, { size: 0.004, originalSize: 0.004 });
-    const { lines } = await startWith(pair, [], {
+    const { eng, lines } = await startWith(pair, [], {
       openOrders: () => [orphan],
       safeCancelOrder: async () => ({ cancelled: false, filled: true, filledSize: 0.004 }),
     });
     assert.ok(has(lines, 'warn', `${orphan.orderId.slice(0, 8)}`));
     assert.ok(has(lines, 'warn', '0.004 BTC executed'), JSON.stringify(lines.filter(l => l[0] === 'warn')));
+    assert.equal(eng._getPositionState().orphanGate.orders[orphan.orderId].maxExecuted, 0.004, 'an unattributable sale keeps the gate closed');
   });
 
   it('a failing orphan cancel or adoption never fails the fund\'s start, and the other orphans are still handled', async () => {
@@ -453,9 +454,10 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     assert.deepEqual(describePlacementIntents('coinbase', pair), [], 'intent resolved');
   });
 
-  // --- review round 2 -------------------------------------------------------
+  // --- review rounds 2 and 3: the fund-level orphan gate --------------------
 
   const twin = (id) => makeBody({ id, buyOrders: [{ orderId: `buy-${id}`, price: 90000, assetQty: 0.01, sizeUsdc: 900 }], sourceOrderIds: [`buy-${id}`] });
+  const gateOf = (eng) => eng._getPositionState().orphanGate?.orders || {};
 
   it('B: a body an unresolved intent targets is reserved — a second same-size orphan is cancelled, not adopted, and the reconciler attaches the intended order', async () => {
     const { size, price } = await plannedTpFor(twin('probe-b'));
@@ -473,23 +475,25 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     });
     assert.equal(bodies[0].tpOrderId, null, 'the stray is not adopted onto the reserved body');
     assert.deepEqual(events.filter(e => e[0] === 'cancelOrder'), [['cancelOrder', stray.orderId]], 'the stray is cancelled; the intended order is untouched');
+    assert.deepEqual(gateOf(eng), {}, 'a confirmed clean cancel leaves nothing gated');
 
     await eng._test.reconcilePendingPlacements();
     assert.equal(eng._getPositionState().celestialBodies[0].tpOrderId, intended.orderId);
   });
 
-  it('C: cancels and holds resolve before any adoption — a partial and an unfilled orphan for one body', async () => {
+  it('C: cancels resolve before any adoption — a partial and an unfilled orphan for one body', async () => {
     const { size, price } = await plannedTpFor(makeBody());
     const pair = nextPair();
     const partial = sell(pair, { size: size - 0.002, originalSize: size, filledSize: 0.002, price, status: 'PARTIALLY_FILLED', createdTime: '2026-11-21T08:00:00Z' });
     const unfilled = sell(pair, { size, originalSize: size, price, createdTime: '2026-11-21T07:00:00Z' });
-    const { sequence, bodies } = await startWith(pair, [makeBody()], { openOrders: () => [unfilled, partial] });
+    const { sequence, bodies, eng } = await startWith(pair, [makeBody()], { openOrders: () => [unfilled, partial] });
 
     assert.equal(bodies[0].tpOrderId, partial.orderId, 'the partial is adopted so its sale is booked');
     assert.deepEqual(sequence, [['cancel', unfilled.orderId], ['adopt', partial.orderId, BODY_ID]], 'the competing cancel is resolved first');
+    assert.deepEqual(gateOf(eng), {});
   });
 
-  it('C: an unconfirmed cancel of a competing orphan holds the body — nothing is adopted onto it and no TP is placed', async () => {
+  it('C / P1#2: an unconfirmed cancel of a competing orphan gates both — the left-behind winner too — and nothing is adopted or placed', async () => {
     const { size, price } = await plannedTpFor(makeBody());
     const pair = nextPair();
     const first = sell(pair, { size, originalSize: size, price, createdTime: '2026-11-21T07:00:00Z' });
@@ -498,13 +502,59 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
       openOrders: () => [first, second],
       cancelOrder: async () => ({ success: false }),
     });
-    assert.equal(bodies[0].tpOrderId, null, 'not adopted onto a held body');
+    assert.equal(bodies[0].tpOrderId, null, 'not adopted while a competing orphan may be live');
     assert.deepEqual(events, [['cancelOrder', second.orderId]], 'no TP placed');
-    assert.ok(eng._getPositionState().tpHolds?.[BODY_ID]);
+    assert.deepEqual(Object.keys(gateOf(eng)).sort(), [first.orderId, second.orderId].sort(), 'each order has its own entry');
+    assert.deepEqual(gateOf(eng)[first.orderId].matchedBodyIds, [BODY_ID]);
     assert.ok(has(lines, 'warn', `Not adopting orphaned engine TP ${first.orderId.slice(0, 8)}`));
   });
 
-  it('F: a hold is persisted; on restart a held order that ended unfilled releases the body, which then gets its TP', async () => {
+  it('P1#3: a confirmed cancel that found execution on an ambiguous orphan gates every candidate body — no full-size TPs, even after a restart', async () => {
+    const { size, price } = await plannedTpFor(twin('probe-p13'));
+    const pair = nextPair();
+    const orphan = sell(pair, { size, originalSize: size, price });
+    const opts = {
+      openOrders: () => [orphan],
+      safeCancelOrder: async () => ({ cancelled: true, filled: false, filledSize: 0.003 }),
+      getOrder: async () => ({ status: 'CANCELLED', filledSize: 0.003 }),
+    };
+    const first = await startWith(pair, [twin('twin-a'), twin('twin-b')], opts);
+    assert.deepEqual(first.events.filter(e => e[0] === 'placeBodyTpOrder'), []);
+    assert.deepEqual(gateOf(first.eng)[orphan.orderId], { ...gateOf(first.eng)[orphan.orderId], matchedBodyIds: ['twin-a', 'twin-b'], maxExecuted: 0.003 });
+    await first.eng.stop();
+
+    const second = await startWith(pair, [], { ...opts, openOrders: () => [] });
+    assert.deepEqual(second.events.filter(e => e[0] === 'placeBodyTpOrder'), [], 'still gated after the restart');
+    assert.equal(gateOf(second.eng)[orphan.orderId].maxExecuted, 0.003);
+  });
+
+  it('P1#1 / D: two unresolved orphans are two entries; the reconcile tick releases each only when its order ends unfilled, and the gate opens when both have', async () => {
+    const { size, price } = await plannedTpFor(twin('probe-d'));
+    const pair = nextPair();
+    const o1 = sell(pair, { size, originalSize: size, price });
+    const o2 = sell(pair, { size: size / 2, originalSize: size / 2, price }); // sized for no body
+    const done = new Set();
+    const { eng, events } = await startWith(pair, [twin('twin-a'), twin('twin-b')], {
+      openOrders: () => [o1, o2].filter(o => !done.has(o.orderId)),
+      cancelOrder: async () => ({ success: false }),
+      getOrder: async (orderId) => ({ status: done.has(orderId) ? 'CANCELLED' : 'OPEN', filledSize: 0 }),
+    });
+    assert.deepEqual(Object.keys(gateOf(eng)).sort(), [o1.orderId, o2.orderId].sort());
+
+    done.add(o1.orderId);
+    await eng._test.reconcileTick();
+    assert.deepEqual(Object.keys(gateOf(eng)), [o2.orderId], 'one released, the other still gates the fund');
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(events.filter(e => e[0] === 'placeBodyTpOrder'), [], 'the gate is still closed');
+
+    done.add(o2.orderId);
+    await eng._test.reconcileTick();
+    assert.deepEqual(gateOf(eng), {});
+    await eng._test.ensureTakeProfitPlaced();
+    assert.deepEqual(events.filter(e => e[0] === 'placeBodyTpOrder').map(e => e[1]).sort(), ['twin-a', 'twin-b']);
+  });
+
+  it('F: the gate is persisted; on restart an order that ended unfilled leaves it and the bodies get their TPs', async () => {
     const { size, price } = await plannedTpFor(twin('probe-f1'));
     const pair = nextPair();
     const orphan = sell(pair, { size, originalSize: size, price });
@@ -515,16 +565,16 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
       getOrder: async () => ({ status: state === 'open' ? 'OPEN' : 'CANCELLED', filledSize: 0 }),
     };
     const first = await startWith(pair, [twin('twin-a'), twin('twin-b')], opts);
-    assert.deepEqual(Object.keys(first.eng._getPositionState().tpHolds).sort(), ['twin-a', 'twin-b']);
+    assert.deepEqual(gateOf(first.eng)[orphan.orderId].matchedBodyIds, ['twin-a', 'twin-b']);
     await first.eng.stop();
 
     state = 'cancelled';
     const second = await startWith(pair, [], opts);
-    assert.equal(second.eng._getPositionState().tpHolds, undefined, 'released after re-checking the order');
+    assert.deepEqual(gateOf(second.eng), {}, 'released after re-checking the order');
     assert.deepEqual(second.events.map(e => e[0]), ['placeBodyTpOrder', 'placeBodyTpOrder']);
   });
 
-  it('F: a held order that executed while the engine was stopped keeps the hold on restart — no full-size TP', async () => {
+  it('F: an order that executed while the engine was stopped keeps the gate closed on restart — no full-size TP', async () => {
     const { size, price } = await plannedTpFor(twin('probe-f2'));
     const pair = nextPair();
     const orphan = sell(pair, { size, originalSize: size, price });
@@ -540,33 +590,26 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     state = 'executed';
     const second = await startWith(pair, [], opts);
     assert.deepEqual(second.events, [], 'no TP for a body whose orphan sold');
-    assert.deepEqual(Object.keys(second.eng._getPositionState().tpHolds).sort(), ['twin-a', 'twin-b']);
+    assert.equal(gateOf(second.eng)[orphan.orderId].maxExecuted, 0.003);
     assert.ok(has(second.lines, 'warn', '0.003 BTC executed'));
     await second.eng._test.ensureTakeProfitPlaced();
     assert.deepEqual(second.events, []);
   });
 
-  it('D: the reconcile tick releases a hold once its order is terminal and unfilled, and the safety net then places the TP', async () => {
-    const { size, price } = await plannedTpFor(twin('probe-d'));
+  it('migrates a round-2 per-body tpHolds entry from saved state into the gate', async () => {
     const pair = nextPair();
-    const orphan = sell(pair, { size, originalSize: size, price });
-    let state = 'open';
-    const { eng, events } = await startWith(pair, [twin('twin-a'), twin('twin-b')], {
-      openOrders: () => (state === 'open' ? [orphan] : []),
-      cancelOrder: async () => ({ success: false }),
-      getOrder: async (orderId) => ({ status: orderId === orphan.orderId && state !== 'open' ? 'CANCELLED' : 'OPEN', filledSize: 0 }),
-    });
-    await eng._test.recheckTpHolds();
-    assert.ok(eng._getPositionState().tpHolds, 'still live: still held');
-
-    state = 'cancelled';
-    await eng._test.reconcileTick();
-    assert.equal(eng._getPositionState().tpHolds, undefined);
-    await eng._test.ensureTakeProfitPlaced();
-    assert.deepEqual(events.filter(e => e[0] === 'placeBodyTpOrder').map(e => e[1]).sort(), ['twin-a', 'twin-b']);
+    const orphanId = 'legacy-held-order-1';
+    const ctx = makeEngine(pair, { getOrder: async () => ({ status: 'CANCELLED', filledSize: 0.001 }) });
+    ctx.eng._getPositionState().celestialBodies = [twin('twin-a')];
+    ctx.eng._getPositionState().tpHolds = { 'twin-a': { orderId: orphanId, reason: 'orphan cancel unresolved', since: 1 } };
+    assert.equal((await ctx.eng.start()).success, true);
+    assert.equal(ctx.eng._getPositionState().tpHolds, undefined);
+    assert.deepEqual(gateOf(ctx.eng)[orphanId].matchedBodyIds, ['twin-a']);
+    assert.equal(gateOf(ctx.eng)[orphanId].maxExecuted, 0.001, 're-checked: it executed, so it stays');
+    assert.deepEqual(ctx.events, []);
   });
 
-  it('D/E: held bodies appear in the hourly summary, and rebuildTP reports them instead of claiming success', async (t) => {
+  it('E: while the gate is closed, rebuildTP reports it instead of claiming success, and the hourly summary lists it', async (t) => {
     const { size, price } = await plannedTpFor(twin('probe-e'));
     const pair = nextPair();
     const orphan = sell(pair, { size, originalSize: size, price });
@@ -577,14 +620,13 @@ describe('startup rectifies this fund\'s orphaned engine sells', () => {
     eng._test.setRunning(true);
     const result = await eng.rebuildTP();
     assert.equal(result.success, false);
-    assert.match(result.message, /held/);
-    assert.match(result.message, /twin-a/);
-    assert.deepEqual(events.filter(e => e[0] === 'placeBodyTpOrder'), [], 'the rebuild does not bypass the hold');
+    assert.match(result.message, /orphan gate/i);
+    assert.match(result.message, new RegExp(orphan.orderId.slice(0, 8)));
+    assert.deepEqual(events.filter(e => e[0] === 'placeBodyTpOrder'), [], 'the rebuild does not bypass the gate');
 
     const later = Date.now() + 2 * 60 * 60 * 1000; // past the hourly summary's interval
     t.mock.method(Date, 'now', () => later);
     const { lines } = await captureLogs(() => eng._test.updateMetrics());
-    assert.ok(has(lines, 'warn', 'TP held'), JSON.stringify(lines.slice(0, 5)));
+    assert.ok(has(lines, 'warn', 'Orphan gate closed'), JSON.stringify(lines.slice(0, 5)));
   });
 });
-

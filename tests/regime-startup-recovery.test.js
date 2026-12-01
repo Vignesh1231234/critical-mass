@@ -248,7 +248,7 @@ describe('restore-to-startup recovery-buy ownership (#1893)', () => {
 });
 
 describe('orphan rectification never fails the fund\'s start (review round 1, M3)', () => {
-  it('a throwing rectification pass is logged, startup completes, and TP-less bodies are held while one of this fund\'s sells is untracked', async () => {
+  it('a throwing rectification pass is logged, startup completes, and a sentinel closes the orphan gate until the next startup re-plans', async () => {
     const { createEngineClientOrderId } = require('../src/engine-client-order-id');
     const warnings = [];
     const orphan = {
@@ -268,18 +268,21 @@ describe('orphan rectification never fails the fund\'s start (review round 1, M3
     assert.ok(warnings.some(w => w.includes('Orphaned-order rectification failed: sizing exploded')), warnings.join('\n'));
     assert.ok(!calls.includes('placeBodyTp'), 'no possibly-second TP beside an orphan nobody could classify');
     assert.ok(calls.includes('saveLiveState'));
-  });
+    const gated = Object.keys(positionState.orphanGate?.orders || {});
+    assert.equal(gated.length, 1);
+    assert.match(gated[0], /^unknown:/);
 
-  it('with no untracked sell of this fund, a failing pass holds nothing', async () => {
-    const { api, calls, positionState } = make({
-      planBodyTp: () => { throw new Error('never reached'); },
+    // The next startup drops the sentinel and re-plans (here: the pass works).
+    const second = make({
       loadLiveState: () => {
-        positionState.celestialBodies = [{ id: 'body-ffffffff', tier: 'ASTEROID', assetQty: 0.01, costBasis: 1, avgPrice: 100, tpOrderId: null, buyOrders: [] }];
+        second.positionState.celestialBodies = [{ id: 'body-eeeeeeee', tier: 'ASTEROID', assetQty: 0.01, costBasis: 1, avgPrice: 100, tpOrderId: null, buyOrders: [] }];
+        second.positionState.orphanGate = positionState.orphanGate;
         return true;
       },
     });
-    await api.restoreAll();
-    assert.ok(calls.includes('placeBodyTp'));
+    await second.api.restoreAll();
+    assert.equal(second.positionState.orphanGate, undefined);
+    assert.ok(second.calls.includes('placeBodyTp'));
   });
 });
 
