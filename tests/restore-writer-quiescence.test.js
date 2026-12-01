@@ -531,12 +531,17 @@ describe('settings route is wired to the quiescence gate', () => {
     assert.deepEqual(res.body.restartedEngines, ['coinbase BTC-USDC']);
   });
 
-  it('stops both UpDown paper books before the archive and reloads them from the restored files after', async () => {
+  it('reloads both paper books and restarts only the one that was running', async () => {
     const order = [];
-    const book = (name) => ({ stop: () => order.push(`${name}:stop`), reload: () => order.push(`${name}:reload`), start: () => order.push(`${name}:start`) });
-    const invoke = setup(okIPC(), [], { extraDeps: { upDipPaper: book('paper'), upDipShadow: book('shadow') } });
+    const book = (name, running) => ({
+      isRunning: () => running,
+      stop: () => { running = false; order.push(`${name}:stop`); },
+      reload: () => order.push(`${name}:reload`),
+      start: () => order.push(`${name}:start`),
+    });
+    const invoke = setup(okIPC(), [], { extraDeps: { upDipPaper: book('paper', false), upDipShadow: book('shadow', true) } });
     await invoke();
-    assert.deepEqual(order, ['paper:stop', 'shadow:stop', 'shadow:reload', 'shadow:start', 'paper:reload', 'paper:start']);
+    assert.deepEqual(order, ['paper:stop', 'shadow:stop', 'shadow:reload', 'shadow:start', 'paper:reload']);
   });
 
   it('holds BTC index history while the archive is applied, even when applying fails', async () => {

@@ -963,6 +963,7 @@ const createUpDownService = (io, deps) => {
   return {
     start,
     stop,
+    reloadState: loadState,
     handlePriceTick,
     getStatus,
     getScorecard: () => scorecard.getMetrics(),
