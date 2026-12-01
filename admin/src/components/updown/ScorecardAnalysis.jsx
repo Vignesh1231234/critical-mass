@@ -47,6 +47,7 @@ function formatHour(hour) {
 
 export default function ScorecardAnalysis() {
   const heatmapHeadingId = useId()
+  const rangeId = useId()
   const [range, setRange] = useState(7)
   // The snapshot remembers which range it answers, so a range switch never
   // shows the previous range's numbers under the new selection.
@@ -108,24 +109,32 @@ export default function ScorecardAnalysis() {
       <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-3">
-            <Link to="/updown" className="text-gray-400 hover:text-white transition-colors">
+            <Link
+              to="/updown"
+              aria-label="Back to UpDown dashboard"
+              className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-sm text-gray-400 hover:text-white focus-visible:outline-2 focus-visible:outline-blue-400 transition-colors"
+            >
               <ArrowLeft size={18} />
             </Link>
             <div>
-              <h2 className="text-lg font-bold">Scorecard Analysis</h2>
+              <h1 className="text-lg font-bold">Scorecard Analysis</h1>
               <div className="text-xs text-gray-400">Perp-long paper book + directional accuracy</div>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {RANGES.map(r => (
-              <Button
-                key={r.days}
-                onClick={() => setRange(r.days)}
-                variant={range === r.days ? 'primary' : 'secondary'} size="compact-xs" className="font-medium"
-              >
-                {r.label}
-              </Button>
-            ))}
+            <div role="group" aria-labelledby={rangeId} className="flex items-center gap-2">
+              <span id={rangeId} className="sr-only">Analysis date range</span>
+              {RANGES.map(r => (
+                <Button
+                  key={r.days}
+                  onClick={() => setRange(r.days)}
+                  aria-pressed={range === r.days}
+                  variant={range === r.days ? 'primary' : 'secondary'} size="compact-xs" className="font-medium"
+                >
+                  {r.label}
+                </Button>
+              ))}
+            </div>
             <Button
               onClick={fetchData}
               disabled={loading}
@@ -188,7 +197,7 @@ export default function ScorecardAnalysis() {
           {/* Accuracy Over Time */}
           {data.accuracyOverTime?.length > 0 && (
             <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <h3 className="text-sm font-semibold mb-3">Accuracy Over Time</h3>
+              <h2 className="text-sm font-semibold mb-3">Accuracy Over Time</h2>
               <div className="h-48">
                 <CartesianChart
                   ariaLabel="Accuracy Over Time chart"
@@ -208,7 +217,7 @@ export default function ScorecardAnalysis() {
           {/* Indicator × Timeframe Heatmap */}
           {data.heatmap && (
             <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <h3 id={heatmapHeadingId} className="text-sm font-semibold mb-3">Indicator × Timeframe Accuracy</h3>
+              <h2 id={heatmapHeadingId} className="text-sm font-semibold mb-3">Indicator × Timeframe Accuracy</h2>
               <div className="overflow-x-auto">
                 <table aria-labelledby={heatmapHeadingId} className="w-full min-w-[600px] table-fixed border-separate border-spacing-1 text-xs">
                   <thead>
@@ -248,7 +257,7 @@ export default function ScorecardAnalysis() {
           {/* Indicator Accuracy Over Time */}
           {data.indicatorAccuracyOverTime?.length > 0 && (
             <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <h3 className="text-sm font-semibold mb-3">Indicator Accuracy Trends</h3>
+              <h2 className="text-sm font-semibold mb-3">Indicator Accuracy Trends</h2>
               <div className="h-56">
                 <CartesianChart
                   ariaLabel="Indicator Accuracy Trends chart"
@@ -273,7 +282,7 @@ export default function ScorecardAnalysis() {
           {/* Weight Evolution */}
           {data.weightEvolution?.length > 0 && (
             <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <h3 className="text-sm font-semibold mb-3">Weight Evolution</h3>
+              <h2 className="text-sm font-semibold mb-3">Weight Evolution</h2>
               <div className="h-48">
                 <CartesianChart
                   ariaLabel="Weight Evolution chart"
@@ -297,15 +306,15 @@ export default function ScorecardAnalysis() {
           {/* Failure Patterns */}
           {data.failurePatterns?.length > 0 && (
             <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <h3 className="text-sm font-semibold mb-3">Failure Patterns</h3>
+              <h2 className="text-sm font-semibold mb-3">Failure Patterns</h2>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="text-gray-400 border-b border-gray-700">
-                      <th className="text-left py-2 pr-4">Indicators</th>
-                      <th className="text-right py-2 px-2">Failure Rate</th>
-                      <th className="text-right py-2 px-2">Failures</th>
-                      <th className="text-right py-2 pl-2">Total</th>
+                      <th scope="col" className="text-left py-2 pr-4">Indicators</th>
+                      <th scope="col" className="text-right py-2 px-2">Failure Rate</th>
+                      <th scope="col" className="text-right py-2 px-2">Failures</th>
+                      <th scope="col" className="text-right py-2 pl-2">Total</th>
                     </tr>
                   </thead>
                   <tbody>

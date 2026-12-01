@@ -75,7 +75,7 @@ export default function SignalPanel({ signal, indicators, position }) {
     <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
       <div className="flex items-center gap-2 mb-3">
         <Signal size={16} className="text-blue-400" />
-        <h3 className="text-sm font-semibold">Signal</h3>
+        <h2 className="text-sm font-semibold">Signal</h2>
       </div>
 
       {/* Current Signal Badge */}

@@ -7,7 +7,7 @@ import { pnlColorClass, signedPrefix } from '../../utils/pnlFormat.mjs'
 // The operator's own contract, typed in from the app, with the Up dip exit rule
 // applied to it. Advice only; saving or clearing here places no order.
 
-const FIELD = 'w-full bg-gray-900 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-blue-500'
+const FIELD = 'w-full bg-gray-900 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400'
 const ACTION_STYLE = {
   EXIT: 'text-amber-300 border-amber-700 bg-amber-900/30',
   CHECK_APP: 'text-red-300 border-red-700 bg-red-900/30',

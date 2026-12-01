@@ -62,6 +62,7 @@ export default function TradeHistory() {
   const costId = useId()
   const returnId = useId()
   const noteId = useId()
+  const directionId = useId()
   const boughtId = useId()
   const costErrorId = useId()
   const returnErrorId = useId()
@@ -202,7 +203,7 @@ export default function TradeHistory() {
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <History size={16} className="text-emerald-400" />
-          <h3 className="text-sm font-semibold">Trade History</h3>
+          <h2 className="text-sm font-semibold">Trade History</h2>
           {summary && (
             <span className="text-xs text-gray-400">{plural(summary.count, "trade")}</span>
           )}
@@ -282,7 +283,7 @@ export default function TradeHistory() {
                 type="date"
                 value={form.date}
                 onChange={e => setForm({ ...form, date: e.target.value })}
-                className="w-full bg-gray-800 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-emerald-500"
+                className="w-full bg-gray-800 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-400"
               />
             </div>
             <div>
@@ -298,7 +299,7 @@ export default function TradeHistory() {
                 required
                 aria-invalid={Boolean(validationErrors.cost)}
                 aria-describedby={validationErrors.cost ? costErrorId : undefined}
-                className={`w-full bg-gray-800 border rounded-sm px-2 py-1 text-xs text-white placeholder-gray-400 focus:outline-hidden ${validationErrors.cost ? 'border-red-500 focus:border-red-500' : 'border-gray-700 focus:border-emerald-500'}`}
+                className={`w-full bg-gray-800 border rounded-sm px-2 py-1 text-xs text-white placeholder-gray-400 focus:outline-hidden ${validationErrors.cost ? 'border-red-500 focus:border-red-500 focus-visible:ring-2 focus-visible:ring-red-400' : 'border-gray-700 focus:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-400'}`}
               />
               {validationErrors.cost && (
                 <div id={costErrorId} role="alert" className="text-2xs text-red-400 mt-0.5">{validationErrors.cost}</div>
@@ -320,7 +321,7 @@ export default function TradeHistory() {
                 required
                 aria-invalid={Boolean(validationErrors.returnAmount)}
                 aria-describedby={validationErrors.returnAmount ? returnErrorId : undefined}
-                className={`w-full bg-gray-800 border rounded-sm px-2 py-1 text-xs text-white placeholder-gray-400 focus:outline-hidden ${validationErrors.returnAmount ? 'border-red-500 focus:border-red-500' : 'border-gray-700 focus:border-emerald-500'}`}
+                className={`w-full bg-gray-800 border rounded-sm px-2 py-1 text-xs text-white placeholder-gray-400 focus:outline-hidden ${validationErrors.returnAmount ? 'border-red-500 focus:border-red-500 focus-visible:ring-2 focus-visible:ring-red-400' : 'border-gray-700 focus:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-400'}`}
               />
               {validationErrors.returnAmount && (
                 <div id={returnErrorId} role="alert" className="text-2xs text-red-400 mt-0.5">{validationErrors.returnAmount}</div>
@@ -338,18 +339,19 @@ export default function TradeHistory() {
               type="time"
               value={form.boughtTime}
               onChange={e => setForm({ ...form, boughtTime: e.target.value })}
-              className="w-full bg-gray-800 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-emerald-500"
+              className="w-full bg-gray-800 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-400"
             />
           </div>
           <div>
-            <label className="text-2xs text-gray-400 block mb-0.5">Direction</label>
-            <div className="flex gap-1">
+            <span id={directionId} className="text-2xs text-gray-400 block mb-0.5">Direction</span>
+            <div role="group" aria-labelledby={directionId} className="flex gap-1">
               {['', 'up', 'down'].map(d => (
                 <Button
                   disabled={busy}
                   key={d}
                   type="button"
                   onClick={() => setForm({ ...form, direction: d })}
+                  aria-pressed={form.direction === d}
                   variant={form.direction === d ? (d === 'up' ? 'success' : d === 'down' ? 'destructive' : 'secondary') : 'ghost'} size="xs" className="flex-1"
                 >
                   {d === '' ? 'Auto' : d === 'up' ? 'Up' : 'Down'}
@@ -366,7 +368,7 @@ export default function TradeHistory() {
               value={form.note}
               onChange={e => setForm({ ...form, note: e.target.value })}
               placeholder="e.g. Up $500 range, hit target"
-              className="w-full bg-gray-800 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white placeholder-gray-400 focus:outline-hidden focus:border-emerald-500"
+              className="w-full bg-gray-800 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white placeholder-gray-400 focus:outline-hidden focus:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-400"
             />
           </div>
           {form.cost && form.returnAmount && !Number.isNaN(parsedCost) && !Number.isNaN(parsedReturnAmount) && (
@@ -414,19 +416,20 @@ export default function TradeHistory() {
           <table className="w-full text-xs">
             <thead>
               <tr className="text-gray-400 border-b border-gray-700">
-                <th className="text-left py-1 pr-1">Date</th>
-                <th className="text-right py-1 px-1">Cost</th>
-                <th className="text-right py-1 px-1">Ret</th>
-                <th className="text-right py-1 px-1">P&L</th>
-                <th className="py-1 pl-1 w-10"></th>
+                <th scope="col" className="text-left py-1 pr-1">Date</th>
+                <th scope="col" className="text-right py-1 px-1">Cost</th>
+                <th scope="col" className="text-right py-1 px-1">Ret</th>
+                <th scope="col" className="text-right py-1 px-1">P&L</th>
+                <th scope="col" className="py-1 pl-1 w-10"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
               {[...trades].reverse().map(t => {
                 const line = contractLine(t)
+                const note = t.note || t.appNote
                 const expanded = expandedId === t.id
                 return (<Fragment key={t.id}>
-                <tr className="border-b border-gray-700/50 hover:bg-gray-700/20" title={t.note || t.appNote || undefined}>
+                <tr className="border-b border-gray-700/50 hover:bg-gray-700/20">
                   <td className="py-1 pr-1 text-gray-300 whitespace-nowrap">
                     {t.fills?.length ? (
                       <button type="button" disabled={busy} onClick={() => setExpandedId(expanded ? null : t.id)} aria-expanded={expanded}
@@ -435,6 +438,7 @@ export default function TradeHistory() {
                         <div className="text-2xs text-gray-400">{line}</div>
                       </button>
                     ) : fmtDate(t.date)}
+                    {note && <div className="max-w-48 whitespace-normal wrap-anywhere text-2xs text-gray-400">Note: {note}</div>}
                   </td>
                   <td className="py-1 px-1 text-right font-mono text-gray-300">{fmt(t.cost)}</td>
                   <td className="py-1 px-1 text-right font-mono text-gray-300">{fmt(t.returnAmount)}</td>

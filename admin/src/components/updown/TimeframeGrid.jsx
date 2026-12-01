@@ -75,10 +75,10 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
 
   return (
     <div className={`bg-gray-800 rounded-lg border p-2 ${alignmentTint} lg:col-span-1`}>
-      <h3
+      <h2
         className="text-2xs font-semibold text-gray-400 mb-1 uppercase tracking-wider cursor-help"
         title={`Shows weighted indicator scores across ${TF_ORDER.length} timeframes. When most timeframes agree on direction, signals are stronger. The 5 core timeframes (1m, 3m, 5m, 15m, 1h) contribute to the composite score.`}
-      >Timeframe Alignment</h3>
+      >Timeframe Alignment</h2>
 
       <div className="space-y-0">
         {rows.map(row => {
@@ -108,19 +108,35 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
                 </span>
               )}
               {row.divergence?.type === 'bullish' && (
-                <span className="text-2xs font-bold text-green-400 shrink-0" title={`Bullish divergence (${(row.divergence.strength * 100).toFixed(0)}%)`}>DIV</span>
+                <span className="text-2xs font-bold text-green-400 shrink-0">
+                  <span aria-hidden="true">DIV↑</span>
+                  <span className="sr-only">Bullish divergence ({(row.divergence.strength * 100).toFixed(0)}%)</span>
+                </span>
               )}
               {row.divergence?.type === 'bearish' && (
-                <span className="text-2xs font-bold text-red-400 shrink-0" title={`Bearish divergence (${(row.divergence.strength * 100).toFixed(0)}%)`}>DIV</span>
+                <span className="text-2xs font-bold text-red-400 shrink-0">
+                  <span aria-hidden="true">DIV↓</span>
+                  <span className="sr-only">Bearish divergence ({(row.divergence.strength * 100).toFixed(0)}%)</span>
+                </span>
               )}
               {row.momentum?.acceleration === 'accelerating' && (
-                <ChevronsUp size={10} className={`shrink-0 ${row.momentum.direction === 'up' ? 'text-green-400' : 'text-red-400'}`} title="Accelerating" />
+                <span className={`flex items-center shrink-0 text-2xs ${row.momentum.direction === 'up' ? 'text-green-400' : 'text-red-400'}`}>
+                  <ChevronsUp size={10} aria-hidden="true" />
+                  <span aria-hidden="true">{row.momentum.direction === 'up' ? '↑' : '↓'}</span>
+                  <span className="sr-only">Accelerating {row.momentum.direction === 'up' ? 'upward' : 'downward'}</span>
+                </span>
               )}
               {row.momentum?.acceleration === 'fading' && (
-                <ChevronsDown size={10} className="text-gray-500 shrink-0" title="Fading" />
+                <span className="text-gray-400 shrink-0" title="Fading momentum">
+                  <ChevronsDown size={10} aria-hidden="true" />
+                  <span className="sr-only">Fading momentum</span>
+                </span>
               )}
               {lowCandles && (
-                <AlertTriangle size={10} className="text-yellow-500 shrink-0" title={`${row.candleCount} candles (need ${MACD_MIN_CANDLES} for MACD)`} />
+                <span className="text-yellow-500 shrink-0" title={`${row.candleCount} candles (need ${MACD_MIN_CANDLES} for MACD)`}>
+                  <AlertTriangle size={10} aria-hidden="true" />
+                  <span className="sr-only">{row.candleCount} candles (need {MACD_MIN_CANDLES} for MACD)</span>
+                </span>
               )}
             </div>
           )

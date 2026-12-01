@@ -1,5 +1,5 @@
 import Button from '../ui/Button'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useState } from 'react'
 import BTCPriceChart from '../charts/BTCPriceChart'
 import { formatBTCPrice } from '../charts/chartUtils'
 import { parseExpiry } from '../../utils/parseExpiry.mjs'
@@ -123,6 +123,8 @@ const TimeframePriceChart = memo(function TimeframePriceChart({
 })
 
 export default function PriceChart({ subscribeTicks, priceSource = 'coinbase', indicators, weeklyTrend, dailySMA, contract, signalAnnotations }) {
+  const chartHeadingId = useId()
+  const candleCountId = useId()
   const [candleCount, setCandleCount] = useState(null)
   const overlaySource = OTHER_PRICE_SOURCE[priceSource]
   const overlayLabel = PRICE_SOURCE_LABELS[overlaySource]
@@ -208,19 +210,23 @@ export default function PriceChart({ subscribeTicks, priceSource = 'coinbase', i
   const weeklyLabel = weeklyBias.toUpperCase()
 
   return (
-    <div className="space-y-2">
+    <section aria-labelledby={chartHeadingId} className="space-y-2">
+      <h2 id={chartHeadingId} className="sr-only">Price charts</h2>
       {/* Candle count selector */}
       <div className="flex items-center gap-1.5">
-        <span className="text-xs text-gray-400">Candles:</span>
-        {CANDLE_COUNT_OPTIONS.map(opt => (
-          <Button
-            key={opt.label}
-            onClick={() => setCandleCount(opt.value)}
-            variant={candleCount === opt.value ? 'primary' : 'secondary'} size="xs"
-          >
-            {opt.label}
-          </Button>
-        ))}
+        <div role="group" aria-labelledby={candleCountId} className="flex items-center gap-1.5">
+          <span id={candleCountId} className="text-xs text-gray-400">Candles:</span>
+          {CANDLE_COUNT_OPTIONS.map(opt => (
+            <Button
+              key={opt.label}
+              onClick={() => setCandleCount(opt.value)}
+              aria-pressed={candleCount === opt.value}
+              variant={candleCount === opt.value ? 'primary' : 'secondary'} size="xs"
+            >
+              {opt.label}
+            </Button>
+          ))}
+        </div>
         <Button
           onClick={toggleOverlay}
           variant={showOverlay ? 'primary' : 'secondary'} size="xs"
@@ -253,6 +259,6 @@ export default function PriceChart({ subscribeTicks, priceSource = 'coinbase', i
         signalAnnotations={signalAnnotations}
         weekly
       />
-    </div>
+    </section>
   )
 }

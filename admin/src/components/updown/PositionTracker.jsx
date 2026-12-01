@@ -14,6 +14,7 @@ export default function PositionTracker({ initialPosition, currentPrice, priceFr
   const [clearing, setClearing] = useState(false)
   const [hasPosition, setHasPosition] = useState(false)
   const [error, setError] = useState('')
+  const [confirmation, setConfirmation] = useState('')
 
   // Only update form when the server-side position actually changes
   const prevPositionRef = useRef(null)
@@ -39,6 +40,7 @@ export default function PositionTracker({ initialPosition, currentPrice, priceFr
   const handleSave = async () => {
     setSaving(true)
     setError('')
+    setConfirmation('')
     try {
       const res = await apiPut('/api/updown/position', {
         entryPrice: Number(entryPrice),
@@ -47,6 +49,7 @@ export default function PositionTracker({ initialPosition, currentPrice, priceFr
       })
       if (!res.ok) throw new Error(describeMutationFailure(res, 'Failed to save tracker'))
       setHasPosition(true)
+      setConfirmation('Position tracker saved.')
     } catch (err) {
       setError(err.message || 'Failed to save tracker')
     } finally {
@@ -57,6 +60,7 @@ export default function PositionTracker({ initialPosition, currentPrice, priceFr
   const handleClear = async () => {
     setClearing(true)
     setError('')
+    setConfirmation('')
     try {
       const res = await apiDelete('/api/updown/position')
       if (!res.ok) throw new Error(describeMutationFailure(res, 'Failed to clear tracker'))
@@ -64,6 +68,7 @@ export default function PositionTracker({ initialPosition, currentPrice, priceFr
       setAmount('')
       setDirection('Up')
       setHasPosition(false)
+      setConfirmation('Position tracker cleared.')
     } catch (err) {
       setError(err.message || 'Failed to clear tracker')
     } finally {
@@ -82,11 +87,12 @@ export default function PositionTracker({ initialPosition, currentPrice, priceFr
     <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
       <div className="flex items-center gap-2 mb-3">
         <Crosshair size={16} className="text-purple-400" />
-        <h3 className="text-sm font-semibold">Perp Long Position</h3>
+        <h2 className="text-sm font-semibold">Perp Long Position</h2>
       </div>
 
       <div className="space-y-3">
         {error && <div className="text-xs text-red-400" role="alert">{error}</div>}
+        <div role="status" className={confirmation ? 'text-xs text-green-400' : 'sr-only'}>{confirmation}</div>
         <div>
           <label htmlFor="entry-price" className="text-xs text-gray-400 block mb-1">Entry Price ($)</label>
           <input
@@ -95,7 +101,7 @@ export default function PositionTracker({ initialPosition, currentPrice, priceFr
             value={entryPrice}
             onChange={e => setEntryPrice(e.target.value)}
             placeholder="97500"
-            className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500"
+            className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400"
           />
         </div>
 
@@ -107,7 +113,7 @@ export default function PositionTracker({ initialPosition, currentPrice, priceFr
             value={amount}
             onChange={e => setAmount(e.target.value)}
             placeholder="1"
-            className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500"
+            className="w-full bg-gray-900 border border-gray-700 rounded-sm px-3 py-1.5 text-sm text-white placeholder-gray-400 focus:outline-hidden focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400"
           />
         </div>
 

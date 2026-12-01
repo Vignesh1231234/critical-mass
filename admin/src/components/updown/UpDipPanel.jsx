@@ -87,10 +87,10 @@ function CyclesTable({ cycles }) {
       <table className="w-full text-2xs">
         <thead>
           <tr className="text-gray-400 border-b border-gray-700">
-            <th className="text-left py-0.5">Closed</th>
-            <th className="text-right">BTC in→out</th>
-            <th className="text-right">How</th>
-            <th className="text-right">P&L</th>
+            <th scope="col" className="text-left py-0.5">Closed</th>
+            <th scope="col" className="text-right">BTC in→out</th>
+            <th scope="col" className="text-right">How</th>
+            <th scope="col" className="text-right">P&L</th>
           </tr>
         </thead>
         <tbody>
@@ -116,7 +116,7 @@ function ShadowBook({ book }) {
   return (
     <div className="bg-gray-800 rounded-lg p-4 border border-dashed border-purple-700">
       <div className="flex items-center justify-between mb-2 gap-2">
-        <h3 className="text-sm font-semibold">Up Dip Setup</h3>
+        <h2 className="text-sm font-semibold">Up Dip Setup (Shadow)</h2>
         <span className="text-2xs uppercase tracking-wide text-purple-300 border border-purple-700 rounded-sm px-1.5 py-0.5 text-right">Shadow · paper only · daily-trend filter</span>
       </div>
       <div className="text-2xs text-amber-300/80 mb-2">This filter was found after seeing held-out results and is under live test.</div>
@@ -211,7 +211,7 @@ function UpDipPanel({ data, error, load }) {
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2">
           <TrendingUp size={16} className="text-green-400" />
-          <h3 className="text-sm font-semibold">Up Dip Setup</h3>
+          <h2 className="text-sm font-semibold">Up Dip Setup</h2>
         </div>
         <span className="text-2xs uppercase tracking-wide text-amber-300 border border-amber-700 rounded-sm px-1.5 py-0.5">Paper only</span>
       </div>
