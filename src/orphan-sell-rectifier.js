@@ -1,0 +1,121 @@
+// @ts-check
+/**
+ * Decide what startup recovery does with each open SELL on the fund's product
+ * that no celestial body and no legacy TP tracks (an "untracked" sell).
+ *
+ * Ownership is proven only by the fund-scoped client order id every regime
+ * placement carries (src/engine-client-order-id.js). The cases, first match
+ * wins:
+ *
+ *   1. Engine tag, unfilled, and exactly one body without a TP would be given
+ *      this TP: its size equals the sell quantity that body's TP carries at
+ *      the order's price, within one base increment → ADOPT into that body.
+ *      When several bodies fit, only the one whose planned TP price matches
+ *      the order's price is taken; otherwise the order is not adopted. A body
+ *      adopts at most one order — the closest — and the rest are cancelled.
+ *   2. Engine tag, no adopting body → CANCEL. Startup then places the right
+ *      TP for any body still without one.
+ *   3. Engine tag but already partially filled → LEAVE (warn). Cancelling it
+ *      would strand a sale no body books.
+ *   4. No engine tag (another fund, DCA, manual trades, the user, or an engine
+ *      order placed before tagging existed) → LEAVE (info). Never touched.
+ *
+ * Pure: the caller supplies the sizing and pricing callbacks and performs the
+ * exchange calls and state changes.
+ */
+
+const { isEngineClientOrderId } = require('./engine-client-order-id');
+
+/**
+ * @typedef {import('./types').OpenOrder} OpenOrder
+ * @typedef {{order: OpenOrder, body: Object}} OrphanAdoption
+ * @typedef {{adopt: OrphanAdoption[], cancel: OpenOrder[], partiallyFilled: OpenOrder[], foreign: OpenOrder[]}} OrphanSellPlan
+ */
+
+/**
+ * The quantity an open order was placed for (its own size while unfilled).
+ * @param {OpenOrder} order
+ * @returns {number}
+ */
+const placedSizeOf = (order) => (order.originalSize > 0 ? order.originalSize : order.size);
+
+/**
+ * @param {Object} args
+ * @param {OpenOrder[]} args.orders - Open orders on the fund's product
+ * @param {Set<string>} args.trackedOrderIds - Sell order ids the fund already owns
+ * @param {Object[]} args.bodies - Celestial bodies
+ * @param {string} args.exchange
+ * @param {string} args.pair - Fund pair name the client order ids are scoped to
+ * @param {number} args.baseIncrement - Product base increment (size tolerance)
+ * @param {number} args.priceIncrement - Product price increment (price tolerance)
+ * @param {(body: Object, price: number) => number|null} args.sellQtyAt - Sell quantity the body's TP carries at `price`, or null when the body would not be given a TP there
+ * @param {(body: Object) => number|null} args.plannedTpPrice - Price the body's TP would be placed at now, or null
+ * @returns {OrphanSellPlan}
+ */
+const planUntrackedSellRectification = ({
+  orders, trackedOrderIds, bodies, exchange, pair,
+  baseIncrement, priceIncrement, sellQtyAt, plannedTpPrice,
+}) => {
+  /** @type {OrphanSellPlan} */
+  const plan = { adopt: [], cancel: [], partiallyFilled: [], foreign: [] };
+  const untracked = orders.filter(o => String(o.side || '').toUpperCase() === 'SELL'
+    && !trackedOrderIds.has(o.orderId) && o.size > 0);
+
+  const sizeTolerance = (baseIncrement > 0 ? baseIncrement : 0.00000001) * (1 + 1e-9);
+  const priceTolerance = (priceIncrement > 0 ? priceIncrement : 0.01) / 2;
+  const openBodies = (bodies || []).filter(b => !b.tpOrderId && b.assetQty > 0);
+  /** @type {Map<Object, number|null>} */
+  const plannedPrices = new Map();
+  const plannedPriceOf = (body) => {
+    if (!plannedPrices.has(body)) plannedPrices.set(body, plannedTpPrice(body));
+    return plannedPrices.get(body) ?? null;
+  };
+  const priceDiff = (body, order) => {
+    const planned = plannedPriceOf(body);
+    return planned == null ? Infinity : Math.abs(planned - order.price);
+  };
+
+  /** @type {Map<Object, Array<{order: OpenOrder, sizeDiff: number}>>} */
+  const claims = new Map();
+  for (const order of untracked) {
+    if (!isEngineClientOrderId(order.clientOrderId, exchange, pair)) {
+      plan.foreign.push(order);
+      continue;
+    }
+    if (order.filledSize > 0) {
+      plan.partiallyFilled.push(order);
+      continue;
+    }
+    const size = placedSizeOf(order);
+    let matches = [];
+    for (const body of openBodies) {
+      const sellQty = sellQtyAt(body, order.price);
+      if (sellQty == null) continue;
+      const sizeDiff = Math.abs(sellQty - size);
+      if (sizeDiff <= sizeTolerance) matches.push({ body, sizeDiff });
+    }
+    if (matches.length > 1) {
+      const priced = matches.filter(m => priceDiff(m.body, order) <= priceTolerance);
+      matches = priced.length === 1 ? priced : [];
+    }
+    if (matches.length !== 1) {
+      plan.cancel.push(order);
+      continue;
+    }
+    const [{ body, sizeDiff }] = matches;
+    if (!claims.has(body)) claims.set(body, []);
+    claims.get(body).push({ order, sizeDiff });
+  }
+
+  for (const [body, claimed] of claims) {
+    const ranked = [...claimed].sort((a, b) => (a.sizeDiff - b.sizeDiff)
+      || (priceDiff(body, a.order) - priceDiff(body, b.order))
+      || String(a.order.createdTime || '').localeCompare(String(b.order.createdTime || ''))
+      || String(a.order.orderId).localeCompare(String(b.order.orderId)));
+    plan.adopt.push({ order: ranked[0].order, body });
+    for (const { order } of ranked.slice(1)) plan.cancel.push(order);
+  }
+  return plan;
+};
+
+module.exports = { planUntrackedSellRectification, placedSizeOf };

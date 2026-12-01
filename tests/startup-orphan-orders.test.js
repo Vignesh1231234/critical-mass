@@ -1,0 +1,312 @@
+// @ts-check
+//
+// Startup rectifies open sells no body tracks (orphans), automatically.
+//
+// Incident 2026-11-21 (Coinbase BTC-USDC): a roll-up raced the TP safety net,
+// which placed a body TP for the roll-up's source body; the merge then removed
+// that body and the TP belonged to nobody. Every restart only logged
+// "Untracked sell order … NOT adopting (manual review required)". Startup now
+// proves ownership by the fund-scoped client order id every regime placement
+// carries, and adopts (a body without a TP that the order was sized for) or
+// cancels (no such body) this fund's own orphans. Anything without this
+// fund's tag is never touched.
+//
+// Drives the real engine start() with mock exchange deps (no network), like
+// startup-tp-reprice.test.js. Disk safety: throwaway pairs under a disposable
+// temp root, removed in after().
+const { describe, it, after } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+
+const { createIsolatedDataDir } = require('./test-data-dir');
+const isolatedData = createIsolatedDataDir('cm-startup-orphan-orders-test');
+
+const configUtils = require('../src/config-utils');
+const originalUpdateRegimeConfig = configUtils.updateRegimeConfig;
+configUtils.updateRegimeConfig = () => {};
+
+const websocketFeedModule = require('../src/websocket-feed');
+const originalCreateWebSocketFeed = websocketFeedModule.createWebSocketFeed;
+websocketFeedModule.createWebSocketFeed = () => ({ connect: () => {}, disconnect: () => {} });
+
+const { createRegimeEngine } = require('../src/regime-engine');
+const { createEngineClientOrderId } = require('../src/engine-client-order-id');
+
+const engines = [];
+after(async () => {
+  for (const eng of engines) {
+    await eng.stop().catch(() => {});
+    eng._test.clearTimers();
+  }
+  configUtils.updateRegimeConfig = originalUpdateRegimeConfig;
+  websocketFeedModule.createWebSocketFeed = originalCreateWebSocketFeed;
+  isolatedData.cleanup();
+});
+
+/** Capture console output by level while `run` executes. */
+const captureLogs = async (run) => {
+  const lines = [];
+  const original = { log: console.log, warn: console.warn, error: console.error };
+  console.log = line => lines.push(['info', String(line)]);
+  console.warn = line => lines.push(['warn', String(line)]);
+  console.error = line => lines.push(['error', String(line)]);
+  try {
+    return { result: await run(), lines };
+  } finally {
+    Object.assign(console, original);
+  }
+};
+
+const BODY_ID = 'body-orphan-test-1';
+const makeBody = (over = {}) => ({
+  id: BODY_ID,
+  tier: 'satellite',
+  assetQty: 0.01,
+  avgPrice: 90000,
+  costBasis: 900,
+  tpOrderId: null,
+  tpPrice: 0,
+  assetOnOrder: 0,
+  sourceOrderIds: ['buy-orphan-1'],
+  buyOrders: [{ orderId: 'buy-orphan-1', price: 90000, assetQty: 0.01, sizeUsdc: 900 }],
+  ...over,
+});
+
+let pairSeq = 0;
+const nextPair = () => `__orphan_${process.pid}_${++pairSeq}__`;
+
+/**
+ * A started-ready engine whose adapter lists `openOrders` and records every
+ * exchange-side and executor-side action, in order, on `events`.
+ */
+const makeEngine = (pair, { openOrders = () => [], cancelOrder, getOrder, getOrderFills } = {}) => {
+  const events = [];
+  const restores = [];
+  const eng = createRegimeEngine('coinbase', pair, { dryRun: false, productId: 'BTC-USDC' }, {});
+  eng._test.setAdapter({
+    getProductDetails: async () => ({ baseMinSize: '0.00001', baseIncrement: '0.00000001', quoteIncrement: '0.01' }),
+    getCurrentPrice: async () => 92000,
+    getOpenOrders: async () => openOrders(),
+    getAccountBalance: async () => ({ available: 0, hold: 0 }),
+    getOrder: getOrder || (async () => ({ status: 'OPEN', filledSize: 0 })),
+    getOrderFills: getOrderFills || (async () => []),
+    cancelOrder: async (orderId) => {
+      events.push(['cancelOrder', orderId]);
+      return cancelOrder ? cancelOrder(orderId) : { success: true };
+    },
+    loadCredentials: () => ({ apiKey: 'test', apiSecret: 'test' }),
+  });
+  eng._test.setOrderExecutor({
+    setPriceIncrement: () => {},
+    getPendingCounts: () => ({ total: 0 }),
+    getOrderPlacedAt: () => null,
+    isLadderOrder: () => false,
+    restorePendingOrder: () => {},
+    markSettled: () => {},
+    checkPendingOrderFills: async () => ({ polled: 0, filled: 0, cancelled: 0 }),
+    handleOrderFill: () => {},
+    restoreBodyTpOrder: (bodyId, tpOrderId, assetOnOrder, tpPrice) => {
+      restores.push({ bodyId, tpOrderId, assetOnOrder, tpPrice });
+    },
+    cancelBodyTpOrder: async () => ({ cancelled: true, filled: false, filledSize: 0 }),
+    placeBodyTpOrder: async (size, price, bodyId) => {
+      events.push(['placeBodyTpOrder', bodyId, size, price]);
+      return { success: true, orderId: `tp-fresh-${events.length}` };
+    },
+    removeBodyTracking: () => {},
+    exportState: () => ({}),
+    cancelAllEntries: async () => {},
+    cancelAllLadderOrders: async () => {},
+    cancelTpOrder: async () => ({ cancelled: true }),
+    handleOrderCancel: () => {},
+  });
+  eng._test.setRecoveryModule({
+    recoverState: async () => ({
+      position: { totalAsset: 0, totalCostBasis: 0, avgCostBasis: 0, cycleBuys: 0, lastEntryPrice: 0, lastEntryTime: 0 },
+      openOrders: new Map(),
+      discrepancies: [],
+    }),
+  });
+  engines.push(eng);
+  return { eng, events, restores };
+};
+
+/** Start an engine holding `bodies` (their buys in its ledger) and return what it did. */
+const startWith = async (pair, bodies, opts) => {
+  const ctx = makeEngine(pair, opts);
+  ctx.eng._getPositionState().celestialBodies = bodies;
+  const ledger = ctx.eng.getFillLedger();
+  for (const body of bodies) {
+    for (const buy of body.buyOrders || []) {
+      ledger.ingestFill({ tradeId: `trade-${buy.orderId}`, orderId: buy.orderId, side: 'buy', price: String(buy.price), size: String(buy.assetQty) }, { skipPersist: true });
+    }
+  }
+  const { result, lines } = await captureLogs(() => ctx.eng.start());
+  assert.equal(result.success, true, `start() must succeed: ${result.error}`);
+  return { ...ctx, lines, bodies: ctx.eng._getPositionState().celestialBodies };
+};
+
+/** The TP the engine itself places for makeBody() at startup — the size and price an orphan of it carries. */
+const plannedTpFor = async (body) => {
+  const { events } = await startWith(nextPair(), [body]);
+  const placed = events.filter(e => e[0] === 'placeBodyTpOrder');
+  assert.equal(placed.length, 1);
+  const [, , size, price] = placed[0];
+  return { size, price };
+};
+
+const sell = (pair, over = {}) => ({
+  orderId: crypto.randomUUID(),
+  productId: 'BTC-USDC',
+  side: 'SELL',
+  status: 'OPEN',
+  size: 0.005,
+  originalSize: 0.005,
+  price: 99999,
+  filledSize: 0,
+  createdTime: '2026-11-21T07:53:41Z',
+  clientOrderId: createEngineClientOrderId('coinbase', pair),
+  ...over,
+});
+
+const has = (lines, level, text) => lines.some(([l, line]) => l === level && line.includes(text));
+
+describe('startup rectifies this fund\'s orphaned engine sells', () => {
+  it('adopts a tagged orphan TP into the body without a TP it was sized for, instead of placing a second sell', async () => {
+    const { size, price } = await plannedTpFor(makeBody());
+    const pair = nextPair();
+    const orphan = sell(pair, { size, originalSize: size, price });
+    const { events, restores, bodies, lines, eng } = await startWith(pair, [makeBody()], { openOrders: () => [orphan] });
+
+    assert.deepEqual(events, [], 'no cancel and no new TP: the orphan is the body\'s TP');
+    const [body] = bodies;
+    assert.equal(body.tpOrderId, orphan.orderId);
+    assert.equal(body.tpPrice, price);
+    assert.equal(body.assetOnOrder, size);
+    assert.deepEqual(restores, [{ bodyId: BODY_ID, tpOrderId: orphan.orderId, assetOnOrder: size, tpPrice: price }],
+      'executor tracks it as a body TP, so its fill books through the normal body-TP path');
+    assert.ok(has(lines, 'info', `Adopted orphaned engine TP ${orphan.orderId.slice(0, 8)}`));
+    // The body's buys are linked to the adopted sell exactly as placeBodyTp links them.
+    const buyRows = eng.getFillLedger().getFillsForOrder('buy-orphan-1');
+    assert.ok(buyRows.length > 0);
+    for (const row of buyRows) {
+      assert.equal(row.sellOrderId, orphan.orderId);
+      assert.equal(row.bodyId, BODY_ID);
+    }
+  });
+
+  it('an adopted orphan TP that fills books through the normal body-TP path', async () => {
+    const { size, price } = await plannedTpFor(makeBody());
+    const pair = nextPair();
+    const orphan = sell(pair, { size, originalSize: size, price });
+    const { eng } = await startWith(pair, [makeBody()], {
+      openOrders: () => [orphan],
+      getOrderFills: async (orderId) => (orderId === orphan.orderId ? [{
+        tradeId: `${orphan.orderId}-t1`, orderId: orphan.orderId, side: 'sell', price: String(price),
+        size: String(size), totalCommission: '0', rebate: '0', tradeTime: new Date().toISOString(),
+      }] : []),
+    });
+
+    await eng._test.handleOrderFill({ orderId: orphan.orderId, side: 'sell', isPartialFill: false });
+
+    assert.equal(eng._getPositionState().celestialBodies.length, 0, 'the body closed on its TP fill');
+    const sells = eng.getFillLedger().getFillsForOrder(orphan.orderId);
+    assert.ok(sells.length > 0);
+    for (const row of sells) {
+      assert.notEqual(row.untrackedSell, true, 'booked as the body\'s own sale, not a foreign sell');
+      assert.equal(typeof row.bodyPnl, 'number', 'cycle-pair P&L annotation written by the body-TP booking');
+    }
+    assert.ok(Math.abs(eng._getPositionState().realizedAssetPnL - (0.01 - size)) < 1e-9, 'the planned holdback is kept as reserves');
+  });
+
+  it('cancels a tagged orphan no body owns (the incident) and then places the missing body TP', async () => {
+    const pair = nextPair();
+    const orphan = sell(pair, { size: 0.01299744, originalSize: 0.01299744, price: 66424.72 });
+    const { events, bodies, lines } = await startWith(pair, [makeBody()], { openOrders: () => [orphan] });
+
+    assert.deepEqual(events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder'],
+      'the orphan is cancelled BEFORE missing body TPs are placed');
+    assert.equal(events[0][1], orphan.orderId);
+    assert.equal(events[1][1], BODY_ID);
+    assert.notEqual(bodies[0].tpOrderId, orphan.orderId);
+    assert.ok(has(lines, 'info', `Cancelled orphaned engine order ${orphan.orderId.slice(0, 8)}`));
+    assert.ok(!lines.some(([, line]) => line.includes('NOT adopting')));
+  });
+
+  it('cancels a tagged orphan when the fund has no bodies at all', async () => {
+    const pair = nextPair();
+    const orphan = sell(pair);
+    const { events } = await startWith(pair, [], { openOrders: () => [orphan] });
+    assert.deepEqual(events, [['cancelOrder', orphan.orderId]]);
+  });
+
+  it('never touches a sell without this fund\'s tag — untagged (pre-change or manual) or another fund\'s', async () => {
+    const pair = nextPair();
+    const untagged = sell(pair, { clientOrderId: crypto.randomUUID() });
+    const noId = sell(pair, { clientOrderId: null });
+    const otherFund = sell(pair, { clientOrderId: createEngineClientOrderId('coinbase', 'ETH-USDC') });
+    const { events, bodies, lines } = await startWith(pair, [makeBody({ tpOrderId: 'tp-own', tpPrice: 95000, assetOnOrder: 0.0099 })], {
+      openOrders: () => [untagged, noId, otherFund, { ...sell(pair), orderId: 'tp-own' }],
+    });
+
+    assert.deepEqual(events, [], 'nothing cancelled, nothing placed');
+    assert.equal(bodies[0].tpOrderId, 'tp-own');
+    for (const order of [untagged, noId, otherFund]) {
+      assert.ok(has(lines, 'info', `Open sell ${order.orderId.slice(0, 8)} on BTC-USDC was not placed by this fund; leaving it alone`), order.orderId);
+    }
+    assert.equal(lines.filter(([, line]) => line.includes('was not placed by this fund')).length, 3, 'one line per order per startup');
+    assert.ok(!lines.some(([level, line]) => level === 'warn' && line.includes('was not placed by this fund')), 'info, not a warning');
+  });
+
+  it('leaves a partially filled tagged orphan alone and warns, naming it', async () => {
+    const pair = nextPair();
+    const orphan = sell(pair, { size: 0.003, originalSize: 0.005, filledSize: 0.002, status: 'PARTIALLY_FILLED' });
+    const { events, lines } = await startWith(pair, [], { openOrders: () => [orphan] });
+
+    assert.deepEqual(events, [], 'a partially filled orphan is never cancelled');
+    assert.ok(has(lines, 'warn', orphan.orderId.slice(0, 8)));
+    assert.ok(has(lines, 'warn', 'partially filled'));
+  });
+
+  it('keeps an orphan whose cancel failed and retries it on the next startup', async () => {
+    const pair = nextPair();
+    const orphan = sell(pair);
+    let cancelWorks = false;
+    const opts = {
+      openOrders: () => [orphan],
+      cancelOrder: async () => ({ success: cancelWorks }),
+      getOrder: async () => ({ status: 'OPEN', filledSize: 0 }),
+    };
+    const first = await startWith(pair, [], opts);
+    assert.deepEqual(first.events, [['cancelOrder', orphan.orderId]]);
+    assert.ok(has(first.lines, 'warn', `Failed to cancel orphaned engine order ${orphan.orderId.slice(0, 8)}`));
+    await first.eng.stop();
+
+    cancelWorks = true;
+    const second = await startWith(pair, [], opts);
+    assert.deepEqual(second.events, [['cancelOrder', orphan.orderId]], 'the next startup tries again');
+    assert.ok(has(second.lines, 'info', `Cancelled orphaned engine order ${orphan.orderId.slice(0, 8)}`));
+  });
+
+  it('adopts only the closest of two orphans sized for the same body and cancels the other', async () => {
+    const { size, price } = await plannedTpFor(makeBody());
+    const pair = nextPair();
+    const exact = sell(pair, { size, originalSize: size, price, orderId: 'orphan-exact' });
+    const offByOne = sell(pair, { size: size + 0.00000001, originalSize: size + 0.00000001, price, orderId: 'orphan-off-by-one' });
+    const { events, bodies } = await startWith(pair, [makeBody()], { openOrders: () => [offByOne, exact] });
+
+    assert.equal(bodies[0].tpOrderId, 'orphan-exact');
+    assert.deepEqual(events, [['cancelOrder', 'orphan-off-by-one']]);
+  });
+
+  it('does not adopt an orphan sized for a different quantity than the body now holds', async () => {
+    const { size, price } = await plannedTpFor(makeBody());
+    const pair = nextPair();
+    const orphan = sell(pair, { size, originalSize: size, price });
+    const grown = makeBody({ assetQty: 0.02, costBasis: 1800 });
+    const { events, bodies } = await startWith(pair, [grown], { openOrders: () => [orphan] });
+
+    assert.deepEqual(events.map(e => e[0]), ['cancelOrder', 'placeBodyTpOrder']);
+    assert.notEqual(bodies[0].tpOrderId, orphan.orderId);
+  });
+});

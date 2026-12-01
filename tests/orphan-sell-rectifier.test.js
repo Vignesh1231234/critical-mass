@@ -1,0 +1,98 @@
+// @ts-check
+// Pure decision table for startup's untracked-sell rectification. The
+// engine-level behavior (adopt / cancel / leave, ordering, retry) is covered
+// by startup-orphan-orders.test.js; this pins the matching rules.
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+
+const { planUntrackedSellRectification } = require('../src/orphan-sell-rectifier');
+const { createEngineClientOrderId } = require('../src/engine-client-order-id');
+
+const EXCHANGE = 'coinbase';
+const PAIR = 'BTC-USDC';
+const tag = () => createEngineClientOrderId(EXCHANGE, PAIR);
+const sell = (orderId, over = {}) => ({
+  orderId, productId: PAIR, side: 'SELL', status: 'OPEN', size: 0.01, originalSize: 0.01,
+  price: 100, filledSize: 0, createdTime: '2026-11-21T00:00:00Z', clientOrderId: tag(), ...over,
+});
+const body = (id, over = {}) => ({ id, assetQty: 0.011, avgPrice: 90, costBasis: 0.99, tpOrderId: null, ...over });
+
+const plan = (orders, bodies, over = {}) => planUntrackedSellRectification({
+  orders, bodies, trackedOrderIds: new Set(), exchange: EXCHANGE, pair: PAIR,
+  baseIncrement: 0.00000001, priceIncrement: 0.01,
+  sellQtyAt: () => 0.01, plannedTpPrice: () => null, ...over,
+});
+const ids = (orders) => orders.map(o => o.orderId);
+
+describe('planUntrackedSellRectification', () => {
+  it('ignores buys, tracked sells and empty sells', () => {
+    const result = plan([
+      sell('buy', { side: 'BUY' }), sell('tracked'), sell('empty', { size: 0 }),
+    ], [], { trackedOrderIds: new Set(['tracked']) });
+    assert.deepEqual(result, { adopt: [], cancel: [], partiallyFilled: [], foreign: [] });
+  });
+
+  it('classifies untagged and other funds\' sells as foreign, partially filled tagged sells as partial', () => {
+    const result = plan([
+      sell('untagged', { clientOrderId: crypto.randomUUID() }),
+      sell('missing', { clientOrderId: undefined }),
+      sell('other-fund', { clientOrderId: createEngineClientOrderId(EXCHANGE, 'ETH-USDC') }),
+      sell('partial', { filledSize: 0.002, size: 0.008 }),
+    ], [body('b1')]);
+    assert.deepEqual(ids(result.foreign), ['untagged', 'missing', 'other-fund']);
+    assert.deepEqual(ids(result.partiallyFilled), ['partial']);
+    assert.deepEqual(result.adopt, []);
+    assert.deepEqual(result.cancel, []);
+  });
+
+  it('matches size within one base increment, and only bodies without a TP that hold asset', () => {
+    const b1 = body('b1');
+    const result = plan([sell('within', { size: 0.01000001, originalSize: 0.01000001 })], [
+      body('has-tp', { tpOrderId: 'tp-x' }), body('empty', { assetQty: 0 }), b1,
+    ]);
+    assert.deepEqual(result.adopt.map(a => [a.order.orderId, a.body.id]), [['within', 'b1']]);
+
+    const off = plan([sell('two-increments', { size: 0.01000002, originalSize: 0.01000002 })], [b1]);
+    assert.deepEqual(off.adopt, []);
+    assert.deepEqual(ids(off.cancel), ['two-increments']);
+  });
+
+  it('a body the sizing callback rules out (dust, unprofitable) is never adopted into', () => {
+    const result = plan([sell('o1')], [body('b1')], { sellQtyAt: () => null });
+    assert.deepEqual(ids(result.cancel), ['o1']);
+  });
+
+  it('when several bodies fit, adopts into the one whose planned TP price matches, else cancels', () => {
+    const bodies = [body('b1'), body('b2')];
+    const priced = plan([sell('o1', { price: 101 })], bodies, {
+      plannedTpPrice: (b) => (b.id === 'b2' ? 101 : 105),
+    });
+    assert.deepEqual(priced.adopt.map(a => a.body.id), ['b2']);
+
+    const ambiguous = plan([sell('o1', { price: 101 })], bodies, { plannedTpPrice: () => 101 });
+    assert.deepEqual(ambiguous.adopt, []);
+    assert.deepEqual(ids(ambiguous.cancel), ['o1']);
+
+    const unpriced = plan([sell('o1', { price: 101 })], bodies);
+    assert.deepEqual(ids(unpriced.cancel), ['o1']);
+  });
+
+  it('adopts at most one order per body — the closest in size, then in planned price — and cancels the rest', () => {
+    const result = plan([
+      sell('far', { size: 0.01000001, originalSize: 0.01000001 }),
+      sell('near-price-off', { price: 102 }),
+      sell('near-price-on', { price: 101 }),
+    ], [body('b1')], { plannedTpPrice: () => 101 });
+    assert.deepEqual(result.adopt.map(a => a.order.orderId), ['near-price-on']);
+    assert.deepEqual(ids(result.cancel).sort(), ['far', 'near-price-off']);
+  });
+
+  it('sizes against the quantity the order was placed for', () => {
+    const seen = [];
+    plan([sell('o1', { size: 0.01, originalSize: 0.01, price: 123 })], [body('b1')], {
+      sellQtyAt: (b, price) => { seen.push([b.id, price]); return 0.01; },
+    });
+    assert.deepEqual(seen, [['b1', 123]]);
+  });
+});

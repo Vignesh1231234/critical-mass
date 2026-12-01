@@ -2004,6 +2004,7 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
   // and the operator actions, which all take these functions.
   const {
     calculateDynamicTpPercent, placeBodyTp, placeBodyTpWithRetry, placeTakeProfitOrder,
+    planBodyTp, sizeBodyTpAt, linkBodyBuysToTp,
   } = createTpPlacement({
     exchange, baseCurrency, isDryRun, config, logger,
     positionState, fillLedger, regimeDetector, positionSizer,
@@ -2541,9 +2542,11 @@ const createRegimeEngine = (exchange, pairOrExchangeConfig, exchangeConfigOrCall
     getOrderExecutor: () => orderExecutor,
     getRecoveryModule: () => recoveryModule,
     getPriceIncrement: () => priceIncrement,
+    getProductDetails: () => productDetails,
     lookupOrNull, restoredEntryStaleMs, calculateDynamicTpPercent,
     handleOrderFill, knownTpCancelExecution, bookTpCancelExecution, catchUpTerminalEntry,
     cancelBodyTpForReplace, placeBodyTp, placeTakeProfitOrder,
+    planBodyTp, sizeBodyTpAt, linkBodyBuysToTp,
     recoverUnbookedOwnedEntryTranches, sealLegacyClosure,
     loadLiveState, saveLiveState, refreshRealizedFromCyclePairs,
     syncActiveCycleIdAfterRecalc, resyncLiveCycleCountersAfterRecalc,

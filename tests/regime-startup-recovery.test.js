@@ -62,6 +62,7 @@ const make = (overrides = {}, { adapter: adapterOver = {}, executor: executorOve
       recoverState: log('recoverState', async () => ({ position: { totalAsset: 0, totalCostBasis: 0, avgCostBasis: 0, cycleBuys: 0 } })),
     }),
     getPriceIncrement: () => 0.01,
+    getProductDetails: () => ({ baseMinSize: '0.0001', baseIncrement: '0.00000001', quoteIncrement: '0.01' }),
     lookupOrNull: (label, subject, lookup) => lookup.catch(() => null),
     restoredEntryStaleMs: () => 60_000,
     calculateDynamicTpPercent: () => 1,
@@ -72,6 +73,9 @@ const make = (overrides = {}, { adapter: adapterOver = {}, executor: executorOve
     cancelBodyTpForReplace: log('cancelBodyTpForReplace', async () => 'cancelled'),
     placeBodyTp: log('placeBodyTp', async () => {}),
     placeTakeProfitOrder: log('placeTakeProfitOrder', async () => {}),
+    planBodyTp: () => ({ skip: 'test' }),
+    sizeBodyTpAt: (body) => ({ sellQty: body.assetQty, holdbackQty: 0, fullQtyFallback: false }),
+    linkBodyBuysToTp: log('linkBodyBuysToTp'),
     recoverUnbookedOwnedEntryTranches: log('recoverUnbookedOwnedEntryTranches', async () => 0),
     sealLegacyClosure: log('sealLegacyClosure', () => 0),
     loadLiveState: log('loadLiveState', () => true),
@@ -156,6 +160,23 @@ describe('createStartupRecovery (issue #1601)', () => {
     await api.restoreAll();
     assert.ok(calls.indexOf('placeBodyTp') > calls.indexOf('closedTrades.migrateFromFills'));
     assert.ok(calls.indexOf('placeBodyTp') < calls.lastIndexOf('saveLiveState'));
+  });
+
+  it('rectifies this fund\'s orphaned sells before placing missing body TPs', async () => {
+    const { createEngineClientOrderId } = require('../src/engine-client-order-id');
+    const orphan = {
+      orderId: 'orphan-sell-1', side: 'SELL', status: 'OPEN', size: 0.5, originalSize: 0.5, price: 200, filledSize: 0,
+      clientOrderId: createEngineClientOrderId('coinbase', TEST_PAIR),
+    };
+    const { api, calls, positionState } = make({
+      loadLiveState: () => {
+        positionState.celestialBodies = [{ id: 'body-dddddddd', tier: 'ASTEROID', assetQty: 0.01, costBasis: 1, avgPrice: 100, tpOrderId: null, buyOrders: [] }];
+        return true;
+      },
+    }, { adapter: { cancelOrder: (...args) => { calls.push('cancelOrder'); return Promise.resolve({ success: true }); }, getOpenOrders: async () => [orphan] } });
+    await api.restoreAll();
+    assert.ok(calls.includes('cancelOrder'), 'the orphan (sized for no body) is cancelled');
+    assert.ok(calls.indexOf('cancelOrder') < calls.indexOf('placeBodyTp'), 'before missing body TPs are placed');
   });
 });
 
