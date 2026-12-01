@@ -1,0 +1,1 @@
+- Fix the Recalculate Preview so it shows the current and projected Cycle Buys for running and stopped funds.

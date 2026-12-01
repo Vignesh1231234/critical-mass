@@ -85,14 +85,16 @@ const registerEngineRecalculateHandler = (registry, deps) => {
     if (applyFlag.error) return { success: false, error: applyFlag.error };
     const apply = applyFlag.value;
 
-    const currentState = loadFundRegimeState(exchange, resolvedPair);
-    const before = {
-      cyclesCompleted: currentState.position?.cyclesCompleted || 0,
-      realizedPnL: currentState.position?.realizedPnL || 0,
-      realizedAssetPnL: currentState.position?.realizedAssetPnL || 0,
-    };
-
     const engine = regimeEngines.get(fundKey(exchange, resolvedPair));
+    const liveState = engine?.recalculateAndRefresh ? engine.getState?.() : null;
+    const currentState = liveState?.position ? liveState : loadFundRegimeState(exchange, resolvedPair);
+    const beforePosition = currentState.position;
+    const before = {
+      cyclesCompleted: beforePosition?.cyclesCompleted || 0,
+      realizedPnL: beforePosition?.realizedPnL || 0,
+      realizedAssetPnL: beforePosition?.realizedAssetPnL || 0,
+      cycleBuys: beforePosition?.cycleBuys || 0,
+    };
 
     // When the engine is running, recompute on ITS ledger and re-derive in
     // place so we never (a) open a second ledger on the same file, (b)
@@ -111,12 +113,19 @@ const registerEngineRecalculateHandler = (registry, deps) => {
         // periodic save could persist an unapplied recalc).
         const fillLedger = engine.getFillLedger();
         const derived = fillLedger.getDerivedRealizedPnL();
-        const preview = fillLedger.previewRecalculateCycles();
+        const preview = fillLedger.previewRecalculateCycles({
+          // Apply restores this boundary before planning, even if a ledger
+          // reload changed its current cycle. Preview can plan against it directly.
+          activeCycleId: beforePosition?.activeCycleId,
+          activeCycleStartedAt: beforePosition?.activeCycleStartedAt,
+          includeBodyOwnedBuys: liveState?.config?.celestialEnabled !== false,
+        });
         const cycleFills = fillLedger.getCurrentCycleFills();
         result = {
           cyclesCompleted: preview.cyclesCompleted,
           realizedPnL: derived.realizedPnL,
           realizedAssetPnL: derived.realizedAssetPnL,
+          cycleBuys: preview.projectedCycleBuys ?? before.cycleBuys,
           cycleDetails: preview.cycleDetails,
           orphansFixed: preview.orphansFixed,
           activeCycleId: preview.activeCycleId,
@@ -155,6 +164,7 @@ const registerEngineRecalculateHandler = (registry, deps) => {
         cyclesCompleted: recalc.cyclesCompleted,
         realizedPnL: derived.realizedPnL,
         realizedAssetPnL: derived.realizedAssetPnL,
+        cycleBuys: recalc.projectedCycleBuys ?? before.cycleBuys,
         cycleDetails: recalc.cycleDetails,
         orphansFixed: recalc.orphansFixed,
         activeCycleId: recalc.activeCycleId,
@@ -186,6 +196,7 @@ const registerEngineRecalculateHandler = (registry, deps) => {
         if (recalc.liveCycleOrphansAttributed > 0 && typeof fillLedger.getCurrentCycleAllBuysCount === 'function') {
           position.cycleBuys = fillLedger.getCurrentCycleAllBuysCount();
         }
+        result.cycleBuys = position.cycleBuys ?? 0;
         if (position.celestialState) {
           position.celestialState = {
             ...position.celestialState,
@@ -202,6 +213,7 @@ const registerEngineRecalculateHandler = (registry, deps) => {
       cyclesCompleted: { before: before.cyclesCompleted, after: result.cyclesCompleted },
       realizedPnL: { before: before.realizedPnL, after: result.realizedPnL },
       realizedAssetPnL: { before: before.realizedAssetPnL, after: result.realizedAssetPnL },
+      cycleBuys: { before: before.cycleBuys, after: result.cycleBuys },
     };
 
     return {

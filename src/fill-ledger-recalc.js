@@ -515,6 +515,7 @@ const resolveLiveCycleStartTs = (cycleMap, liveCycleId, liveCycleStartedAt) => {
  *   Orphans placed into existing cycles (#705); `fill` is the ledger's own row, to be stamped.
  * @property {Map<Fill, Object>} patches - Order-level annotations attributed rows inherit (#752), to be assigned.
  * @property {number} liveCycleOrphansAttributed - How many of `attributed` went into the live cycle.
+ * @property {number|null} projectedCycleBuys - Distinct buy orders after attribution, or null if the live counter stays unchanged.
  * @property {number} orphanFillCount - Orphans left over for recovered cycles.
  * @property {Array<{cycleId: string, fills: Fill[]}>} orphanCycles - Recovered cycles, under their
  *   pre-renumbering `-recovered-N` IDs, holding the ledger's own rows.
@@ -548,9 +549,10 @@ const resolveLiveCycleStartTs = (cycleMap, liveCycleId, liveCycleStartedAt) => {
  * @param {string|null} params.liveCycleId - The engine's live cycle
  * @param {number|null} params.liveCycleStartedAt - Persisted start time of the live cycle, or null when unknown
  * @param {number} [params.cycleCompletionRatio] - Completion threshold override (isCompletedCycle default otherwise)
+ * @param {boolean} [params.includeBodyOwnedBuys=true] - Include body-owned buy orders in the projected counter.
  * @returns {CycleRecalculationPlan}
  */
-const planCycleRecalculation = ({ fills, liveCycleId, liveCycleStartedAt, cycleCompletionRatio }) => {
+const planCycleRecalculation = ({ fills, liveCycleId, liveCycleStartedAt, cycleCompletionRatio, includeBodyOwnedBuys = true }) => {
   const allFills = Array.from(fills).sort((a, b) => a.timestamp - b.timestamp);
 
   // Group fills by cycleId; collect orphans (cycleId: null) separately.
@@ -594,6 +596,17 @@ const planCycleRecalculation = ({ fills, liveCycleId, liveCycleStartedAt, cycleC
     for (const [id, cycleFills] of cycleMap) {
       cycleMap.set(id, cycleFills.map(f => (patches.has(f) ? { ...f, ...patches.get(f) } : f)));
     }
+  }
+
+  let projectedCycleBuys = null;
+  if (liveCount > 0) {
+    const buyOrderIds = new Set();
+    for (const fill of cycleMap.get(liveCycleId) || []) {
+      if (fill.side === 'buy' && (includeBodyOwnedBuys || !isBodyOwnedFill(fill))) {
+        buyOrderIds.add(fill.orderId);
+      }
+    }
+    projectedCycleBuys = buyOrderIds.size;
   }
 
   // Calculate P&L and holdback for each completed cycle (sells have closed
@@ -663,6 +676,7 @@ const planCycleRecalculation = ({ fills, liveCycleId, liveCycleStartedAt, cycleC
     attributed,
     patches,
     liveCycleOrphansAttributed: liveCount,
+    projectedCycleBuys,
     orphanFillCount: remaining.length,
     orphanCycles,
     adoptedCycleId,
