@@ -274,18 +274,18 @@ export default function TradeHistory() {
           <div className="text-xs font-medium text-emerald-400 mb-1">
             {editId != null ? 'Edit Trade' : 'New Trade'}
           </div>
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label htmlFor={dateId} className="text-2xs text-gray-400 block mb-0.5">Date</label>
-              <input
-                id={dateId}
-                disabled={busy}
-                type="date"
-                value={form.date}
-                onChange={e => setForm({ ...form, date: e.target.value })}
-                className="w-full bg-gray-800 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-400"
-              />
-            </div>
+          <div>
+            <label htmlFor={dateId} className="text-2xs text-gray-400 block mb-0.5">Date</label>
+            <input
+              id={dateId}
+              disabled={busy}
+              type="date"
+              value={form.date}
+              onChange={e => setForm({ ...form, date: e.target.value })}
+              className="w-full min-w-0 bg-gray-800 border border-gray-700 rounded-sm px-2 py-1 text-xs text-white focus:outline-hidden focus:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-400"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
             <div>
               <label htmlFor={costId} className="text-2xs text-gray-400 block mb-0.5">Cost (Open)</label>
               <input
@@ -295,7 +295,7 @@ export default function TradeHistory() {
                 inputMode="decimal"
                 value={form.cost}
                 onChange={e => updateAmount('cost', e.target.value)}
-                placeholder="500 or 200+300"
+                placeholder="200+300"
                 required
                 aria-invalid={Boolean(validationErrors.cost)}
                 aria-describedby={validationErrors.cost ? costErrorId : undefined}
@@ -317,7 +317,7 @@ export default function TradeHistory() {
                 inputMode="decimal"
                 value={form.returnAmount}
                 onChange={e => updateAmount('returnAmount', e.target.value)}
-                placeholder="650 or 300+350"
+                placeholder="300+350"
                 required
                 aria-invalid={Boolean(validationErrors.returnAmount)}
                 aria-describedby={validationErrors.returnAmount ? returnErrorId : undefined}
@@ -412,7 +412,7 @@ export default function TradeHistory() {
       {!loaded ? (
         !loadError && <div className="text-gray-400 text-xs text-center py-4">Loading trades...</div>
       ) : trades.length > 0 ? (
-        <div className="overflow-x-auto max-h-96">
+        <div className="relative overflow-x-auto max-h-96">
           <table className="w-full text-xs">
             <thead>
               <tr className="text-gray-400 border-b border-gray-700">

@@ -92,10 +92,10 @@ export default function TimeframeGrid({ indicators, tickMomentum }) {
           const accelerationLabel = momentumUp ? 'Accelerating upward' : 'Accelerating downward'
 
           return (
-            <div key={row.key} className={`flex items-center gap-1.5 px-1.5 rounded-sm ${cfg.bgTint}`} title={TF_TOOLTIPS[row.key]}>
+            <div key={row.key} className={`relative flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-1.5 rounded-sm ${cfg.bgTint}`} title={TF_TOOLTIPS[row.key]}>
               <span className="text-2xs font-mono text-gray-400 w-6 text-right shrink-0 cursor-help">{row.key}</span>
               <cfg.Icon size={12} className={cfg.color} />
-              <div className="flex-1 h-1.5 bg-gray-700 rounded-full overflow-hidden" title={`Signal strength: ${Math.abs(row.score).toFixed(0)}% — bar shows relative magnitude`}>
+              <div className="min-w-8 flex-1 h-1.5 bg-gray-700 rounded-full overflow-hidden" title={`Signal strength: ${Math.abs(row.score).toFixed(0)}% — bar shows relative magnitude`}>
                 <div
                   className={`h-full rounded-full ${cfg.barColor}`}
                   style={{ width: `${barWidth}%` }}

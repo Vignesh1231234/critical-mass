@@ -104,7 +104,7 @@ export default function SignalBanner({ signal, indicators, timeRemaining, positi
 
         {/* Center: Horizon pills */}
         {horizons && (
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 ml-auto">
             {horizons.map(h => {
               const { icon: HIcon, label: hColor } = getHorizonArrow(h.score)
               const desc = h.key === 'Short' ? 'Short-term outlook (1m/3m/5m weighted)'

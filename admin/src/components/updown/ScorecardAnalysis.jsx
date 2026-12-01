@@ -218,7 +218,7 @@ export default function ScorecardAnalysis() {
           {data.heatmap && (
             <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
               <h2 id={heatmapHeadingId} className="text-sm font-semibold mb-3">Indicator × Timeframe Accuracy</h2>
-              <div className="overflow-x-auto">
+              <div className="relative overflow-x-auto">
                 <table aria-labelledby={heatmapHeadingId} className="w-full min-w-[600px] table-fixed border-separate border-spacing-1 text-xs">
                   <thead>
                     <tr>
