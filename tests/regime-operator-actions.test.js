@@ -228,4 +228,58 @@ describe('Body take-profit edits', () => {
     assert.equal(result.success, true);
     assert.equal(target.manualTpPct, 100);
   });
+
+  it('restores a previous manual TP percentage and reports cleared state when replacement placement fails', async () => {
+    const status = { cleared: true };
+    const updates = [];
+    const { api, calls, positionState } = make({
+      cancelBodyTpForReplace: async (target) => {
+        target.tpOrderId = null;
+        target.tpPrice = 0;
+        target.assetOnOrder = 0;
+        return 'cancelled';
+      },
+      placeBodyTp: async () => false,
+      getState: () => status,
+      callbacks: { onStatusUpdate: (state) => updates.push(state) },
+    });
+    const target = { ...body('buy-1', 0.01, 100), tpOrderId: 'tp-1', tpPrice: 102, assetOnOrder: 0.009, manualTpPct: 3 };
+    positionState.celestialBodies = [target];
+
+    const result = await api.setBodyTpPercent(target.id, 4);
+
+    assert.equal(result.success, false);
+    assert.equal(target.manualTpPct, 3);
+    assert.equal(target.tpOrderId, null);
+    assert.deepEqual(calls, ['saveLiveState']);
+    assert.deepEqual(updates, [status]);
+    assert.equal(result.status, status);
+  });
+
+  it('deletes a newly introduced manual TP percentage when replacement placement fails', async () => {
+    const status = { cleared: true };
+    const updates = [];
+    const { api, calls, positionState } = make({
+      cancelBodyTpForReplace: async (target) => {
+        target.tpOrderId = null;
+        target.tpPrice = 0;
+        target.assetOnOrder = 0;
+        return 'cancelled';
+      },
+      placeBodyTp: async () => false,
+      getState: () => status,
+      callbacks: { onStatusUpdate: (state) => updates.push(state) },
+    });
+    const target = { ...body('buy-1', 0.01, 100), tpOrderId: 'tp-1', tpPrice: 102, assetOnOrder: 0.009 };
+    positionState.celestialBodies = [target];
+
+    const result = await api.setBodyTpPercent(target.id, 4);
+
+    assert.equal(result.success, false);
+    assert.equal(Object.hasOwn(target, 'manualTpPct'), false);
+    assert.equal(target.tpOrderId, null);
+    assert.deepEqual(calls, ['saveLiveState']);
+    assert.deepEqual(updates, [status]);
+    assert.equal(result.status, status);
+  });
 });

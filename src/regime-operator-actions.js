@@ -531,12 +531,19 @@ const createOperatorActions = ({
       }
     }
 
+    const hadManualTpPct = Object.hasOwn(body, 'manualTpPct');
+    const prevManualTpPct = body.manualTpPct;
     body.manualTpPct = tpPct;
     body._overrideTpPct = tpPct;
     const placed = await placeBodyTp(body);
 
     if (!placed) {
-      return { success: false, message: `Could not place TP at ${tpPct.toFixed(2)}% — below fee floor or invalid` };
+      if (hadManualTpPct) body.manualTpPct = prevManualTpPct;
+      else delete body.manualTpPct;
+      saveLiveState();
+      const state = getState();
+      if (callbacks.onStatusUpdate) callbacks.onStatusUpdate(state);
+      return { success: false, message: `Could not place TP at ${tpPct.toFixed(2)}% — below fee floor or invalid`, status: state };
     }
 
     const tierCfg = celestialHierarchy.getTierConfig(body.tier);
