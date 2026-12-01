@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { createCryptocomAdapter } = require('../../../src/adapters/cryptocom/api');
+const { useVirtualClock } = require('../../virtual-clock');
 
 let keysPath;
 let originalFetch;
@@ -123,9 +124,60 @@ describe('Crypto.com getOpenOrders mapping', () => {
     assert.equal(order.price, 0);
   });
 
-  it('returns an empty list when the exchange has no data', async () => {
-    mockReply({ code: 0, result: {} });
+  it('returns an empty list when the exchange returns an empty array', async () => {
+    mockReply({ code: 0, result: { data: [] } });
     assert.deepEqual(await adapter.getOpenOrders('BTC-USDT'), []);
+  });
+
+  for (const [name, result] of Object.entries({
+    'missing result': undefined,
+    'null result': null,
+    'missing data': {},
+    'non-array data': { data: { length: 0 } },
+  })) {
+    it(`rejects a successful reply with ${name}`, async () => {
+      mockReply({ code: 0, result });
+      await assert.rejects(adapter.getOpenOrders('BTC-USDT'), {
+        message: /expected result\.data to be an array/,
+        status: 'network',
+        endpoint: 'private/get-open-orders',
+      });
+    });
+  }
+});
+
+describe('Crypto.com getOrderFills trade window', () => {
+  it('includes a fill when the exchange clock is 60 seconds ahead', async (t) => {
+    const clock = useVirtualClock(t);
+    const now = Date.now();
+    const createTime = now + 30_000;
+    const updateTime = now + 60_000;
+    const trade = {
+      trade_id: 'trade-1', order_id: 'order-1', instrument_name: 'BTC_USDT', side: 'BUY',
+      traded_price: '100', traded_quantity: '1', create_time: updateTime,
+    };
+    const windows = [];
+    global.fetch = async (_url, options) => {
+      const { method, params } = JSON.parse(options.body);
+      let result;
+      if (method === 'private/get-order-detail') {
+        result = { order_info: {
+          instrument_name: 'BTC_USDT', create_time: createTime,
+          update_time: updateTime, cumulative_quantity: '1',
+        } };
+      } else {
+        assert.equal(method, 'private/get-trades');
+        const start = BigInt(params.start_time) / 1_000_000n;
+        const end = BigInt(params.end_time) / 1_000_000n;
+        windows.push([start, end]);
+        result = { data: start <= updateTime && updateTime <= end ? [trade] : [] };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, result }) };
+    };
+
+    const fills = await clock.run(adapter.getOrderFills('order-1'));
+    assert.deepEqual(fills.map(fill => fill.tradeId), ['trade-1']);
+    assert.deepEqual(windows, [[BigInt(createTime - 60_000), BigInt(updateTime + 60_000)]]);
   });
 });
 

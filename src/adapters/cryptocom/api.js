@@ -683,12 +683,16 @@ const createCryptocomAdapter = (keysPath = null) => {
    */
   adapter.getOpenOrders = async (productId) => {
     const instrument = toCryptocomSymbol(productId);
+    const endpoint = 'private/get-open-orders';
 
-    const result = await makePrivateRequest('private/get-open-orders', {
+    const result = await makePrivateRequest(endpoint, {
       instrument_name: instrument,
     });
 
-    const orders = result.data || [];
+    const orders = result?.data;
+    if (!Array.isArray(orders)) {
+      throw createNetworkError('Crypto.com open orders response is malformed: expected result.data to be an array', endpoint);
+    }
 
     return orders.map(order => {
       // finiteFloat (not a bare `parseFloat(x || 0)`) guards a TRUTHY but
@@ -733,7 +737,7 @@ const createCryptocomAdapter = (keysPath = null) => {
   /**
    * Create a resumable backward walk of `private/get-trades` over the FIXED
    * nanosecond range [startNs, endNs]. All traversal state — the cursor, the
-   * current (possibly halved) window span for a saturated bucket, and the
+   * smaller window span after a saturated page, and the
    * trade_id dedup set — lives on this object, so a step that stops on its
    * page budget or on a request failure can be continued later from exactly
    * where it stopped instead of restarting at the newest day (issue #966).
@@ -767,30 +771,33 @@ const createCryptocomAdapter = (keysPath = null) => {
    * @returns {Promise<boolean>} true when the whole range has been walked; false when the step budget ran out first
    */
   const advanceTradeScan = async (scan, budget, { signal, onPage } = {}) => {
+    const endpoint = 'private/get-trades';
     const baseParams = scan.instrument ? { instrument_name: scan.instrument } : {};
     while (scan.cursor > scan.startNs) {
-      if (scan.span === null) {
-        scan.span = scan.cursor - scan.startNs < DAY_NS ? scan.cursor - scan.startNs : DAY_NS;
-      }
       if (budget.remaining <= 0) return false;
       signal?.throwIfAborted();
       budget.remaining--;
       await waitForTradeRequest();
       signal?.throwIfAborted();
-      const ws = scan.cursor - scan.span;
-      const result = await makePrivateRequest('private/get-trades', {
+      const remainingNs = scan.cursor - scan.startNs;
+      const span = scan.span ?? (remainingNs < DAY_NS ? remainingNs : DAY_NS);
+      const ws = scan.cursor - span;
+      const result = await makePrivateRequest(endpoint, {
         ...baseParams,
         start_time: String(ws),
         end_time: String(scan.cursor),
         limit: 100,
       });
+      const trades = result?.data;
+      if (!Array.isArray(trades)) {
+        throw createNetworkError('Crypto.com trades response is malformed: expected result.data to be an array', endpoint);
+      }
       scan.pages++;
-      const trades = result?.data || [];
       if (trades.length >= 100) {
-        if (scan.span <= 1n) {
+        if (span <= 1n) {
           throw Object.assign(new Error(`Crypto.com trade scan is still saturated at 1ns for ${scan.instrument || 'all instruments'} in [${ws}, ${scan.cursor}]; refusing to return incomplete fills`), { incompleteFills: true });
         }
-        scan.span /= 2n;
+        scan.span = span / 2n;
         onPage?.(scan);
         continue;
       }
@@ -897,10 +904,10 @@ const createCryptocomAdapter = (keysPath = null) => {
       throw new Error(`Crypto.com getOrderFills: order-detail for ${orderId} has no create_time — cannot bound the trade scan`);
     }
 
-    // Pad the window to absorb clock skew + late-arriving cancel/fill events.
-    const now = Date.now();
+    // Keep the upper clock-skew pad even when the exchange is ahead of the host.
+    const latestOrderMs = Math.max(updateTime, createTime);
     const windowStartMs = createTime - 60_000;
-    const windowEndMs = Math.min(Math.max(updateTime, createTime) + 5 * 60_000, now);
+    const windowEndMs = Math.max(latestOrderMs + 60_000, Math.min(latestOrderMs + 5 * 60_000, Date.now()));
 
     // Step 2: walk the window, then filter to this order.
     // Step 3: verify the matched fills actually account for everything the
