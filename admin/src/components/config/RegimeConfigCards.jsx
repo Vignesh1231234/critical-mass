@@ -213,7 +213,7 @@ export function MacroRegimeCard({ regimeConfig, defaults, handleRegimeChange, di
         <>
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-4">
             <DurationInput label="Update Interval" hint="How often to re-score macro (1-10 min)" value={fv('macroUpdateIntervalMs')} onChange={(v) => handleRegimeChange('macroUpdateIntervalMs', v)} />
-            <FormInput label="Suggestion Delay (hours)" hint="Stable long-term bias divergence before an advisory (0.01–720). Never changes sizing automatically." value={fv('aggressivenessSuggestionHours')} onChange={(v) => handleRegimeChange('aggressivenessSuggestionHours', v)} type="number" />
+            <FormInput label="Suggestion Delay (hours)" hint="Stable long-term bias divergence before an advisory (0.01–720). Advisories never switch presets automatically." value={fv('aggressivenessSuggestionHours')} onChange={(v) => handleRegimeChange('aggressivenessSuggestionHours', v)} type="number" />
             <FormInput label="Hysteresis" hint="Score buffer to prevent mode chatter (0–20)" value={fv('macroHysteresis')} onChange={(v) => handleRegimeChange('macroHysteresis', v)} type="number" />
             <FormInput label="Accumulation Threshold" hint="Score below this = ACCUMULATION" value={fv('macroAccumulationThreshold')} onChange={(v) => handleRegimeChange('macroAccumulationThreshold', v)} type="number" />
             <FormInput label="Decline Threshold" hint="Score below this = DECLINE" value={fv('macroDeclineThreshold')} onChange={(v) => handleRegimeChange('macroDeclineThreshold', v)} type="number" />

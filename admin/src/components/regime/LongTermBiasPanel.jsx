@@ -22,7 +22,7 @@ export default function LongTermBiasPanel({ bias, autoAggressiveness, config, pr
     seenAdvisories.current.add(key)
     try { sessionStorage.setItem(key, '1') } catch { /* in-memory dedup still applies */ }
     addToast({ type: 'info', title: 'Aggressiveness suggestion',
-      message: `${exchange}${pairQuery ? ` ${new URLSearchParams(pairQuery).get('pair') || ''}` : ''}: Long-term bias suggests ${AGGRESSIVENESS_LEVEL_META[advisory.suggestedLevel]?.label || advisory.suggestedLevel} (stable for ${advisory.hours}h). Apply the suggestion manually to change sizing.` })
+      message: `${exchange}${pairQuery ? ` ${new URLSearchParams(pairQuery).get('pair') || ''}` : ''}: Long-term bias suggests ${AGGRESSIVENESS_LEVEL_META[advisory.suggestedLevel]?.label || advisory.suggestedLevel} (stable for ${advisory.hours}h). Apply the suggestion manually to switch presets.` })
   }, [advisory, addToast, exchange, pairQuery, config, presets, bias?.suggestedLevel])
   const autoEnabled = autoAggressiveness?.enabled ?? (config?.autoAggressivenessEnabled === true)
   if (!bias && !autoEnabled) return null

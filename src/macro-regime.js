@@ -341,7 +341,7 @@ const createMacroRegime = (exchange, config, adapter, productId) => {
     });
     if (suggestion?.first) {
       tradeEvents.emitTradeEvent('aggressiveness_suggestion', exchange,
-        `Advisory: long-term bias suggests ${suggestion.suggestedLevel}; current ${suggestion.currentLevel} (stable for ${suggestion.hours}h). Apply manually to change sizing.`,
+        `Advisory: long-term bias suggests ${suggestion.suggestedLevel}; current ${suggestion.currentLevel} (stable for ${suggestion.hours}h). Apply manually to switch presets.`,
         { pair: productId, ...suggestion });
     }
 
