@@ -1,0 +1,1 @@
+- Removed redundant dependency declarations to reduce dependency update churn while preserving the resolved packages used by the admin tools and container runtime.
