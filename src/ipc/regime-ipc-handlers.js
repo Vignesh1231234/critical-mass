@@ -137,7 +137,11 @@ const registerRegimeIpcHandlers = (ipcServer, deps) => {
     saved.position.lifecycleReason = null;
     saveFundRegimeState(exchange, resolvedPair, saved);
     logger(exchange, resolvedPair).info(`ℹ️ 🔓 [${fundLabel(exchange, resolvedPair)}] Fund reopened — lifecycle=active`);
-    ioProxy.emit('regime:reopened', { exchange, pair: resolvedPair, isDryRun: Boolean(saved.isDryRun) });
+    ioProxy.emit('regime:reopened', {
+      exchange,
+      pair: resolvedPair,
+      isDryRun: Boolean(getFundConfig(exchange, resolvedPair)?.dryRun),
+    });
     return { success: true, exchange, pair: resolvedPair, lifecycle: LIFECYCLE.ACTIVE };
   });
 

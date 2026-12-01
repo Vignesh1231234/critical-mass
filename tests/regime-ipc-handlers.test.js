@@ -109,6 +109,64 @@ describe('regime open-orders IPC', () => {
   });
 });
 
+describe('regime reopen IPC', () => {
+  const channel = IPC_CHANNELS.REGIME_REOPEN;
+  const LIFECYCLE = { ACTIVE: 'active', CLOSED: 'closed' };
+  const makeSaved = (lifecycle = LIFECYCLE.CLOSED) => ({
+    position: { lifecycle, lifecycleReason: 'operator closed' },
+    regime: {},
+    tpOptimizer: {},
+    sizeOptimizer: {},
+  });
+
+  it('reopens a saved dry-run fund and emits its configured mode', async () => {
+    const saved = makeSaved();
+    const emitted = mock.fn();
+    const persisted = mock.fn();
+    const call = register({
+      LIFECYCLE,
+      loadFundRegimeState: () => saved,
+      saveFundRegimeState: persisted,
+      getFundConfig: () => ({ dryRun: true }),
+      ioProxy: { emit: emitted },
+      logger: () => ({ info: () => {} }),
+      fundLabel: () => 'test',
+    });
+
+    assert.deepEqual(await call(channel), { success: true, exchange: EXCHANGE, pair: PAIR, lifecycle: 'active' });
+    assert.equal(saved.position.lifecycle, 'active');
+    assert.equal(saved.position.lifecycleReason, null);
+    assert.equal(argsOf(persisted).length, 1);
+    assert.deepEqual(argsOf(emitted), [['regime:reopened', { exchange: EXCHANGE, pair: PAIR, isDryRun: true }]]);
+  });
+
+  it('emits false for a configured live fund', async () => {
+    const emitted = mock.fn();
+    const call = register({
+      LIFECYCLE,
+      loadFundRegimeState: () => makeSaved(),
+      saveFundRegimeState: () => {},
+      getFundConfig: () => ({ dryRun: false }),
+      ioProxy: { emit: emitted },
+      logger: () => ({ info: () => {} }),
+      fundLabel: () => 'test',
+    });
+    await call(channel);
+    assert.deepEqual(argsOf(emitted)[0][1], { exchange: EXCHANGE, pair: PAIR, isDryRun: false });
+  });
+
+  it('refuses to reopen while running, without saved position, or when not closed', async () => {
+    const runningCall = register({ LIFECYCLE, loadFundRegimeState: () => assert.fail('must not load') }, {});
+    assert.equal((await runningCall(channel)).success, false);
+
+    const missingCall = register({ LIFECYCLE, loadFundRegimeState: () => ({}) });
+    assert.deepEqual(await missingCall(channel), { success: false, error: 'No saved regime state found' });
+
+    const activeCall = register({ LIFECYCLE, loadFundRegimeState: () => makeSaved(LIFECYCLE.ACTIVE) });
+    assert.match((await activeCall(channel)).error, /Fund is not closed/);
+  });
+});
+
 describe('regime operator IPC', () => {
   const status = { isRunning: true };
   const mergedBody = { id: 'body-merged' };
