@@ -183,7 +183,7 @@ const createSentinelService = (io, deps) => {
       try {
         persistState();
       } catch (err) {
-        sentinelLogger.warn('Could not rewrite migrated Sentinel alerts', {
+        sentinelLogger.warn('⚠️ Could not rewrite migrated Sentinel alerts', {
           action: 'load-state', error: err.message,
         });
       }
