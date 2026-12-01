@@ -414,6 +414,40 @@ describe('checkRestorePreconditions mirrors the applier refusals without extract
     assert.deepEqual(await checkRestorePreconditions(created.filename, { paths: dest.paths }), { ok: true });
   });
 
+  for (const [name, manifest] of [
+    ['missing configuration', { manifestVersion: 1 }],
+    ['null configuration', { manifestVersion: 1, config: null }],
+    ['null manifest', null],
+  ]) {
+    it(`refuses an archive with ${name} before changing destination files`, async () => {
+      const dest = makeInstall('dest', BASE);
+      const backups = path.join(dest.dataDir, 'backups');
+      const filename = 'backup-malformed-manifest.zip';
+      const stateMember = 'coinbase/ETH-USDC/state.json';
+      const stateFile = path.join(dest.dataDir, stateMember);
+      const configFile = path.join(dest.dataDir, 'config.json');
+      fs.mkdirSync(backups);
+      writeJson(stateFile, { orders: [{ status: 'pending' }] });
+      archiveWithMembers(path.join(backups, filename), [
+        { name: MANIFEST_FILENAME, content: JSON.stringify(manifest) },
+        { name: stateMember, content: JSON.stringify({ orders: [] }) },
+      ]);
+      const before = listDir(dest.dataDir);
+      const stateBefore = fs.readFileSync(stateFile);
+      const configBefore = fs.readFileSync(configFile);
+      const options = { paths: dest.paths };
+
+      const check = await checkRestorePreconditions(filename, options);
+      assert.equal(check.ok, false);
+      assert.equal(check.code, 'manifest-malformed');
+      const applied = restoreBackup(filename, options);
+      assert.deepEqual(applied, { success: false, code: check.code, error: check.error });
+      assert.deepEqual(fs.readFileSync(stateFile), stateBefore);
+      assert.deepEqual(fs.readFileSync(configFile), configBefore);
+      assert.deepEqual(listDir(dest.dataDir), before);
+    });
+  }
+
   // #1809 — a destination fund's interrupted DCA import would roll forward
   // over (or strand) the restored generation; an archive carrying a journal
   // was taken mid-import. Both refuse before maintenance or stop-all.

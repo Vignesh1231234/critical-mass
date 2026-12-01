@@ -1,0 +1,1 @@
+- Backup restores now reject malformed configuration manifests before changing any destination files.

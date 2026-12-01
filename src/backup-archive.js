@@ -14,6 +14,7 @@ const path = require('path');
 const { jsonReadError } = require('./json-diagnostics');
 const { spawnSync } = require('child_process');
 const { validatePersistedPayload, classifyPayloadPath } = require('./persisted-payload-validation');
+const { isPlainObject } = require('./value-guards');
 const { legacyRootArtifactTarget } = require('./migration');
 const { PER_FUND_FILES } = require('./fund-paths');
 const { JOURNAL_FILENAME: DCA_IMPORT_JOURNAL_FILENAME } = require('./dca-conversion-transaction');
@@ -297,9 +298,6 @@ const evaluateArchive = ({ archive, readManifest, allowLegacy }) => {
   if (read.error || !read.present) return { ok: false, error: read.error || `Missing ${MANIFEST_FILENAME}` };
   const validated = readManifestSnapshot(read.manifest);
   if (validated.ok === false) return { ok: false, error: validated.error };
-  if (!validated.snapshot || typeof validated.snapshot !== 'object' || Array.isArray(validated.snapshot)) {
-    return { ok: false, error: `${MANIFEST_FILENAME} has no valid configuration snapshot` };
-  }
   if (typeof read.manifest.createdAt !== 'string' || Number.isNaN(Date.parse(read.manifest.createdAt))) {
     return { ok: false, error: `${MANIFEST_FILENAME} has no valid creation time` };
   }
@@ -395,17 +393,21 @@ function parseManifestRead(result) {
 /**
  * Validate a manifest envelope and hand back its configuration snapshot.
  * @param {*} manifest
- * @returns {{ok: true, snapshot: Object, createdAt?: string} | {ok: false, error: string}}
+ * @returns {{ok: true, snapshot: Object, createdAt?: string} | {ok: false, code: 'manifest-malformed' | 'manifest-unsupported-version', error: string}}
  */
 const readManifestSnapshot = (manifest) => {
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-    return { ok: false, error: `${MANIFEST_FILENAME} is malformed (not an object)` };
+  if (!isPlainObject(manifest)) {
+    return { ok: false, code: 'manifest-malformed', error: `${MANIFEST_FILENAME} is malformed (not an object)` };
   }
   if (manifest.manifestVersion !== MANIFEST_VERSION) {
     return {
       ok: false,
+      code: 'manifest-unsupported-version',
       error: `Backup manifest version ${JSON.stringify(manifest.manifestVersion)} is not supported by this build (expected ${MANIFEST_VERSION}) — upgrade critical-mass before restoring this archive`,
     };
+  }
+  if (!isPlainObject(manifest.config)) {
+    return { ok: false, code: 'manifest-malformed', error: `${MANIFEST_FILENAME} has no valid configuration snapshot` };
   }
   return {
     ok: true,
