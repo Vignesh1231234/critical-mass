@@ -129,6 +129,44 @@ describe('adapter fill reconciliation contract (issue #252)', () => {
     });
   }
 
+  it('coinbase stops reconciliation between pages when aborted', async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    global.fetch = async () => {
+      calls++;
+      controller.abort();
+      return jsonResponse({ fills: [], cursor: 'next', has_next: true });
+    };
+
+    const adapter = createCoinbaseAdapter(writeKeys('coinbase'));
+    await assert.rejects(
+      adapter.getReconciliationFills('BTC-USDC', Date.now() - 1000, { signal: controller.signal }),
+      { name: 'AbortError' },
+    );
+    assert.equal(calls, 1);
+  });
+
+  it('gemini stops reconciliation between pages when aborted', async (t) => {
+    const clock = useVirtualClock(t);
+    const controller = new AbortController();
+    let calls = 0;
+    global.fetch = async () => {
+      calls++;
+      if (calls > 1) return jsonResponse([]);
+      controller.abort();
+      return jsonResponse(Array.from({ length: 500 }, (_, tid) => ({
+        tid: String(tid), timestampms: clock.now(),
+      })));
+    };
+
+    const adapter = createGeminiAdapter(writeKeys('gemini'));
+    await assert.rejects(
+      clock.run(adapter.getReconciliationFills('BTC-USD', clock.now() - 1000, { signal: controller.signal })),
+      { name: 'AbortError' },
+    );
+    assert.equal(calls, 1);
+  });
+
   it('coinbase follows more than 50 cursors without silently truncating', async () => {
     let page = 0;
     global.fetch = async () => {
@@ -148,6 +186,26 @@ describe('adapter fill reconciliation contract (issue #252)', () => {
     assert.equal(page, 51);
     assert.equal(fills.length, 51);
   });
+
+  for (const hasMore of [true, false]) {
+    it(`coinbase reports the page cap as ${hasMore ? 'incomplete' : 'complete when history ends there'}`, async () => {
+      let calls = 0;
+      global.fetch = async () => {
+        calls++;
+        return jsonResponse({
+          fills: calls === 1 ? cases[0].response.fills : [],
+          cursor: `cursor-${calls}`,
+          has_next: calls < 10000 || (calls === 10000 && hasMore),
+        });
+      };
+
+      const adapter = createCoinbaseAdapter(writeKeys('coinbase'));
+      const fills = await adapter.getReconciliationFills('ETH-USDC', Date.now() - 1000);
+      assert.equal(calls, 10000);
+      assert.deepEqual(fills, [cases[0].expected]);
+      assert.equal(fills.incomplete, hasMore ? true : undefined);
+    });
+  }
 
   it('coinbase accepts a page that claims more results without supplying a cursor', async () => {
     let calls = 0;

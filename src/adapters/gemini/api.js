@@ -681,9 +681,10 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
    * window is reachable even when it holds far more than one page of trades.
    * @param {string|null} symbol - Gemini symbol (e.g., 'ethusd'), or null for all symbols
    * @param {number} sinceTimestampMs - Start timestamp in milliseconds
+   * @param {{ signal?: AbortSignal }} [options]
    * @returns {Promise<Array>} Raw trade rows since the timestamp (deduped by tid)
    */
-  const fetchTradesSince = async (symbol, sinceTimestampMs) => {
+  const fetchTradesSince = async (symbol, sinceTimestampMs, { signal } = {}) => {
     const PAGE_SIZE = 500;
 
     // /v1/mytrades treats `timestamp` as a SINCE lower bound and, when more
@@ -716,6 +717,7 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
     // cluster or an exhausted page cap leaves the result incomplete.
     let complete = false;
     for (let page = 0; page < MAX_PAGES; page++) {
+      signal?.throwIfAborted();
       const params = { limit_trades: PAGE_SIZE, timestamp: Math.floor(sinceMs / 1000) };
       if (symbol) params.symbol = symbol;
       const trades = await makeRestRequest('/v1/mytrades', params);
@@ -995,10 +997,11 @@ const createGeminiAdapter = (keysPath = null, { sleep = defaultSleep } = {}) => 
    * Fetch and normalize every fill used by the ledger reconciliation tools.
    * @param {string|undefined} productId
    * @param {number} startTimestampMs
+   * @param {import('../../types').ReconciliationScanOptions} [options]
    * @returns {Promise<import('../../types').ReconciliationFill[]>}
    */
-  adapter.getReconciliationFills = async (productId, startTimestampMs) => {
-    const trades = await fetchTradesSince(productId ? toGeminiSymbol(productId) : 'btcusd', startTimestampMs);
+  adapter.getReconciliationFills = async (productId, startTimestampMs, { signal } = {}) => {
+    const trades = await fetchTradesSince(productId ? toGeminiSymbol(productId) : 'btcusd', startTimestampMs, { signal });
     const seenTrades = new Set();
     const fills = trades.flatMap(raw => {
       const tradeId = String(raw.tid || '');
