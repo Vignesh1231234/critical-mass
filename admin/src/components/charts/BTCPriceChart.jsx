@@ -354,7 +354,7 @@ function BTCPriceChart({
 
         {/* Compact interval label when selector is hidden */}
         {isIntervalMode && !showIntervalSelector && (
-          <span className="ml-auto text-xs font-mono text-gray-400 bg-gray-700 px-2 py-0.5 rounded-sm">{defaultInterval}</span>
+          <span className="ml-auto text-xs font-mono text-gray-300 bg-gray-700 px-2 py-0.5 rounded-sm">{defaultInterval}</span>
         )}
 
         {/* Interval/range selector (new decoupled mode) */}

@@ -17,9 +17,9 @@ const RANGES = [
   { label: '30d', days: 30 },
 ]
 const INDICATOR_COLORS = {
-  rsi: '#f97316', stochastic: '#06b6d4', macd: '#a855f7',
-  bollinger: '#eab308', vwap: '#22c55e', momentum: '#ec4899',
-  obv: '#14b8a6', williamsR: '#f43f5e', cci: '#84cc16',
+  rsi: '#fdba74', stochastic: '#67e8f9', macd: '#d8b4fe',
+  bollinger: '#fde047', vwap: '#86efac', momentum: '#f9a8d4',
+  obv: '#5eead4', williamsR: '#fda4af', cci: '#bef264',
 }
 const DEFAULT_TF_ORDER = [...TF_ORDER].reverse()
 
@@ -316,8 +316,8 @@ export default function ScorecardAnalysis() {
                             {p.indicators.map(ind => (
                               <span
                                 key={ind}
-                                className="px-1.5 py-0.5 rounded-sm text-xs font-medium"
-                                style={{ backgroundColor: INDICATOR_COLORS[ind] + '30', color: INDICATOR_COLORS[ind] }}
+                                className="px-1.5 py-0.5 rounded-sm text-xs font-medium text-gray-300"
+                                style={{ backgroundColor: INDICATOR_COLORS[ind] && `${INDICATOR_COLORS[ind]}1f`, color: INDICATOR_COLORS[ind] }}
                               >
                                 {indicatorLabels[ind] || ind}
                               </span>

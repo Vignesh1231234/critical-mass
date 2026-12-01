@@ -48,7 +48,13 @@ export default function PriceSourceControl({ status, onSwitched }) {
     onSwitched?.()
   }, [pending, onSwitched])
 
-  const choose = (source) => { setError(null); setPending(source) }
+  const openConfirmation = (source) => {
+    setError(null)
+    setPending(source)
+  }
+  const choose = (source) => {
+    if (source !== priceSource) openConfirmation(source)
+  }
   const mismatch = pauseReason === 'source-mismatch' && priceSource && stateSource
 
   return (
@@ -59,8 +65,9 @@ export default function PriceSourceControl({ status, onSwitched }) {
           <Button
             key={source}
             onClick={() => choose(source)}
-            disabled={switching || source === priceSource}
+            disabled={switching}
             aria-pressed={source === priceSource}
+            className="aria-pressed:hover:bg-blue-700"
             variant={source === priceSource ? 'primary' : 'secondary'} size="compact" touchTarget="always"
           >
             {label}
@@ -71,7 +78,7 @@ export default function PriceSourceControl({ status, onSwitched }) {
       {mismatch && (
         <div className="flex items-center gap-2 flex-wrap text-yellow-400">
           <span>{`Paper history is on ${labelOf(stateSource)}; the setting says ${labelOf(priceSource)}`}</span>
-          <Button onClick={() => choose(priceSource)} disabled={switching} variant="caution" size="compact" touchTarget="always">
+          <Button onClick={() => openConfirmation(priceSource)} disabled={switching} variant="caution" size="compact" touchTarget="always">
             {`Archive and switch to ${labelOf(priceSource)}`}
           </Button>
         </div>
