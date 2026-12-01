@@ -8,7 +8,7 @@
 
 const path = require('path');
 const crypto = require('crypto');
-const { fetchAllFeeds } = require('./feed-poller');
+const { fetchAllFeeds, sanitizeLink, MAX_TITLE_LENGTH } = require('./feed-poller');
 const { classifyByKeywords, classifyByAI, resolveSeverity, sanitizeForTelegram } = require('./classifier');
 const { createContextLogger } = require('../logger');
 const { quarantineIfUnreadable } = require('../state-file-quarantine');
@@ -161,7 +161,15 @@ const createSentinelService = (io, deps) => {
   const loadState = () => {
     quarantineIfUnreadable(stateFilePath, sentinelLogger);
     const saved = readJSON(stateFilePath, null);
-    alerts = Array.isArray(saved?.alerts) ? saved.alerts : [];
+    let migratedAlerts = false;
+    alerts = Array.isArray(saved?.alerts) ? saved.alerts.map(alert => {
+      if (!alert || typeof alert !== 'object') return alert;
+      const title = typeof alert.title === 'string' ? alert.title.slice(0, MAX_TITLE_LENGTH) : alert.title;
+      const sourceUrl = typeof alert.sourceUrl === 'string' ? sanitizeLink(alert.sourceUrl) : alert.sourceUrl;
+      if (title === alert.title && sourceUrl === alert.sourceUrl) return alert;
+      migratedAlerts = true;
+      return { ...alert, title, sourceUrl };
+    }) : [];
     // Entries are { ts, source }; legacy state stored a bare timestamp (no feed owner).
     loadSeenGuids(saved);
     lastPollAt = saved?.lastPollAt || null;
@@ -171,15 +179,21 @@ const createSentinelService = (io, deps) => {
     failedPollCount = saved?.failedPollCount || 0;
     feedFailureCount = saved?.feedFailureCount || 0;
     currentFeedOutcome = null;
+    if (migratedAlerts) {
+      try {
+        persistState();
+      } catch (err) {
+        sentinelLogger.warn('Could not rewrite migrated Sentinel alerts', {
+          action: 'load-state', error: err.message,
+        });
+      }
+    }
     sentinelLogger.info(`ℹ️ Sentinel state loaded: ${alerts.length} alerts, ${seenGuids.size} seen items`, {
       action: 'load-state',
       alerts: alerts.length,
       seenItems: seenGuids.size,
     });
   };
-
-  // Load state eagerly
-  loadState();
 
   /**
    * Persist current state to disk
@@ -204,6 +218,9 @@ const createSentinelService = (io, deps) => {
       feedFailureCount,
     });
   };
+
+  // Load state eagerly, rewriting oversized legacy alerts even when polling is disabled.
+  loadState();
 
   /**
    * Prune seen GUIDs that are older than the retention window AND whose feed
@@ -256,9 +273,9 @@ const createSentinelService = (io, deps) => {
     const id = crypto.randomUUID();
     return {
       id,
-      title: item.title,
+      title: item.title.slice(0, MAX_TITLE_LENGTH),
       source: item.source,
-      sourceUrl: item.link,
+      sourceUrl: sanitizeLink(item.link),
       category: aiResult?.category || 'unknown',
       // The AI severity may only upgrade the keyword severity, never downgrade it, and
       // an invalid/out-of-enum AI value is ignored entirely (issue #212F).

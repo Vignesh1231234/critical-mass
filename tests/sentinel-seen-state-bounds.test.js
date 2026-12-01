@@ -2,6 +2,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('node:os');
+const { MAX_TITLE_LENGTH, MAX_LINK_LENGTH } = require('../src/sentinel/feed-poller');
 
 const {
   createSentinelService,
@@ -20,7 +21,8 @@ const makeItem = (guid, { source = 'test', matching = false } = {}) => ({
 
 const makeService = ({ items, saved = null }) => {
   const writes = [];
-  const service = createSentinelService({ to: () => ({ emit: () => {} }) }, {
+  const broadcasts = [];
+  const service = createSentinelService({ to: () => ({ emit: (event, data) => broadcasts.push({ event, data }) }) }, {
     readJSON: () => saved,
     writeJSON: (file, state) => writes.push(state),
     DATA_DIR: os.tmpdir(),
@@ -33,8 +35,43 @@ const makeService = ({ items, saved = null }) => {
     }),
     fetchAllFeeds: async () => items,
   });
-  return { service, writes };
+  return { service, writes, broadcasts };
 };
+
+describe('Sentinel alert field bounds', () => {
+  const title = 'Trading halt '.padEnd(MAX_TITLE_LENGTH, 'x');
+  const oversizedLink = 'https://example.com/'.padEnd(MAX_LINK_LENGTH + 1, 'x');
+
+  it('persists and broadcasts bounded alerts from directly supplied items', async () => {
+    const item = { ...makeItem('large'), title: `${title}discarded`, link: oversizedLink };
+    const { service, writes, broadcasts } = makeService({ items: [item] });
+
+    await service.forcePoll();
+
+    const state = JSON.parse(JSON.stringify(writes.at(-1)));
+    const [alert] = state.alerts;
+    assert.equal(alert.title, title);
+    assert.equal(alert.sourceUrl, '');
+    assert.deepEqual(alert.matchedKeywords, ['halt']);
+    assert.deepEqual(service.getAlerts(), [alert]);
+    assert.deepEqual(broadcasts.find(({ event }) => event === 'sentinel:alert')?.data, alert);
+  });
+
+  it('rewrites oversized legacy alerts on load and preserves normal dashboard links', () => {
+    const oversized = { id: 'old', title: `${title}discarded`, sourceUrl: oversizedLink, dismissed: true };
+    const normal = { id: 'normal', title: 'Market update', sourceUrl: 'https://example.com/update' };
+    const { service, writes } = makeService({ items: [], saved: { alerts: [oversized, normal], pollCount: 42 } });
+
+    const repaired = { ...oversized, title, sourceUrl: '' };
+    assert.deepEqual(service.getAlerts(), [repaired, normal]);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].alerts, [repaired, normal]);
+    assert.equal(writes[0].pollCount, 42);
+    const reloaded = makeService({ items: [], saved: writes[0] });
+    assert.deepEqual(reloaded.service.getAlerts(), [repaired, normal]);
+    assert.equal(reloaded.writes.length, 0);
+  });
+});
 
 describe('Sentinel seen-state resource bounds', () => {
   it('persists a fixed-size identity for an oversized GUID and still deduplicates it', async () => {

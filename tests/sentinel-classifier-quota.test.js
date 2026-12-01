@@ -5,6 +5,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const aiSecurity = require('../src/ai-security');
+const feedPoller = require('../src/sentinel/feed-poller');
 
 const sourcePath = path.join(__dirname, '../src/sentinel/classifier.js');
 const source = readFileSync(sourcePath, 'utf8');
@@ -40,6 +41,7 @@ const loadClassifier = (options = {}) => {
       if (name === '../logger') return { createContextLogger: () => ({ warn: () => {} }) };
       if (name === '../config-utils') return { SENTINEL_DEFAULTS: { keywords } };
       if (name === '../paths') return { DATA_DIR: '/synthetic-data' };
+      if (name === './feed-poller') return feedPoller;
       if (name === '../ai-security') return {
         ...aiSecurity,
         parseAllowedOrigins: () => new Set(['https://provider.example']),
@@ -60,6 +62,21 @@ const loadClassifier = (options = {}) => {
 };
 
 describe('Sentinel AI provider selection and cancellation', () => {
+  it('limits the title submitted to the provider while preserving classification', async () => {
+    let prompt;
+    const fixture = loadClassifier({
+      fetch: (_url, request) => {
+        prompt = JSON.parse(request.body).messages[0].content;
+        return successfulResponse();
+      },
+    });
+    const title = item.title.padEnd(feedPoller.MAX_TITLE_LENGTH, 'x');
+    const result = await fixture.classifier.classifyByAI({ ...item, title: `${title}discarded` }, aiConfig);
+
+    assert.equal(result?.severity, 'critical');
+    assert.ok(prompt.includes(`\nTitle: ${title}\nDescription: ${item.description}\n`));
+  });
+
   it('prefers the active enabled API provider, and falls back for disabled or non-API selections', async () => {
     const models = [];
     const fixture = loadClassifier({

@@ -45,6 +45,7 @@ const expectedFor = (name) => {
 
 const filename = path.resolve(TEST_DIR, '../src/sentinel/feed-poller.js');
 const realRequire = createRequire(filename);
+const { MAX_TITLE_LENGTH, MAX_LINK_LENGTH, sanitizeLink } = realRequire(filename);
 
 /** Run fetchFeedOutcome over `xml` with the network and logger stubbed out. */
 const fetchOutcome = async (xml) => {
@@ -124,6 +125,35 @@ describe('Sentinel feed malformed documents (issue #1175)', () => {
     const items = Array.from({ length: 1_001 }, (_, i) => `<item><guid>${i}</guid></item>`).join('');
     const outcome = await fetchOutcome(`<rss><channel>${items}</channel></rss>`);
     assert.deepEqual([outcome.ok, outcome.items, outcome.failure], [false, [], 'parse']);
+  });
+});
+
+describe('Sentinel title and link limits', () => {
+  const linkAtLimit = 'https://example.com/'.padEnd(MAX_LINK_LENGTH, 'a');
+
+  it('trims valid links and rejects oversized, malformed, and non-HTTP(S) links', () => {
+    assert.equal(sanitizeLink(`  ${linkAtLimit}\n`), linkAtLimit);
+    assert.equal(sanitizeLink(' http://example.com/news '), 'http://example.com/news');
+    for (const link of [`${linkAtLimit}a`, 'http://', '/relative', 'javascript:void(0)', 'data:,text']) {
+      assert.equal(sanitizeLink(link), '');
+    }
+  });
+
+  it('bounds titles and links for both RSS and Atom while preserving feed identity', async () => {
+    const expectedTitle = 'Trading halt '.padEnd(MAX_TITLE_LENGTH, 'x');
+    const title = `  ${expectedTitle}discarded  `;
+    const oversizedLink = `${linkAtLimit}a`;
+    const fixtures = [
+      `<rss><channel><item><title>${title}</title><link>${oversizedLink}</link></item></channel></rss>`,
+      `<feed><entry><title>${title}</title><link rel="alternate" href="${oversizedLink}"/></entry></feed>`,
+    ];
+    for (const xml of fixtures) {
+      const outcome = await fetchOutcome(xml);
+      assert.equal(outcome.ok, true);
+      assert.equal(outcome.items.length, 1);
+      const { guid, title, link } = outcome.items[0];
+      assert.deepEqual({ guid, title, link }, { guid: oversizedLink, title: expectedTitle, link: '' });
+    }
   });
 });
 
