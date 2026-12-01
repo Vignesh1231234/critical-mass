@@ -47,6 +47,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   fixture.statuses = {}
@@ -98,6 +100,120 @@ it('refreshes only the affected fund on pushed close and reopen, without waiting
     '/api/coinbase/regime/status?pair=BTC-USDC',
     '/api/coinbase/regime/status?pair=BTC-USDC',
   ])
+})
+
+describe('Overview realtime engine availability', () => {
+  const funds = [
+    { name: 'coinbase', pair: 'BTC-USDC' },
+    { name: 'coinbase', pair: 'ETH-USDC' },
+  ]
+  const pushEngineDown = () => fixture.handlers.get('regime:state')({
+    exchange: 'coinbase', pair: 'BTC-USDC', isRunning: false, engineDown: true,
+  })
+  const statusResponse = (value) => ({ ok: true, json: async () => ({ status: value }) })
+
+  it.each(['Running', 'Stopped', 'Draining'])('marks a %s fund unreachable immediately and preserves its last figures', async (badge) => {
+    fetch.mockImplementation(async url => url.endsWith('BTC-USDC')
+      ? statusResponse({ ...status(100, 7), isRunning: badge !== 'Stopped',
+        lifecycle: { lifecycle: badge === 'Draining' ? 'draining' : 'active' } })
+      : statusResponse({ ...status(900, 90), isRunning: false }))
+    render(<Overview funds={funds} fundsLoaded />)
+    const capital = screen.getByText('Capital').parentElement
+    await within(capital).findByText('$1,000.00')
+    const affected = screen.getByText('BTC-USDC').closest('.bg-gray-800')
+    const sibling = screen.getByText('ETH-USDC').closest('.bg-gray-800')
+    expect(within(affected).getByText(badge)).toBeTruthy()
+
+    act(pushEngineDown)
+
+    expect(within(affected).getByText('Unreachable')).toBeTruthy()
+    expect(within(affected).getByText('$100.00 cost')).toBeTruthy()
+    expect(within(sibling).getByText('Stopped')).toBeTruthy()
+    expect(within(capital).getByText('$900.00')).toBeTruthy()
+    expect(screen.getByText('1 fund unavailable; excluded from totals.')).toBeTruthy()
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the engine unreachable when its initial HTTP snapshot arrives after the push', async () => {
+    let resolveStatus
+    const initialStatus = new Promise(resolve => { resolveStatus = resolve })
+    fetch.mockReturnValue(initialStatus)
+    const selectedFunds = [funds[0]]
+    const { rerender } = render(<Overview funds={selectedFunds} fundsLoaded />)
+
+    act(pushEngineDown)
+    expect(screen.getByText('Unreachable')).toBeTruthy()
+    await act(async () => {
+      resolveStatus(statusResponse(status(100, 7)))
+      await initialStatus
+    })
+    expect(screen.getByText('Unreachable')).toBeTruthy()
+    expect(screen.queryByText('Running')).toBeNull()
+
+    fixture.snapshots = { 'coinbase::BTC-USDC': { status: status(100, 7), seq: nextRegimeStatusSeq() } }
+    rerender(<Overview funds={selectedFunds} fundsLoaded />)
+    expect(screen.getByText('Running')).toBeTruthy()
+    expect(screen.queryByText('Unreachable')).toBeNull()
+  })
+
+  it('skips a duplicate initial read and recovers a missed close and a failed probe on reconnect', async () => {
+    vi.useFakeTimers()
+    const reconnect = () => fixture.handlers.get('connect')()
+    fetch.mockResolvedValueOnce(statusResponse({ ...status(100, 7), isRunning: false }))
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) })
+    const view = render(<Overview funds={funds} fundsLoaded />)
+    await act(async () => reconnect())
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('Stopped')).toBeTruthy()
+    expect(screen.getByText('Status unavailable')).toBeTruthy()
+
+    fetch.mockResolvedValueOnce(statusResponse({ ...status(100, 7), isRunning: false,
+      lifecycle: { lifecycle: 'closed' } }))
+      .mockResolvedValueOnce(statusResponse({ ...status(900, 90), isRunning: false }))
+    await act(async () => reconnect())
+
+    expect(screen.getByRole('heading', { name: 'Closed Funds' })).toBeTruthy()
+    expect(screen.queryByText('Status unavailable')).toBeNull()
+    expect(fetch).toHaveBeenCalledTimes(4)
+    view.unmount()
+    expect(fixture.handlers.has('connect')).toBe(false)
+  })
+
+  it('rechecks a missed reopen once per visibility burst and cancels pending refreshes on unmount', async () => {
+    vi.useFakeTimers()
+    const visibilityState = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const dispatchVisibilityChange = () => document.dispatchEvent(new Event('visibilitychange'))
+    const advance = async () => act(async () => vi.advanceTimersByTimeAsync(1000))
+    const selectedFunds = [funds[0]]
+    fetch.mockResolvedValueOnce(statusResponse({ ...status(100, 7), isRunning: false,
+      lifecycle: { lifecycle: 'closed' } }))
+      .mockResolvedValue(statusResponse({ ...status(100, 7), isRunning: false }))
+    const view = render(<Overview funds={selectedFunds} fundsLoaded />)
+    await act(async () => {})
+    expect(screen.getByRole('heading', { name: 'Closed Funds' })).toBeTruthy()
+
+    act(dispatchVisibilityChange)
+    await advance()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    visibilityState.mockReturnValue('visible')
+    await act(async () => {
+      dispatchVisibilityChange()
+      dispatchVisibilityChange()
+      dispatchVisibilityChange()
+    })
+    expect(screen.getByText('Stopped')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Closed Funds' })).toBeNull()
+    expect(fetch).toHaveBeenCalledTimes(2)
+
+    act(dispatchVisibilityChange)
+    const removeListener = vi.spyOn(document, 'removeEventListener')
+    view.unmount()
+    expect(removeListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+    await advance()
+    dispatchVisibilityChange()
+    await advance()
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
 })
 
 it('weights total-return APY by deposits and separates the realized run rate from held exposure', async () => {

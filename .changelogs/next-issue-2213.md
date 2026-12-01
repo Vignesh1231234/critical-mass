@@ -1,0 +1,1 @@
+- Overview now marks disconnected funds as unreachable immediately and refreshes fund statuses when the connection returns or the tab becomes visible.

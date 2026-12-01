@@ -223,6 +223,7 @@ export function createFundStatusOwner({
 
     latestSnapshot = { status: merged, seq: incomingSeq }
     silentSeq = null
+    probeInFlight = false
     probeFailed = false
     probeError = null
     requestOwner.invalidate()
@@ -236,6 +237,8 @@ export function createFundStatusOwner({
     notify()
     return latestSnapshot
   }
+
+  const markEngineDown = (seq) => acceptSnapshot(toUnreachableStatus(latestSnapshot.status ?? {}), seq)
 
   const retry = () => probe()
 
@@ -257,6 +260,7 @@ export function createFundStatusOwner({
 
   return {
     acceptSnapshot,
+    markEngineDown,
     probe,
     retry,
     getSnapshot,

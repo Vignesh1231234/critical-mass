@@ -18,6 +18,7 @@ import { createFundStatusOwner, nextRegimeStatusSeq } from '../utils/regimeStatu
 
 // The gateway lists each (exchange, pair) fund separately.
 const fundKey = (ex) => `${ex.name}::${ex.pair || ex.productId || ex.name || 'default'}`
+const STATUS_REFRESH_INTERVAL_MS = 1000
 
 function CelestialPreview({ bodies }) {
   const counts = new Map()
@@ -37,11 +38,11 @@ const getEngineStatus = (isRunning, isDryRun, lifecycle, engineDown) => {
   if (lifecycle === 'closed') {
     return { label: 'Closed', color: 'bg-gray-700', textColor: 'text-gray-400' }
   }
-  if (lifecycle === 'draining') {
-    return { label: 'Draining', color: 'bg-yellow-700', textColor: 'text-yellow-200', pulse: true }
-  }
   if (engineDown) {
     return { label: 'Unreachable', color: 'bg-orange-700', textColor: 'text-orange-200' }
+  }
+  if (lifecycle === 'draining') {
+    return { label: 'Draining', color: 'bg-yellow-700', textColor: 'text-yellow-200', pulse: true }
   }
   if (isRunning) {
     return isDryRun
@@ -58,6 +59,7 @@ function Overview({ funds, fundsLoaded, fundsError, refreshFunds, onAddFund }) {
   const [exchangesError, setExchangesError] = useState(null)
   const [loading, setLoading] = useState(true)
   const loadOwnerRef = useRef(0)
+  const lastStatusLoadRef = useRef(-Infinity)
   const abortControllerRef = useRef(null)
 
   const { snapshots: wsSnapshots, statuses: wsStatuses } = useMultiRegimeStatuses()
@@ -93,7 +95,8 @@ function Overview({ funds, fundsLoaded, fundsError, refreshFunds, onAddFund }) {
 
   // Render each fund as soon as its status settles. A slow engine only leaves
   // its own card pending and cannot hold up the other cards or their totals.
-  const loadStatuses = useCallback((exchangeList) => {
+  const loadStatuses = useCallback((exchangeList, { fresh = false } = {}) => {
+    lastStatusLoadRef.current = Date.now()
     const loadId = ++loadOwnerRef.current
     abortControllerRef.current?.abort()
     const controller = new AbortController()
@@ -123,7 +126,7 @@ function Overview({ funds, fundsLoaded, fundsError, refreshFunds, onAddFund }) {
         })
       }
       const readSeq = nextRegimeStatusSeq()
-      readRegimeStatus(url, { signal: controller.signal }).then(result => {
+      readRegimeStatus(url, { signal: controller.signal, fresh }).then(result => {
         if (loadOwnerRef.current !== loadId) return
         if (result.ok && result.data?.status) {
           owner.acceptSnapshot(result.data.status, result.seq, { isSocket: false })
@@ -218,19 +221,61 @@ function Overview({ funds, fundsLoaded, fundsError, refreshFunds, onAddFund }) {
     }
   }, [wsSnapshots, wsStatuses, exchanges, getOrCreateOwner])
 
+  const reconcileStatuses = useEffectEvent(() => {
+    if ((!funds || fundsLoaded) && exchanges.length) loadStatuses(exchanges, { fresh: true })
+  })
+  // A recent successful or pending load already covers the first connection.
+  const initialLoadCoversConnect = useEffectEvent(() =>
+    Date.now() - lastStatusLoadRef.current < STATUS_REFRESH_INTERVAL_MS &&
+    !Object.values(snapshotMap).some(snapshot => snapshot.state === 'error')
+  )
+
   useEffect(() => {
     const socket = getRealtimeClient()
     const pending = pendingLifecycleReads.current
+    let hasConnected = socket.connected
+    let visibilityTimer = null
     const handleState = (state) => {
-      if (state?.isRunning !== false || state.engineDown || !['closed', 'active'].includes(state.lifecycle)) return
+      if (!state) return
       const key = `${state.exchange}::${state.pair}`
-      if (!ownersRef.current.has(key)) return
+      const owner = ownersRef.current.get(key)
+      if (!owner) return
+      if (state.engineDown === true) {
+        pending.delete(key)
+        owner.markEngineDown()
+        return
+      }
+      if (state.isRunning !== false || !['closed', 'active'].includes(state.lifecycle)) return
       pending.add(key)
       scheduleLifecycleRead()
     }
+    const refresh = () => {
+      clearTimeout(visibilityTimer)
+      visibilityTimer = null
+      reconcileStatuses()
+    }
+    const handleConnect = () => {
+      const initialConnect = !hasConnected
+      hasConnected = true
+      if (!initialConnect || !initialLoadCoversConnect()) refresh()
+    }
+    const handleVisibility = () => {
+      clearTimeout(visibilityTimer)
+      visibilityTimer = null
+      if (document.visibilityState !== 'visible') return
+      const wait = lastStatusLoadRef.current + STATUS_REFRESH_INTERVAL_MS - Date.now()
+      if (wait > 0) visibilityTimer = setTimeout(refresh, wait)
+      else refresh()
+    }
+
     socket.on('regime:state', handleState)
+    socket.on('connect', handleConnect)
+    document.addEventListener('visibilitychange', handleVisibility)
     return () => {
       socket.off('regime:state', handleState)
+      socket.off('connect', handleConnect)
+      document.removeEventListener('visibilitychange', handleVisibility)
+      clearTimeout(visibilityTimer)
       pending.clear()
     }
   }, [])
@@ -249,7 +294,7 @@ function Overview({ funds, fundsLoaded, fundsError, refreshFunds, onAddFund }) {
     const status = snapshotMap[key]?.status
     const state = snapshotMap[key]?.state
     const hasSnapshot = Boolean(status)
-    const isStale = Boolean(status?.market?.stale || status?.statusSilent || status?.probeFailed || state === 'stale' || (state === 'error' && hasSnapshot))
+    const isStale = Boolean(status?.engineDown || status?.market?.stale || status?.statusSilent || status?.probeFailed || state === 'stale' || (state === 'error' && hasSnapshot))
     const statusUnavailable = state === 'error' && !hasSnapshot
     const statusPending = !hasSnapshot && !statusUnavailable
     const pair = ex.pair || ex.productId || 'BTC-USDC'
