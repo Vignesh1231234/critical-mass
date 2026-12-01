@@ -1,0 +1,1 @@
+- Developer installs are smaller now that changed-test selection scans JavaScript directly and no longer needs the legacy TypeScript compiler.
