@@ -665,9 +665,9 @@ const restoreBackup = (filename, { paths: pathOverrides, legacyBaseConfig = null
       filename,
       logger,
       absent: planAbsentFundState(tempDir, restoredFunds),
-      // Skip the backups directory, root credential files, key files and the
-      // archive's own metadata.
+      // Skip local AI run history, backups, credentials and archive metadata.
       skip: (name, isRoot, rel) => name === 'backups'
+        || (isRoot && name === 'runs')
         || isPlacementIntentOwnershipPath(rel)
         || rel.startsWith(SCORECARD_MAINTENANCE_LOCK)
         || (isRoot && (name === CONFIG_LOCK_DIR || name.startsWith(`${BASE_SNAPSHOT_FILENAME}.`)))

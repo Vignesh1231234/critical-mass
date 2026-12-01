@@ -56,6 +56,13 @@ describe('owned AI provider and run routes', () => {
   };
   const readProvidersFile = () => JSON.parse(fs.readFileSync(path.join(dataDir, 'providers.json'), 'utf8'));
   const writeProvidersFile = (data) => fs.writeFileSync(path.join(dataDir, 'providers.json'), JSON.stringify(data));
+  const seedRun = (runId, metadata) => {
+    const dir = path.join(dataDir, 'runs', runId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'prompt.txt'), 'saved prompt');
+    if (metadata) fs.writeFileSync(path.join(dir, 'metadata.json'), JSON.stringify({ id: runId, ...metadata }));
+    return dir;
+  };
   const apiProvider = (overrides = {}) => ({
     name: 'Fixture', type: 'api', endpoint: `${provider.origin}/v1`, apiKey: 'sk-fixture', models: ['m1'], defaultModel: 'm1', ...overrides,
   });
@@ -76,6 +83,9 @@ describe('owned AI provider and run routes', () => {
     const app = express();
     app.use(express.json());
     mountAiRoutes(/** @type {any} */ (app), { DATA_DIR: dataDir }, { allowedOrigins: new Set([provider.origin]), maxConcurrentRuns: 1, fetchImpl: (...args) => (providerFetch || fetch)(...args) });
+    const parallel = express.Router();
+    mountAiRoutes(/** @type {any} */ (parallel), { DATA_DIR: dataDir }, { allowedOrigins: new Set([provider.origin]), maxConcurrentRuns: 2, maxRuns: 3 });
+    app.use('/parallel', parallel);
     app.use(errorMiddleware);
     gateway = await listen(app);
     base = gateway.origin;
@@ -320,6 +330,63 @@ describe('owned AI provider and run routes', () => {
     assert.equal((await api('/api/runs', { method: 'DELETE' })).status, 400);
     assert.deepEqual((await api('/api/runs?filter=failed', { method: 'DELETE' })).json, { deletedCount: 2 });
     assert.equal((await api('/api/runs')).json.total, 0);
+  });
+
+  it('prunes the oldest inactive run when a new run starts', async () => {
+    const parallelApi = (route, options = {}) => api('/parallel' + route, options);
+    providerBehavior['/v1/chat/completions'] = (req, res, body) => {
+      if (JSON.parse(body).messages[0].content === 'keep live') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' }).write(': waiting\n\n');
+      } else {
+        res.end('{"choices":[{"message":{"content":"done"}}]}');
+      }
+    };
+    await parallelApi('/api/providers', { method: 'POST', body: apiProvider() });
+    const { runId: live } = (await parallelApi('/api/runs', { method: 'POST', body: { providerId: 'fixture', prompt: 'keep live' } })).json;
+    try {
+      // Give the live run the oldest start time to exercise the active guard.
+      const metadataPath = path.join(dataDir, 'runs', live, 'metadata.json');
+      const meta = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+      fs.writeFileSync(metadataPath, JSON.stringify({ ...meta, startTime: '2026-01-01T00:00:00Z' }));
+      const oldest = seedRun('older-finished', { startTime: '2026-01-02T00:00:00Z', success: true });
+      const retained = seedRun('newer-finished', { startTime: '2026-01-03T00:00:00Z', success: true });
+
+      const started = await parallelApi('/api/runs', { method: 'POST', body: { providerId: 'fixture', prompt: 'new run' } });
+      assert.equal(started.status, 202);
+      assert.equal(fs.existsSync(oldest), false);
+      assert.equal(fs.existsSync(retained), true);
+      assert.equal((await parallelApi(`/api/runs/${live}`)).json.isActive, true);
+      assert.equal((await parallelApi('/api/runs')).json.total, 3);
+      await waitFor(async () => (await parallelApi(`/api/runs/${started.json.runId}`)).json.endTime, 'new run completion');
+    } finally {
+      await parallelApi(`/api/runs/${live}/stop`, { method: 'POST' });
+    }
+  });
+
+  it('clears inactive run history while leaving live runs and the failed-only filter intact', async () => {
+    providerBehavior['/v1/chat/completions'] = (req, res) => res.writeHead(200, { 'Content-Type': 'text/event-stream' }).write(': waiting\n\n');
+    await api('/api/providers', { method: 'POST', body: apiProvider() });
+    const { runId: live } = (await api('/api/runs', { method: 'POST', body: { providerId: 'fixture', prompt: 'keep live' } })).json;
+    try {
+      const failed = seedRun('failed-run', { success: false });
+      const completed = seedRun('completed-run', { success: true });
+      const interrupted = seedRun('interrupted-run', { success: null });
+      const partial = seedRun('partial-run', null);
+
+      assert.equal((await api('/api/runs?filter=unknown', { method: 'DELETE' })).status, 400);
+      assert.deepEqual((await api('/api/runs?filter=failed', { method: 'DELETE' })).json, { deletedCount: 1 });
+      assert.equal(fs.existsSync(failed), false);
+      for (const dir of [completed, interrupted, partial]) assert.equal(fs.existsSync(dir), true);
+
+      assert.deepEqual((await api('/api/runs?filter=all', { method: 'DELETE' })).json, { deletedCount: 3 });
+      assert.deepEqual(fs.readdirSync(path.join(dataDir, 'runs')), [live]);
+      assert.equal((await api(`/api/runs/${live}/prompt`)).text, 'keep live');
+      assert.equal((await api(`/api/runs/${live}`)).json.isActive, true);
+      assert.deepEqual((await api('/api/runs?filter=all', { method: 'DELETE' })).json, { deletedCount: 0 });
+    } finally {
+      await api(`/api/runs/${live}/stop`, { method: 'POST' });
+    }
+    assert.deepEqual((await api('/api/runs?filter=all', { method: 'DELETE' })).json, { deletedCount: 1 });
   });
 
   it('validates run requests, enforces the concurrency limit and stops a live run', async () => {

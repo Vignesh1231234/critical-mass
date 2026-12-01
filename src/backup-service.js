@@ -171,6 +171,7 @@ const createBackup = async ({ includePriceCache = false, paths: pathOverrides } 
   // Build exclusion patterns
   const excludes = [
     'backups/*',        // Don't include backups dir in backup
+    'runs/*',           // AI prompts and outputs are local history
     '*-keys.json',      // Never include API keys
     '*/*-keys.json',    // Keys in subdirectories
     ...ROOT_CREDENTIAL_FILES,
