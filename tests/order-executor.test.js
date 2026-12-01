@@ -1919,3 +1919,28 @@ describe('order-executor placements carry a fund-scoped client order id', () => 
     exec.clearTimers();
   });
 });
+
+describe('safeCancelOrder is exposed for untracked orders (startup orphan cancels)', () => {
+  it('polls an acknowledged cancel to its terminal status and reports the executed quantity', async (t) => {
+    const clock = useVirtualClock(t);
+    let polls = 0;
+    const adapter = {
+      cancelOrder: async () => ({ success: true }),
+      getOrder: async () => (++polls < 3 ? { status: 'OPEN', filledSize: 0 } : { status: 'CANCELLED', filledSize: 0.002, side: 'SELL' }),
+    };
+    const exec = createOrderExecutor('coinbase', baseConfig(), adapter, 'BTC-USDC', {});
+    assert.equal(typeof exec.safeCancelOrder, 'function');
+    const result = await clock.run(exec.safeCancelOrder('orphan-1'));
+    assert.equal(result.cancelled, true);
+    assert.equal(result.filledSize, 0.002);
+    assert.equal(polls, 3, 'kept polling until terminal');
+    assert.deepEqual(exec.getPendingOrdersList(), [], 'an untracked order is not tracked by the cancel');
+  });
+
+  it('reports unresolved when the order never reaches a terminal status', async (t) => {
+    const clock = useVirtualClock(t);
+    const adapter = { cancelOrder: async () => ({ success: true }), getOrder: async () => ({ status: 'OPEN', filledSize: 0 }) };
+    const exec = createOrderExecutor('coinbase', baseConfig(), adapter, 'BTC-USDC', {});
+    assert.deepEqual(await clock.run(exec.safeCancelOrder('orphan-2')), { cancelled: false, filled: false, filledSize: 0 });
+  });
+});

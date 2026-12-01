@@ -1567,6 +1567,9 @@ const createOrderExecutor = (exchange, config, adapter, productId, callbacks = {
     placeTakeProfitOrder,
     cancelTpOrder,
     cancelAllEntries,
+    // Bounded cancel-and-confirm for an order this executor does not track
+    // (startup's orphaned-order rectification).
+    safeCancelOrder,
     handleOrderFill,
     handleOrderCancel,
     /** Mark an orderId as intentionally settled so a subsequent
