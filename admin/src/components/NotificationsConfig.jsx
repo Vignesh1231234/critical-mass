@@ -15,7 +15,6 @@ const EVENT_GROUPS = {
   ],
   'Trading': [
     { key: 'buy_filled', label: 'Buy Filled' },
-    { key: 'entry_filled', label: 'Entry Filled' },
     { key: 'tp_filled', label: 'TP Filled' },
     { key: 'sell_placed', label: 'Sell Placed' },
     { key: 'tp_placed', label: 'TP Placed' },
@@ -124,7 +123,7 @@ function NotificationsConfig() {
     configRequest.current += 1 // Invalidate reads started before this write.
     setSaving(true)
 
-    const { depth_pause, ...editableEvents } = config.events || {}
+    const { depth_pause, entry_filled, ...editableEvents } = config.events || {}
     const payload = { ...config, events: editableEvents }
     // Only send token if user entered a new one
     if (rawToken) {
