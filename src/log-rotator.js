@@ -3,7 +3,7 @@ const { createWriteStream } = require('node:fs');
 const { open, readdir, rename, rm } = require('node:fs/promises');
 const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
-const { createGzip } = require('node:zlib');
+const { constants, createGzip } = require('node:zlib');
 
 /** @param {Date} date */
 function localTimestamp(date) {
@@ -24,39 +24,50 @@ function getPm2LogPaths(apps, pm2Home = process.env.PM2_HOME) {
   return files;
 }
 
-/**
- * @param {string} file
- * @param {import('node:fs/promises').FileHandle} source
- * @param {import('node:fs').Stats} before
- * @param {string} stamp
- * @param {number} retain
- */
-async function rotate(file, source, before, stamp, retain) {
-  const dir = path.dirname(file);
+/** @param {string} file */
+async function listArchives(file) {
   const prefix = `${path.basename(file)}__`;
   const archives = [];
-  let counter = -1;
-  for (const name of await readdir(dir)) {
+  for (const name of await readdir(path.dirname(file))) {
     if (!name.startsWith(prefix)) continue;
     const match = /^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(?:-(\d+))?\.gz(\.tmp)?$/.exec(name.slice(prefix.length));
     if (!match) continue;
     const [, timestamp, suffix, temporary] = match;
-    if (timestamp === stamp) counter = Math.max(counter, Number(suffix ?? 0));
-    if (!temporary) archives.push({ name, timestamp, counter: Number(suffix ?? 0) });
+    archives.push({ name, timestamp, counter: Number(suffix ?? 0), temporary: Boolean(temporary) });
   }
-  counter++;
-  const archive = `${prefix}${stamp}${counter ? `-${counter}` : ''}.gz`;
+  return archives.sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.counter - b.counter);
+}
 
+/**
+ * @param {string} file
+ * @param {import('node:fs/promises').FileHandle} source
+ * @param {number} size
+ * @param {string} stamp
+ * @param {number} retain
+ * @param {Awaited<ReturnType<typeof listArchives>>} archives
+ */
+async function rotate(file, source, size, stamp, retain, archives) {
+  const counter = (archives.findLast(entry => entry.timestamp === stamp)?.counter ?? -1) + 1;
+  const archive = `${path.basename(file)}__${stamp}${counter ? `-${counter}` : ''}.gz`;
+
+  const dir = path.dirname(file);
   const published = path.join(dir, archive);
   const temporary = `${published}.tmp`;
   // Reserve the temporary file before the pipeline so cleanup only removes our file.
   const output = await open(temporary, 'wx', 0o600);
   try {
-    await pipeline(
-      source.createReadStream({ autoClose: false, start: 0, end: before.size - 1 }),
-      createGzip(),
-      createWriteStream(temporary, { fd: output.fd, autoClose: false }),
-    );
+    let copied = 0;
+    do {
+      // Append another gzip member for bytes written during compression.
+      // Use fast compression so catching up does not depend on a quiet log.
+      await pipeline(
+        source.createReadStream({ autoClose: false, start: copied, end: size - 1 }),
+        createGzip({ level: constants.Z_BEST_SPEED }),
+        createWriteStream(temporary, { fd: output.fd, autoClose: false }),
+      );
+      copied = size;
+      size = (await source.stat()).size;
+    } while (size > copied);
     await output.close();
     await rename(temporary, published);
   } catch (error) {
@@ -65,21 +76,15 @@ async function rotate(file, source, before, stamp, retain) {
     throw error;
   }
 
-  // Copy-truncate has a small check-to-truncate race with PM2's append writes.
-  // If a write arrived during compression, keep the live file and retry.
-  const after = await source.stat();
-  if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
-    await rm(published);
-    return false;
-  }
+  // PM2 keeps appending on the same inode. Bytes written after the final size
+  // check can still race the truncate, as with any uncoordinated copy-truncate.
   await source.truncate(0);
 
-  archives.push({ name: archive, timestamp: stamp, counter });
-  archives.sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.counter - b.counter);
-  for (const { name } of archives.slice(0, Math.max(0, archives.length - retain))) {
+  // Archives are already ordered. Keep the new one even after a clock rollback.
+  const completed = archives.filter(entry => !entry.temporary);
+  for (const { name } of completed.slice(0, Math.max(0, completed.length + 1 - retain))) {
     await rm(path.join(dir, name), { force: true });
   }
-  return true;
 }
 
 /**
@@ -108,9 +113,18 @@ function createLogRotator({
         missingFiles.delete(file);
         try {
           const before = await source.stat();
-          const previousDay = checkedDays.get(file) ?? localTimestamp(before.mtime).day;
-          if (before.isFile() && before.size > 0 && (before.size >= maxSizeBytes || previousDay !== day)) {
-            if (!await rotate(file, source, before, stamp, retain)) continue;
+          if (!before.isFile()) continue;
+          let archives;
+          let previousDay = checkedDays.get(file);
+          if (!previousDay) {
+            archives = await listArchives(file);
+            const latest = archives.findLast(entry => !entry.temporary);
+            // A same-day append can hide yesterday's contents from mtime.
+            previousDay = latest?.timestamp.slice(0, 10) ??
+              localTimestamp(before.birthtimeMs > 0 ? before.birthtime : before.mtime).day;
+          }
+          if (before.size > 0 && (before.size >= maxSizeBytes || previousDay < day)) {
+            await rotate(file, source, before.size, stamp, retain, archives ?? await listArchives(file));
           }
           checkedDays.set(file, day);
         } finally {

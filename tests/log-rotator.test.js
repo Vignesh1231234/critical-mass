@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } = require('node:fs/promises');
+const { appendFile, mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } = require('node:fs/promises');
+const { appendFileSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { gunzipSync } = require('node:zlib');
@@ -63,6 +64,38 @@ test('rotates a small live log on local midnight even if it has received new ent
 
   await rotator.tick();
   assert.deepEqual(await archives(), [name]);
+  assert.equal((await stat(file)).size, 0);
+});
+
+test('rotates across a gateway restart after PM2 has already appended today', async t => {
+  const { root, file, create, archives } = await fixture(t);
+  await writeFile(path.join(root, 'gateway.log__2026-01-01_20-00-00.gz'), 'older archive');
+  await writeFile(file, 'before midnight\nafter midnight\n');
+  const date = new Date(2026, 0, 2, 0, 0, 20);
+  await utimes(file, date, date);
+  await create({ now: () => date }).tick();
+  const name = 'gateway.log__2026-01-02_00-00-20.gz';
+  assert.ok((await archives()).includes(name));
+  assert.equal(gunzipSync(await readFile(path.join(root, name))).toString(), 'before midnight\nafter midnight\n');
+  assert.equal((await stat(file)).size, 0);
+});
+
+test('includes writes that arrive after the rotation snapshot starts', async t => {
+  const { root, file, create, archives } = await fixture(t);
+  await writeFile(file, 'initial\n');
+  const handle = await open(file, 'r');
+  const prototype = Object.getPrototypeOf(handle);
+  const createReadStream = handle.createReadStream;
+  await handle.close();
+
+  let copies = 0;
+  t.mock.method(prototype, 'createReadStream', function (options) {
+    if (copies++ < 2) appendFileSync(file, 'while copying\n');
+    return createReadStream.call(this, options);
+  });
+  await create({ maxSizeBytes: 1 }).tick();
+  const [name] = await archives();
+  assert.equal(gunzipSync(await readFile(path.join(root, name))).toString(), 'initial\nwhile copying\nwhile copying\n');
   assert.equal((await stat(file)).size, 0);
 });
 

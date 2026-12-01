@@ -296,9 +296,11 @@ home outside the persistent `data/` and `logs/` mounts.
 Each non-empty file rotates at 20 MiB or on the first check after local
 midnight. The gateway publishes a timestamped gzip archive beside the log
 before truncating the live file in place, and keeps five archives per file.
-If the writer changes the file during compression, rotation retries on a
-later check. Copy-truncate still has a small race between the final check and
-truncation. Log bursts can exceed 20 MiB between checks. Missing logs warn
+The gateway also copies entries appended while compression is in progress.
+Copy-truncate still has a small race between the final size check and
+truncation. Log bursts can exceed 20 MiB between checks. After a restart,
+the newest archive date or the file's creation date supplies the initial
+rollover date. Missing logs warn
 once per absence, and other I/O errors warn without interrupting the gateway. Checking
 starts after listener bind and stops at the start of gateway shutdown.
 
