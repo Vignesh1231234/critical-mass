@@ -1,0 +1,1 @@
+- Fixed a WebSocket memory exhaustion vulnerability in the Docker image by updating PM2's `ws` dependency.
