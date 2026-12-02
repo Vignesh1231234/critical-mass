@@ -18,6 +18,7 @@
  * - removes ONLY its own root after the child closes (success, failure or signal)
  * - forwards SIGINT/SIGTERM/SIGHUP to the child's process group, waits for it to
  *   stop, then cleans up; escalates to SIGKILL after a bounded grace period
+ * - bounds individual tests and the whole non-watch run
  *
  * SIGKILL of the runner itself (or power loss) is outside orderly teardown.
  */
@@ -30,6 +31,8 @@ const { stopProcessGroup } = require('./lib/process-group');
 const REPO_ROOT = path.join(__dirname, '..');
 const ROOT_PREFIX = 'cm-test-';
 const KILL_GRACE_MS = 10000;
+const DEFAULT_TEST_TIMEOUT_MS = 120000;
+const DEFAULT_RUN_TIMEOUT_MS = 15 * 60 * 1000;
 const FORWARDED_SIGNALS = /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']);
 
 const PRELOADS = [
@@ -70,6 +73,17 @@ const VALUE_OPTIONS = new Set([
   '--test-skip-pattern', '--test-concurrency', '--test-timeout', '--test-shard', '--env-file', '--watch-path',
   '--test-coverage-include', '--test-coverage-exclude', '--conditions', '-C', '--loader', '--experimental-loader',
 ]);
+
+/** Match a Node option without confusing a separate option value for a flag. */
+function hasNodeOption(args, name) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') break;
+    if (arg === name || arg.startsWith(`${name}=`)) return true;
+    if (VALUE_OPTIONS.has(arg)) i += 1;
+  }
+  return false;
+}
 
 /**
  * Split CLI args into node options and explicit test selections. A non-option
@@ -127,7 +141,20 @@ function gitTestInputs() {
 function defaultChildArgs(extraArgs) {
   const { options, files, error } = parseSelection(extraArgs);
   if (error) throw new Error(error);
+  if (!hasNodeOption(options, '--test-timeout')) options.unshift(`--test-timeout=${DEFAULT_TEST_TIMEOUT_MS}`);
   return [...PRELOADS, '--test', ...options, ...(files.length ? files : allTestFiles())];
+}
+
+function runTimeoutMs(childArgs) {
+  if (hasNodeOption(childArgs, '--watch') || hasNodeOption(childArgs, '--watch-path')) return 0;
+  const raw = process.env.CRITICAL_MASS_TEST_RUN_TIMEOUT_MS;
+  if (!raw) return DEFAULT_RUN_TIMEOUT_MS;
+  const ms = Number(raw);
+  // Node clamps delays outside this range to 1 ms.
+  if (!/^\d+$/.test(raw) || ms > 2147483647) {
+    throw new Error('CRITICAL_MASS_TEST_RUN_TIMEOUT_MS must be an integer from 0 to 2147483647');
+  }
+  return ms;
 }
 
 /** `--changed`: replace the flag with the relevant file selection (full suite when none match). */
@@ -176,11 +203,13 @@ function listLiveData() {
 function runOwned(options = {}) {
   const { extraArgs = [], killGraceMs = KILL_GRACE_MS } = options;
   let childArgs = options.childArgs;
-  if (!childArgs) {
-    try { childArgs = defaultChildArgs(applyChanged(extraArgs)); } catch (error) {
-      console.error(`test runner: ${error.message}`);
-      return Promise.resolve(1);
-    }
+  let timeoutMs;
+  try {
+    childArgs ??= defaultChildArgs(applyChanged(extraArgs));
+    timeoutMs = runTimeoutMs(childArgs);
+  } catch (error) {
+    console.error(`test runner: ${error.message}`);
+    return Promise.resolve(1);
   }
   // CI only: on a dev box the PM2 engines legitimately write data/ while tests run.
   const liveBefore = !options.childArgs && process.env.CI ? listLiveData() : null;
@@ -201,6 +230,7 @@ function runOwned(options = {}) {
 
     let killTimer = null;
     let finishing = false;
+    let timedOut = false;
     const killGroup = (signal) => {
       if (!child.pid) return false;
       try {
@@ -211,14 +241,18 @@ function runOwned(options = {}) {
         throw error;
       }
     };
+    const stop = (signal) => {
+      if (finishing) return;
+      killGroup(signal);
+      if (!killTimer) killTimer = setTimeout(() => killGroup('SIGKILL'), killGraceMs);
+    };
+    const deadline = timeoutMs === 0 ? null : setTimeout(() => {
+      timedOut = true;
+      console.error(`test runner: run exceeded the ${timeoutMs} ms limit`);
+      stop('SIGTERM');
+    }, timeoutMs);
     const handlers = FORWARDED_SIGNALS.map((signal) => {
-      const handler = () => {
-        if (finishing) return;
-        killGroup(signal);
-        if (!killTimer) {
-          killTimer = setTimeout(() => killGroup('SIGKILL'), killGraceMs);
-        }
-      };
+      const handler = () => stop(signal);
       process.on(signal, handler);
       return [signal, handler];
     });
@@ -226,6 +260,7 @@ function runOwned(options = {}) {
     const finish = async (code) => {
       if (finishing) return;
       finishing = true;
+      clearTimeout(deadline);
       clearTimeout(killTimer);
       try {
         // A successful direct child can still leave stdio-detached descendants.
@@ -241,7 +276,7 @@ function runOwned(options = {}) {
         code = code || 1;
       }
       for (const [signal, handler] of handlers) process.off(signal, handler);
-      resolve(code);
+      resolve(timedOut ? (code || 1) : code);
     };
 
     child.on('error', (err) => {
