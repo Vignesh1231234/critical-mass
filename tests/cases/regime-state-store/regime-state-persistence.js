@@ -89,7 +89,13 @@ describe('createEngineStatePersistence (issue #1604)', () => {
     t.mock.method(fs, 'existsSync', (file) => file === stateFile ? saved !== null : existsSync(file));
     t.mock.method(fs, 'readFileSync', (file, ...args) => file === stateFile ? JSON.stringify(saved) : readFileSync(file, ...args));
     const applied = [];
-    const { api } = make({ replacePositionState: (position) => applied.push(position), regimeDetector: { restoreState() {} } });
+    const { api, positionState } = make({
+      replacePositionState: (position) => {
+        Object.assign(positionState, position);
+        applied.push(position);
+      },
+      regimeDetector: { restoreState() {} },
+    });
 
     assert.equal(api.loadLiveState(), false);
     assert.equal(applied.length, 0);
@@ -98,6 +104,8 @@ describe('createEngineStatePersistence (issue #1604)', () => {
       { realizedPnL: -15 },
       { pendingEntryOrders: [{ orderId: 'resting-entry' }] },
       { lifecycle: 'closed' },
+      { _cancelOnStartup: ['stale-sell'] },
+      { orphanGate: { orders: { orphan: { matchedBodyIds: ['body'], maxExecuted: 0, reason: 'unresolved', since: 1 } } } },
     ]) {
       saved = { position };
       assert.equal(api.loadLiveState(), true);
