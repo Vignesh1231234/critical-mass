@@ -24,6 +24,7 @@ ENV npm_config_ignore_scripts=true
 
 # Install the container process manager from its dedicated dependency lock
 COPY docker/pm2/package.json docker/pm2/package-lock.json /opt/pm2/
+# Build with the pinned Node image’s npm. The runtime image drops npm below.
 RUN npm ci --omit=dev --prefix /opt/pm2
 ENV PATH="/opt/pm2/node_modules/.bin:${PATH}"
 # PM2 otherwise calls version.pm2.io daily with TLS verification disabled
