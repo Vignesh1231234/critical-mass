@@ -74,6 +74,7 @@ if (mode === 'leak' || mode === 'fail') {
 } else if (mode === 'stubborn') {
   process.on('SIGINT', () => {});
   process.on('SIGTERM', () => {});
+  fs.writeFileSync(path.join(control, 'group-pid'), String(process.pid));
   setInterval(() => {}, 1000);
   ready();
 } else if (mode === 'descendant' || mode === 'descendant-fail') {
@@ -115,7 +116,7 @@ describe('scripts/test.js runner lifecycle', () => {
       runOwned({
         childArgs: [${JSON.stringify(path.join(control, 'fixture.js'))}, process.argv[2], ${JSON.stringify(control)}, ...${JSON.stringify(FIXTURE_OWNER_PIDS)}],
         killGraceMs: Number(process.env.KILL_GRACE_MS) || 10000,
-      }).then((code) => process.exit(code));
+      }).then((code) => { process.exitCode = code; });
     `);
   });
 
@@ -134,13 +135,20 @@ describe('scripts/test.js runner lifecycle', () => {
   });
 
   /** Start the runner; resolves handles for output, readiness and exit. */
-  function start(mode, env = {}) {
-    const proc = spawn(process.execPath, [launcher, mode], {
-      env: { ...process.env, TMPDIR: parent, TMP: parent, TEMP: parent, ...env },
-      stdio: ['ignore', 'pipe', 'inherit'],
+  function startRunner(args, overrides = {}) {
+    const env = {
+      ...process.env, TMPDIR: parent, TMP: parent, TEMP: parent,
+      CRITICAL_MASS_TEST_RUN_TIMEOUT_MS: '', ...overrides,
+    };
+    delete env.NODE_TEST_CONTEXT;
+    const proc = spawn(process.execPath, args, {
+      cwd: REPO_ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     spawned.add(proc);
     let out = '';
+    let err = '';
     let notifyReady;
     let notifySignal;
     const signalled = new Promise((resolve) => { notifySignal = resolve; });
@@ -151,9 +159,15 @@ describe('scripts/test.js runner lifecycle', () => {
       if (match) notifyReady(match[1]);
       if (out.includes('SIGNALLED')) notifySignal(true);
     });
+    proc.stderr.on('data', (chunk) => { err += chunk; });
     const exit = new Promise((resolve) => proc.on('close', (code, signal) => resolve({ code, signal })));
-    return { proc, ready, exit, signalled: Promise.race([signalled, exit.then(() => false)]), output: () => out };
+    return {
+      proc, ready, exit, signalled: Promise.race([signalled, exit.then(() => false)]),
+      stdout: () => out, stderr: () => err,
+    };
   }
+
+  const start = (mode, env = {}) => startRunner([launcher, mode], env);
 
   function startFixture(mode, env = {}) {
     const args = [path.join(control, 'fixture.js'), mode, control, ...FIXTURE_OWNER_PIDS];
@@ -214,11 +228,13 @@ describe('scripts/test.js runner lifecycle', () => {
 
   const ownedRoots = () => fs.readdirSync(parent).filter((name) => name.startsWith(ROOT_PREFIX));
 
-  it('removes the owned root after success even when the child forgot its fixtures', async () => {
+  it('removes the owned root after success even when the child forgot its fixtures', { timeout: 10000 }, async () => {
     const sentinel = path.join(parent, 'pre-existing-fixture');
     fs.mkdirSync(sentinel);
     const run = start('leak');
     assert.deepEqual(await run.exit, { code: 0, signal: null });
+    assert.equal(run.stdout(), '');
+    assert.equal(run.stderr(), '');
     assert.deepEqual(ownedRoots(), []);
     assert.ok(fs.existsSync(sentinel), 'pre-existing temp entries survive');
   });
@@ -277,6 +293,34 @@ describe('scripts/test.js runner lifecycle', () => {
     assert.equal(fs.existsSync(root), false);
   });
 
+  it('bounds a stubborn child with the whole-run deadline and removes its process group', { timeout: 10000 }, async () => {
+    const run = start('stubborn', { KILL_GRACE_MS: '50', CRITICAL_MASS_TEST_RUN_TIMEOUT_MS: '750' });
+    assert.deepEqual(await run.exit, { code: 128 + os.constants.signals.SIGKILL, signal: null });
+    assert.equal(run.stderr(), 'test runner: run exceeded the 750 ms limit\n');
+    const pid = Number(fs.readFileSync(path.join(control, 'group-pid'), 'utf8'));
+    assert.throws(() => process.kill(-pid, 0), { code: 'ESRCH' });
+    assert.deepEqual(ownedRoots(), []);
+  });
+
+  it('reports a failed run even when the child exits cleanly after deadline SIGTERM', { timeout: 10000 }, async () => {
+    const run = start('graceful', { CRITICAL_MASS_TEST_RUN_TIMEOUT_MS: '750' });
+    assert.equal(await run.signalled, true);
+    fs.writeFileSync(path.join(control, 'release'), '');
+    assert.deepEqual(await run.exit, { code: 1, signal: null });
+    assert.equal(run.stderr(), 'test runner: run exceeded the 750 ms limit\n');
+    assert.deepEqual(ownedRoots(), []);
+  });
+
+  it('allows opting out of the whole-run deadline', { timeout: 10000 }, async () => {
+    const run = start('hold', { CRITICAL_MASS_TEST_RUN_TIMEOUT_MS: '0' });
+    const root = await Promise.race([run.ready, run.exit.then(() => assert.fail(run.stderr()))]);
+    assert.ok(fs.existsSync(root));
+    fs.writeFileSync(path.join(control, 'release'), '');
+    assert.deepEqual(await run.exit, { code: 0, signal: null });
+    assert.equal(run.stderr(), '');
+    assert.deepEqual(ownedRoots(), []);
+  });
+
   it('gives two simultaneous runs distinct roots and never cleans the sibling', async () => {
     const a = start('hold');
     const b = start('hold');
@@ -318,7 +362,8 @@ describe('scripts/test.js runner lifecycle', () => {
     ]);
     assert.ok(args.includes(path.join('tests', 'test-runner.test.js')));
     assert.ok(args.filter((a) => a.endsWith('.test.js')).every((a) => a.startsWith('tests' + path.sep)));
-    assert.equal(args[7], '--test-name-pattern=foo', 'Node options must precede test file paths');
+    assert.equal(args[7], '--test-timeout=120000');
+    assert.equal(args[8], '--test-name-pattern=foo', 'Node options must precede test file paths');
     const onDisk = fs.readdirSync(path.join(REPO_ROOT, 'tests')).filter((n) => n.endsWith('.test.js'));
     assert.equal(args.filter((a) => a.endsWith('.test.js')).length, onDisk.length);
     assert.equal(JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).scripts.test, 'node scripts/test.js');
@@ -330,13 +375,58 @@ describe('scripts/test.js runner lifecycle', () => {
       '--require', './tests/quiet-console.js',
       '--require', './tests/isolated-data-root.js',
       '--require', './tests/skip-fsync.js',
-      '--test', '--test-name-pattern=foo', path.join('tests', 'runtime-env.test.js'),
+      '--test', '--test-timeout=120000', '--test-name-pattern=foo', path.join('tests', 'runtime-env.test.js'),
     ]);
     const abs = defaultChildArgs([path.join(REPO_ROOT, 'tests', 'runtime-env.test.js')]);
     assert.equal(abs.at(-1), path.join('tests', 'runtime-env.test.js'));
     const dir = parseSelection([path.join(REPO_ROOT, 'tests')]);
     assert.ok(dir.files.includes(path.join('tests', 'runtime-env.test.js')));
     assert.ok(dir.files.every((f) => f.endsWith('.test.js')));
+  });
+
+  it('forwards an explicit per-test timeout and lets Node fail a pending test', { timeout: 10000 }, async () => {
+    const fixture = path.join(control, 'pending.test.js');
+    fs.writeFileSync(fixture, `
+      require('node:test').test('never resolves', async (t) => {
+        const keepAlive = setInterval(() => {}, 1000);
+        t.after(() => clearInterval(keepAlive));
+        await new Promise(() => {});
+      });
+    `);
+    const fixtureArgs = ['--test-timeout', '50', '--test-reporter=tap', fixture];
+    const childArgs = defaultChildArgs(fixtureArgs);
+    assert.deepEqual(childArgs.slice(7), fixtureArgs);
+    assert.deepEqual(defaultChildArgs(['--test-timeout=50', fixture]).slice(7), ['--test-timeout=50', fixture]);
+    const run = startRunner([path.join(REPO_ROOT, 'scripts/test.js'), ...fixtureArgs]);
+    assert.deepEqual(await run.exit, { code: 1, signal: null });
+    assert.match(run.stdout(), /test timed out after 50ms/);
+    assert.equal(run.stderr(), '');
+    assert.deepEqual(ownedRoots(), []);
+  });
+
+  it('keeps watch mode running beyond the configured limit', { timeout: 10000 }, async () => {
+    const fixture = path.join(control, 'watch.test.js');
+    fs.writeFileSync(fixture, `
+      require('node:test').test('watch fixture', () => console.log('READY ' + process.env.TMPDIR));
+    `);
+    const run = startRunner([path.join(REPO_ROOT, 'scripts/test.js'), '--watch', fixture], {
+      TEST_CONSOLE: '1', CRITICAL_MASS_TEST_RUN_TIMEOUT_MS: '100',
+    });
+    try {
+      const root = await Promise.race([
+        run.ready,
+        run.exit.then(() => assert.fail(run.stderr())),
+        delay(5000, undefined, { ref: false }).then(() => assert.fail('watch fixture did not start')),
+      ]);
+      await delay(150);
+      assert.equal(run.proc.exitCode, null);
+      assert.ok(fs.existsSync(root));
+      assert.equal(run.stderr(), '');
+    } finally {
+      run.proc.kill('SIGTERM');
+      await run.exit;
+    }
+    assert.deepEqual(ownedRoots(), []);
   });
 
   it('keeps non-path values as options and rejects a missing path', () => {

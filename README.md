@@ -356,6 +356,12 @@ npm run typecheck -- --strict-ratchet       # CI also requires lowering stale ba
 npm run check                              # test:all, lint:admin, typecheck, then the admin build
 ```
 
+Backend tests time out individually after two minutes by default. Pass
+`--test-timeout=<milliseconds>` after `npm test --` to override that limit.
+The entire backend run has a 15-minute limit. Set
+`CRITICAL_MASS_TEST_RUN_TIMEOUT_MS` to override it in milliseconds or set it to
+`0` to disable it. Watch mode has no whole-run limit.
+
 **Typecheck ratchet.** `jsconfig.json` enables `checkJs`, and `npm run typecheck`
 (`scripts/typecheck.js`) runs `tsc --noEmit -p jsconfig.json` and compares the
 per-file error counts with `typecheck-baseline.json` (`{ "<posix path>": <count> }`,

@@ -1,0 +1,1 @@
+- Backend test runs now fail and clean up after a timeout instead of hanging indefinitely.
