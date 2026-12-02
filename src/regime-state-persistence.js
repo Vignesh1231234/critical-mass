@@ -19,7 +19,7 @@
 const dryRunState = require('./dry-run-state');
 const { tradeEvents } = require('./trade-events');
 const { MAX_CONSECUTIVE_PERSISTENCE_FAILURES } = require('./health-monitor');
-const { loadFundRegimeState, saveFundRegimeState } = require('./regime-state-store');
+const { loadFundRegimeState, saveFundRegimeState, LIFECYCLE } = require('./regime-state-store');
 const { restorePersistedCycleId } = require('./regime-fill-annotations');
 const { pruneStaleTpCancelMarkers } = require('./regime-pure-helpers');
 const celestialHierarchy = require('./celestial-hierarchy');
@@ -433,8 +433,23 @@ const createEngineStatePersistence = ({
       || pos.cyclesCompleted > 0
       || pos.activeTpOrderId
       || (pos.celestialBodies && pos.celestialBodies.length > 0)
-      || pos.realizedPnL > 0
+      || pos.realizedPnL !== 0
+      || pos.realizedAssetPnL !== 0
       || typeof pos.activeCycleId === 'string'
+      || (pos.pendingEntryOrders && pos.pendingEntryOrders.length > 0)
+      || (pos.pendingLadderOrders && pos.pendingLadderOrders.length > 0)
+      || pos.ladderActive
+      || (pos.orphanGate && pos.orphanGate.orders && Object.keys(pos.orphanGate.orders).length > 0)
+      || (pos._cancelOnStartup && pos._cancelOnStartup.length > 0)
+      || pos.pendingCycleResetFor
+      || (pos.lifecycle && pos.lifecycle !== LIFECYCLE.ACTIVE)
+      || pos.depositedCapital > 0
+      || pos.initialCapital > 0
+      || pos.engineStartTime != null
+      || pos.drawdownGuard != null
+      || pos.scalingDisabled
+      || pos.macroRegime != null
+      || pos._saveVersion > 0
     );
     if (!hasMeaningfulState) {
       logger.info(`ℹ️ [${exchange}] No saved live state or empty position`);
