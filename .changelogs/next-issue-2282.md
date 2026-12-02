@@ -1,1 +1,2 @@
 - Fixed a WebSocket memory exhaustion vulnerability in the Docker image by updating PM2's `ws` dependency.
+- Removed build-only npm tooling from the running Docker image to eliminate its bundled vulnerable `tar` dependency.

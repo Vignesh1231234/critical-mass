@@ -46,6 +46,12 @@ USER 1000:1000
 COPY --chown=1000:1000 package.json package-lock.json ./
 RUN npm ci --omit=dev
 
+# npm is only used at build time. Drop its bundled tooling from the runtime image.
+USER root
+RUN rm -rf /usr/local/lib/node_modules/npm \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx
+USER 1000:1000
+
 # Copy application code
 COPY --chown=1000:1000 server.js ecosystem.config.cjs ./
 # Seed config (safe dry-run defaults); operator config.json stays excluded
