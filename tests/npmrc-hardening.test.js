@@ -60,3 +60,15 @@ test('Dockerfile disables lifecycle scripts before npm runs in each stage', () =
     }
   }
 });
+
+test('Dockerfile does not globally install npm and strips bundled npm from the runtime image', () => {
+  const dockerfile = readFileSync(path.join(root, 'Dockerfile'), 'utf8');
+  const instructions = dockerfile.replace(/\\\r?\n/g, ' ').split(/\r?\n/);
+
+  assert.ok(!instructions.some((line) => /^RUN\s+.*\bnpm\s+install\s+--global\b/i.test(line)),
+    'Dockerfile must not run `npm install --global`');
+  assert.ok(!dockerfile.includes('npm@12.2.2'),
+    'Dockerfile must not pin a global npm version');
+  assert.ok(instructions.some((line) => /rm\s+-rf\s+\/usr\/local\/lib\/node_modules\/npm\b/.test(line)),
+    'Dockerfile must strip /usr/local/lib/node_modules/npm from the runtime image');
+});
