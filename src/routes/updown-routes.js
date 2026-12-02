@@ -344,25 +344,17 @@ module.exports = (app, deps) => {
     const fromParam = req.query.from;
     const toParam = req.query.to;
 
-    // Validate from/to date format (YYYY-MM-DD) before parsing
-    const dateFormatRegex = /^\d{4}-\d{2}-\d{2}$/;
-    if (fromParam && (typeof fromParam !== 'string' || !dateFormatRegex.test(fromParam))) {
-      return res.status(400).json({ success: false, error: 'from must be in YYYY-MM-DD format' });
+    // Validate from/to dates with the strict parseTradeDate helper, which
+    // rejects impossible calendar dates (e.g. 2026-02-31) that V8 would roll over.
+    if (fromParam && !parseTradeDate(fromParam)) {
+      return res.status(400).json({ success: false, error: 'from must be a valid date in YYYY-MM-DD format' });
     }
-    if (toParam && (typeof toParam !== 'string' || !dateFormatRegex.test(toParam))) {
-      return res.status(400).json({ success: false, error: 'to must be in YYYY-MM-DD format' });
+    if (toParam && !parseTradeDate(toParam)) {
+      return res.status(400).json({ success: false, error: 'to must be a valid date in YYYY-MM-DD format' });
     }
 
     const to = toParam ? new Date(toParam + 'T23:59:59Z') : now;
     const from = fromParam ? new Date(fromParam + 'T00:00:00Z') : new Date(now.getTime() - 7 * 86400000);
-
-    // Validate that dates parsed successfully
-    if (fromParam && Number.isNaN(from.getTime())) {
-      return res.status(400).json({ success: false, error: 'from date is invalid' });
-    }
-    if (toParam && Number.isNaN(to.getTime())) {
-      return res.status(400).json({ success: false, error: 'to date is invalid' });
-    }
 
     // One venue's records only: the selected source, else the stamped history's,
     // else Coinbase (an unstamped record is Coinbase's).
