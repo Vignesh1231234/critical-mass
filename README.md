@@ -114,7 +114,7 @@ start:
 ```bash
 sudo ./scripts/prepare-docker-storage.sh
 docker compose up -d --build
-# With alpine:3.20 and node:26-alpine already cached:
+# With node:26-alpine already cached:
 npm run test:docker-storage
 ```
 
