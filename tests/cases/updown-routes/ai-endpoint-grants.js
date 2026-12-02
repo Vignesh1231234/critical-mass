@@ -53,6 +53,7 @@ const createClassifier = (provider) => {
       if (name === 'path') return path;
       if (name === 'fs/promises') return { readFile: async () => JSON.stringify({ providers: { fixture: provider } }) };
       if (name === '../logger') return { createContextLogger: () => ({ warn: () => {} }) };
+      if (name === '../json-diagnostics') return require('../../../src/json-diagnostics');
       if (name === '../config-utils') return { SENTINEL_DEFAULTS: {} };
       if (name === '../ai-security') return aiSecurity;
       if (name === '../paths') return { DATA_DIR: '/synthetic-data' };

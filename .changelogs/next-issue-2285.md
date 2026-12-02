@@ -1,0 +1,1 @@
+- Invalid AI provider settings and run records now produce diagnostics that keep credentials and prompt text out of operational logs.

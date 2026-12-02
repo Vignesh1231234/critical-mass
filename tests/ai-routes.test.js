@@ -14,6 +14,8 @@ const path = require('node:path');
 
 const mountAiRoutes = require('../src/routes/ai-routes');
 const { errorMiddleware } = require('../src/error-middleware');
+const { createProviderStore } = require('../src/ai/provider-store');
+const { createRunRecorder } = require('../src/ai/run-recorder');
 const { MAX_RESPONSE_BYTES, REDACTED } = require('../src/ai-security');
 
 /** @param {http.RequestListener} handler */
@@ -119,6 +121,48 @@ describe('owned AI provider and run routes', () => {
     assert.equal(badRequest.status, 400);
     assert.equal(badRequest.json.success, false);
     assert.match(badRequest.json.error, /providerId is required/);
+  });
+
+  it('keeps corrupt provider and run metadata out of errors and logs', async (t) => {
+    const key = 'nvapi-fixture';
+    const prompt = 'private-prompt-fixture';
+    const corruptProviders = `{"apiKey":${key}}`;
+    const providersPath = path.join(dataDir, 'providers.json');
+    fs.writeFileSync(providersPath, corruptProviders);
+    const runId = 'corrupt-run';
+    const runDir = seedRun(runId, null);
+    fs.writeFileSync(path.join(runDir, 'metadata.json'), `{"prompt":${prompt}}`);
+
+    const providers = createProviderStore({ dataDir, allowedOrigins: new Set() });
+    const runs = createRunRecorder({ dataDir, providers });
+    const log = t.mock.method(console, 'error', () => {});
+    const failures = [
+      { read: () => providers.list(), endpoint: '/api/providers', file: 'providers.json', marker: key },
+      { read: () => runs.get(runId), endpoint: `/api/runs/${runId}`, file: 'metadata.json', marker: prompt },
+    ];
+    for (const { read, endpoint, file, marker } of failures) {
+      const message = `${file}: invalid JSON (ERR_INVALID_JSON)`;
+      assert.throws(read, (error) => {
+        assert.equal(error.code, 'ERR_INVALID_JSON');
+        assert.equal(error.message, message);
+        assert.ok(!error.stack.includes(marker));
+        assert.equal(error.cause, undefined);
+        return true;
+      });
+
+      const response = await api(endpoint);
+      assert.equal(response.status, 500);
+      assert.deepEqual(response.json, { success: false, error: 'Internal server error — see engine logs' });
+      assert.ok(!response.text.includes(marker));
+      const logged = log.mock.calls.at(-1)?.arguments.join(' ') ?? '';
+      assert.ok(logged.includes(message));
+      assert.ok(!logged.includes(marker));
+    }
+
+    const write = await api('/api/providers', { method: 'POST', body: apiProvider() });
+    assert.equal(write.status, 500);
+    assert.equal(fs.readFileSync(providersPath, 'utf8'), corruptProviders);
+    assert.deepEqual((await api('/api/runs')).json, { total: 0, runs: [] });
   });
 
   it('starts empty without writing a providers file', async () => {

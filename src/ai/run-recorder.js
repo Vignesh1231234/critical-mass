@@ -14,6 +14,7 @@ const path = require('path');
 const { randomUUID } = require('crypto');
 const { scrubSecretText } = require('../ai-security');
 const { atomicWriteSync } = require('../durable-write');
+const { jsonReadError } = require('../json-diagnostics');
 const { httpError, DEFAULT_TIMEOUT_MS } = require('./provider-store');
 
 const RUN_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -59,7 +60,12 @@ const createRunRecorder = ({ dataDir, providers, maxConcurrentRuns = 3, maxRuns 
   };
   const readMetadata = (runId) => {
     const content = readRunFile(runId, 'metadata.json');
-    return content === null ? null : JSON.parse(content);
+    if (content === null) return null;
+    try {
+      return JSON.parse(content);
+    } catch (error) {
+      throw jsonReadError(error, 'metadata.json');
+    }
   };
 
   const listRunIds = () => fs.existsSync(runsPath)

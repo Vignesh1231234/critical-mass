@@ -10,6 +10,7 @@
 const { readFile } = require('fs/promises');
 const path = require('path');
 const { createContextLogger } = require('../logger');
+const { jsonReadError } = require('../json-diagnostics');
 const { SENTINEL_DEFAULTS } = require('../config-utils');
 const { createAllowlistedFetch, extractJsonObject, parseAllowedOrigins, scrubSecretText, stripThinkBlocks, validateProvider } = require('../ai-security');
 const { DATA_DIR } = require('../paths');
@@ -132,7 +133,13 @@ const classifyByAI = async (item, aiConfig, deadlineSignal) => {
     const signal = deadlineSignal ? AbortSignal.any([deadlineSignal, controller.signal]) : controller.signal;
     timeout = setTimeout(() => controller.abort(), 30_000);
 
-    const providersData = JSON.parse(await readFile(PROVIDERS_PATH, { encoding: 'utf8', signal }));
+    let providersData;
+    try {
+      providersData = JSON.parse(await readFile(PROVIDERS_PATH, { encoding: 'utf8', signal }));
+    } catch (error) {
+      if (signal.aborted) return null;
+      throw jsonReadError(error, 'providers.json');
+    }
     const providers = providersData.providers || {};
     const activeId = providersData.activeProvider;
     const configured = typeof activeId === 'string' && Object.prototype.hasOwnProperty.call(providers, activeId)

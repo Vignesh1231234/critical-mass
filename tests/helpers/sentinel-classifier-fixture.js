@@ -25,17 +25,20 @@ const loadClassifier = (options = {}) => {
     __dirname: path.dirname(sourcePath),
     Date: { now: () => now },
     URL,
+    // Use the host JSON parser so its SyntaxError shares the diagnostics helper's realm.
+    JSON,
     AbortController, AbortSignal, setTimeout, clearTimeout,
     require: (name) => {
       if (name === 'path') return path;
       if (name === 'fs/promises') return {
         readFile: async () => {
           await options.beforeRead?.();
-          return JSON.stringify({ providers, activeProvider: options.activeProvider });
+          return options.providersContent ?? JSON.stringify({ providers, activeProvider: options.activeProvider });
         },
       };
       if (name === '../logger') return { createContextLogger: () => ({ warn: options.warn ?? (() => {}) }) };
       if (name === '../config-utils') return { SENTINEL_DEFAULTS: { keywords } };
+      if (name === '../json-diagnostics') return require('../../src/json-diagnostics');
       if (name === '../paths') return { DATA_DIR: '/synthetic-data' };
       if (name === './feed-poller') return feedPoller;
       if (name === '../ai-security') return {

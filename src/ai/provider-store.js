@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { atomicWriteSync } = require('../durable-write');
+const { jsonReadError } = require('../json-diagnostics');
 const { createAllowlistedFetch, restoreRedactedValues, scrubSecretText, validateProvider } = require('../ai-security');
 
 const DEFAULT_SAMPLES_FILE = path.join(__dirname, 'providers.sample.json');
@@ -87,7 +88,12 @@ const createProviderStore = ({ dataDir, allowedOrigins, fetchImpl, samplesFile =
   // which would let the next write discard every stored provider.
   const load = () => {
     if (!fs.existsSync(providersPath)) return { activeProvider: null, providers: {} };
-    const data = JSON.parse(fs.readFileSync(providersPath, 'utf8'));
+    let data;
+    try {
+      data = JSON.parse(fs.readFileSync(providersPath, 'utf8'));
+    } catch (error) {
+      throw jsonReadError(error, 'providers.json');
+    }
     return { activeProvider: data?.activeProvider ?? null, providers: data?.providers && typeof data.providers === 'object' ? data.providers : {} };
   };
   const save = (data) => {
