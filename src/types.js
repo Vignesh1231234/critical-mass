@@ -485,6 +485,8 @@
  * @property {number} [initialCapital]
  * @property {number} [originalCapital] - Legacy capital before explicit deposits were tracked
  * @property {number} [depositedCapital] - Operator deposits, excluding profits
+ * @property {{orders: Record<string, import('./orphan-gate').GateEntry>}} [orphanGate] - Persisted orphan orders held for reconciliation
+ * @property {string[]} [_cancelOnStartup] - Stale exchange order IDs awaiting cancellation on startup
  * @property {number} [_saveVersion] - Version acknowledged after a committed state write
  * @property {'active'|'draining'|'closed'} [lifecycle]
  * @property {number|null} [lifecycleChangedAt]
