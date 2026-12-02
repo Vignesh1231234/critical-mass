@@ -91,6 +91,26 @@ describe('operator authentication bootstrap', () => {
     assert.equal(auth.hasPassword(), false);
   });
 
+  it('keeps malformed credential contents out of startup logs and fails closed', async (t) => {
+    const authFile = tmpAuthFile();
+    const syntheticSessionKey = 'SYNTHETIC_SESSION_KEY';
+    fs.writeFileSync(authFile, `{"sessionKey":${syntheticSessionKey}}`);
+    const startupLog = t.mock.method(console, 'error', () => {});
+
+    await withServer({ authFile, readJSON, writeJSON, bootstrapSecret: BOOTSTRAP_SECRET }, async ({ auth, baseUrl }) => {
+      assert.equal(auth.isBootstrapping(), false);
+      assert.equal(auth.hasRemoteBootstrap(), false);
+      const session = await fetch(`${baseUrl}/api/auth/session`).then(response => response.json());
+      assert.equal(session.authFileUnreadable, true);
+    });
+
+    assert.equal(startupLog.mock.callCount(), 1);
+    const [message] = startupLog.mock.calls[0].arguments;
+    assert.doesNotMatch(message, /sessionKey|SYNTHETIC/);
+    assert.ok(message.includes(`${path.basename(authFile)}: invalid JSON (ERR_INVALID_JSON)`));
+    assert.match(message, /Move that file aside .* and restart to re-enroll/);
+  });
+
   it('blocks APIs and reports bootstrap state when no password is configured', async () => {
     await withServer({ authFile: tmpAuthFile(), readJSON, writeJSON }, async ({ baseUrl, reached }) => {
       const session = await fetch(`${baseUrl}/api/auth/session`).then((r) => r.json());

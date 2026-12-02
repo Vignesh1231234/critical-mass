@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { atomicWriteSync } = require('./durable-write');
 const { signJwt, verifyHs256Jwt } = require('./jwt');
+const { jsonReadError } = require('./json-diagnostics');
 const { isLoopbackHost } = require('./gateway-listen');
 const { log } = require('./logger');
 
@@ -169,7 +170,7 @@ const unreadableAuthFileReason = (file) => {
   try {
     content = fs.readFileSync(file, 'utf8');
   } catch (err) {
-    return err.code === 'ENOENT' ? null : err.message;
+    return err.code === 'ENOENT' ? null : jsonReadError(err, path.basename(file)).message;
   }
   if (!content.trim()) return 'file is empty';
   try {
@@ -177,7 +178,7 @@ const unreadableAuthFileReason = (file) => {
     const recognized = (saved?.salt && saved?.hash) || saved?.state === 'bootstrap';
     return recognized ? null : 'no password record or bootstrap marker';
   } catch (err) {
-    return err.message;
+    return jsonReadError(err, path.basename(file)).message;
   }
 };
 
