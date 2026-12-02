@@ -7,6 +7,8 @@
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('child_process');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -14,6 +16,7 @@ const path = require('path');
 const { defaultChildArgs, parseSelection, ROOT_PREFIX } = require('../scripts/test');
 
 const REPO_ROOT = path.join(__dirname, '..');
+const FIXTURE_OWNER_PIDS = [process.pid, process.ppid].map(String);
 
 // Fixture child. Modes (argv[2]):
 //   leak     - create a file and a directory in TMPDIR, never clean them, exit 0
@@ -28,8 +31,21 @@ const fs = require('fs');
 const path = require('path');
 const mode = process.argv[2];
 const control = process.argv[3];
+const owners = process.argv.slice(4);
 const tmp = process.env.TMPDIR;
 const ready = () => console.log('READY ' + tmp);
+
+// Watch the test worker and its Node test runner. The launcher and listener
+// can outlive their immediate parents, and SIGKILL can leave control in place.
+setInterval(() => {
+  if (!fs.existsSync(control)) process.exit(0);
+  for (const pid of owners) {
+    try { process.kill(Number(pid), 0); }
+    catch (error) { if (error.code === 'ESRCH') process.exit(0); }
+  }
+}, 250).unref();
+setTimeout(() => process.exit(0), Number(process.env.FIXTURE_DEADLINE_MS) || 60000).unref();
+
 if (mode === 'leak' || mode === 'fail') {
   fs.writeFileSync(path.join(tmp, 'forgotten.txt'), 'x');
   fs.mkdirSync(path.join(tmp, 'forgotten-dir'));
@@ -61,7 +77,7 @@ if (mode === 'leak' || mode === 'fail') {
   setInterval(() => {}, 1000);
   ready();
 } else if (mode === 'descendant' || mode === 'descendant-fail') {
-  const child = require('child_process').spawn(process.execPath, [__filename, 'listener', control], { stdio: 'ignore' });
+  const child = require('child_process').spawn(process.execPath, [__filename, 'listener', control, ...owners], { stdio: 'ignore' });
   child.unref();
   setInterval(() => {
     if (fs.existsSync(path.join(control, 'descendant.json'))) process.exit(mode === 'descendant-fail' ? 3 : 0);
@@ -74,6 +90,7 @@ if (mode === 'leak' || mode === 'fail') {
     const witness = path.join(control, 'descendant.json');
     fs.writeFileSync(witness + '.tmp', JSON.stringify({ pid: process.pid, port: server.address().port, root: tmp }));
     fs.renameSync(witness + '.tmp', witness);
+    ready();
   });
   setInterval(() => {
     fs.mkdirSync(tmp, { recursive: true });
@@ -96,7 +113,7 @@ describe('scripts/test.js runner lifecycle', () => {
     fs.writeFileSync(launcher, `
       const { runOwned } = require(${JSON.stringify(path.join(REPO_ROOT, 'scripts', 'test.js'))});
       runOwned({
-        childArgs: [${JSON.stringify(path.join(control, 'fixture.js'))}, process.argv[2], ${JSON.stringify(control)}],
+        childArgs: [${JSON.stringify(path.join(control, 'fixture.js'))}, process.argv[2], ${JSON.stringify(control)}, ...${JSON.stringify(FIXTURE_OWNER_PIDS)}],
         killGraceMs: Number(process.env.KILL_GRACE_MS) || 10000,
       }).then((code) => process.exit(code));
     `);
@@ -137,6 +154,63 @@ describe('scripts/test.js runner lifecycle', () => {
     const exit = new Promise((resolve) => proc.on('close', (code, signal) => resolve({ code, signal })));
     return { proc, ready, exit, signalled: Promise.race([signalled, exit.then(() => false)]), output: () => out };
   }
+
+  function startFixture(mode, env = {}) {
+    const args = [path.join(control, 'fixture.js'), mode, control, ...FIXTURE_OWNER_PIDS];
+    const proc = spawn(process.execPath, args, {
+      detached: true,
+      env: { ...process.env, TMPDIR: parent, ...env },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    spawned.add(proc);
+    return proc;
+  }
+
+  for (const mode of ['hold', 'graceful', 'stubborn', 'listener']) {
+    it(`${mode}: exits when its control directory disappears`, { timeout: 10000 }, async () => {
+      const fixture = startFixture(mode);
+      await once(fixture.stdout, 'data');
+      assert.equal(fixture.exitCode, null);
+      fs.rmSync(control, { recursive: true });
+      assert.deepEqual(await once(fixture, 'close', { signal: AbortSignal.timeout(2000) }), [0, null]);
+    });
+  }
+
+  for (const [mode, expectedCode] of /** @type {const} */ ([
+    ['leak', 0], ['fail', 3], ['descendant', 0], ['descendant-fail', 3],
+  ])) {
+    it(`${mode}: preserves its exit status and leaves no live listener after control cleanup`,
+      { timeout: 10000 }, async () => {
+        assert.deepEqual(await once(startFixture(mode), 'close'), [expectedCode, null]);
+        const listener = mode.startsWith('descendant')
+          ? JSON.parse(fs.readFileSync(path.join(control, 'descendant.json'), 'utf8')) : null;
+        fs.rmSync(control, { recursive: true });
+        if (listener) {
+          const signal = AbortSignal.timeout(2000);
+          await assert.rejects(async () => {
+            while (!signal.aborted) {
+              const socket = require('net').connect(listener.port, '127.0.0.1');
+              try {
+                await once(socket, 'connect', { signal });
+              } catch (error) {
+                // The listener can exit while a connection is in flight.
+                if (error.code !== 'ECONNRESET') throw error;
+              } finally {
+                socket.destroy();
+              }
+              await delay(25, undefined, { signal });
+            }
+          }, { code: 'ECONNREFUSED' });
+        }
+      });
+  }
+
+  it('exits at the fixture deadline when the control directory is still present', { timeout: 10000 }, async () => {
+    const fixture = startFixture('stubborn', { FIXTURE_DEADLINE_MS: '250' });
+    await once(fixture.stdout, 'data');
+    assert.deepEqual(await once(fixture, 'close', { signal: AbortSignal.timeout(2000) }), [0, null]);
+    assert.ok(fs.existsSync(control));
+  });
 
   const ownedRoots = () => fs.readdirSync(parent).filter((name) => name.startsWith(ROOT_PREFIX));
 
