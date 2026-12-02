@@ -1,0 +1,1 @@
+- Test-runner fixtures now exit on their own after interrupted test runs.
