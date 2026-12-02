@@ -296,6 +296,8 @@ describe('malformed request bodies and query params return 400 (issue #570)', ()
       ['unparseable from', 'from=garbage'],
       ['unparseable to', 'to=not-a-date'],
       ['well-formed but impossible from', 'from=2026-13-45'],
+      ['rollover February start', 'from=2026-02-31'],
+      ['rollover April end', 'to=2026-04-31'],
     ]) {
       it(`${label} returns 400, not 500`, async () => {
         await withRoutes('updown-routes', updownDeps, async (baseUrl) => {
