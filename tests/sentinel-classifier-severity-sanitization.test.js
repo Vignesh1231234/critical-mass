@@ -53,6 +53,41 @@ describe('Sentinel AI reply parsing', () => {
     assert.equal(warnings[0].context.error, expected);
   });
 
+  it('logs only a safe diagnostic for corrupt provider JSON', async () => {
+    const warnings = [];
+    const apiKey = 'nvapi-fixture';
+    const { classifier, dispatchCount } = loadClassifier({
+      providersContent: `{"apiKey":${apiKey}}`,
+      warn: (message, context) => warnings.push({ message, context }),
+    });
+
+    const item = { title: 'Trading halt', description: 'Trading paused', source: 'test' };
+    assert.equal(await classifier.classifyByAI(item, { enabled: true, maxPerHour: 10 }), null);
+    assert.equal(dispatchCount(), 0);
+    assert.equal(warnings.length, 1);
+    const expected = 'providers.json: invalid JSON (ERR_INVALID_JSON)';
+    assert.ok(warnings[0].message.endsWith(expected));
+    assert.equal(warnings[0].context.error, expected);
+    assert.ok(!JSON.stringify(warnings).includes(apiKey));
+  });
+
+  it('returns quietly when the poll deadline aborts a provider file read', async () => {
+    const deadline = new AbortController();
+    const warnings = [];
+    const { classifier, dispatchCount } = loadClassifier({
+      beforeRead: () => {
+        deadline.abort();
+        throw deadline.signal.reason;
+      },
+      warn: (message) => warnings.push(message),
+    });
+
+    const item = { title: 'Trading halt', description: 'Trading paused', source: 'test' };
+    assert.equal(await classifier.classifyByAI(item, { enabled: true, maxPerHour: 10 }, deadline.signal), null);
+    assert.equal(dispatchCount(), 0);
+    assert.deepEqual(warnings, []);
+  });
+
   for (const token of ['<think>', '{']) {
     it(`quickly rejects 1 MiB of unmatched ${token}`, async () => {
       const content = token.repeat(Math.ceil(1024 ** 2 / token.length)).slice(0, 1024 ** 2);
