@@ -3,6 +3,8 @@
 // covered by engine-persistence-resilience / sigusr1-reload-inflight tests.
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { getRegimeStateFile } = require('../../../src/regime-state-store');
 
 const { createEngineStatePersistence, RELOADABLE_STATE_FIELDS } = require('../../../src/regime-state-persistence');
 
@@ -78,6 +80,32 @@ describe('createEngineStatePersistence (issue #1604)', () => {
     const live = make().api;
     assert.equal(live.loadDryRunState(), false);
     assert.equal(live.saveDryRunState(), undefined);
+  });
+
+  it('restores a versioned empty live fund and legacy state with durable fields', (t) => {
+    const stateFile = getRegimeStateFile('coinbase', '__test1604__');
+    let saved = null;
+    const { existsSync, readFileSync } = fs;
+    t.mock.method(fs, 'existsSync', (file) => file === stateFile ? saved !== null : existsSync(file));
+    t.mock.method(fs, 'readFileSync', (file, ...args) => file === stateFile ? JSON.stringify(saved) : readFileSync(file, ...args));
+    const applied = [];
+    const { api } = make({ replacePositionState: (position) => applied.push(position), regimeDetector: { restoreState() {} } });
+
+    assert.equal(api.loadLiveState(), false);
+    assert.equal(applied.length, 0);
+    for (const position of [
+      { _saveVersion: 1 },
+      { realizedPnL: -15 },
+      { pendingEntryOrders: [{ orderId: 'resting-entry' }] },
+      { lifecycle: 'closed' },
+    ]) {
+      saved = { position };
+      assert.equal(api.loadLiveState(), true);
+      const restored = applied.at(-1);
+      assert.equal(restored.totalAsset, 0);
+      assert.equal(restored.cyclesCompleted, 0);
+      for (const [field, value] of Object.entries(position)) assert.deepEqual(restored[field], value);
+    }
   });
 
   it('syncActiveCycleIdAfterRecalc translates an existing marker through the rename map', () => {
